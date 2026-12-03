@@ -2451,6 +2451,12 @@ func exitCode(err error) int {
   - `internal/bench/result/result_test.go`.
   - `internal/node/bench_test.go`, `internal/engine/stress_bench_test.go`, `internal/queue/taskqueue/bench_test.go` — build-tagged `bench`.
 
+### Commits
+
+- One line, `[tag] scope: phrase` — e.g. `[fix] iow: retire the io_uring ring after a failed submission`. Tags: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style`. No body.
+- No co-author or AI-attribution trailers (`Co-Authored-By: Claude …` or similar).
+- Split work into commits that each build and pass tests; keep a change that cascades through packages in one commit rather than leaving broken intermediates.
+
 ---
 
 ## 22. Design Decision Log
