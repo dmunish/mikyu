@@ -1843,7 +1843,6 @@ type Options struct {
     Verify             bool
     Cold               bool
     CPU                int
-    Metrics            []string
     Workload           Workload
     Spec               spec.Spec
     Progress           func(ProgressEvent)
@@ -1864,8 +1863,8 @@ type Workload struct {
     MsgSize         int
     Bytes           int64
     Duration        time.Duration
-    Rate            uint64
-    RateSchedule    []RatePoint
+    Rate            uint64   // offered messages/s; 0 is closed loop unless the schedule sets a rate
+    Schedule        []Step
     Workers         int
     Batch           int
     Keys            int
@@ -1874,7 +1873,7 @@ type Workload struct {
     CrashAfterBytes int64
     Seed            uint32
 }
-type RatePoint struct { At time.Duration; Rate uint64 }
+type Step struct { At time.Duration; Key, Value string }   // Key is "rate" or a mutable spec key
 
 type Param struct {
     Key      string
@@ -1885,11 +1884,14 @@ type Param struct {
     Doc      string
     Default  string
     Apply    func(*Workload, spec.Value)
+    typeName string                              // help's <type>; empty means the spec kind
+    parse    func(string) (spec.Value, error)    // overrides the kind's parser (rate, schedule)
 }
 var Table = buildTable()
 func (p Param) AppliesTo(mode Mode) bool
 func (p Param) ScopeNames() []string
 func (p Param) Parse(text string) (spec.Value, error)
+func (p Param) TypeName() string
 func Lookup(key string) (Param, bool)
 func DefaultWorkload() Workload
 const DefaultDuration = time.Minute
@@ -1897,15 +1899,19 @@ const DefaultByteCap  = 5 << 30
 func (w *Workload) EnsureBound(mode Mode)
 func (w Workload) Validate() error
 func (w Workload) View() result.WorkloadView
+func (w Workload) OpenLoop() bool   // a rate, or a schedule that sets one
+func ParseSchedule(text string) ([]Step, error)
 ```
 
-`Table` rows in order: `kind`, `queues`, `msg_size`, `bytes`, `duration`, `rate` (produce/mix), `rate_schedule` (produce/mix), `workers`, `batch`, `keys` (produce/mix), `preload` (consume/mix), `ack_rate` (consume/mix), `crash_after_bytes` (recovery), `seed`. Every row carries a `Doc`; name derivation is automatic (`EnvName = "MIKYU_BENCH_" + UPPER(key)`, `FlagName = key` with `_→-`). A mode-scoped row is registered on one flag set and rejected when a run sets it in another mode; `ScopeNames` is what help and the error message render.
+`Table` rows in order: `kind`, `queues`, `msg_size`, `bytes`, `duration`, `rate` (produce/mix), `schedule` (produce/consume/mix), `workers`, `batch`, `keys` (produce/mix), `preload` (consume), `ack_rate` (consume/mix), `crash_after_bytes` (recovery), `seed`. Every row carries a `Doc`; name derivation is automatic (`EnvName = "MIKYU_BENCH_" + UPPER(key)`, `FlagName = key` with `_→-`). A mode-scoped row is registered on one flag set and rejected when a run sets it in another mode; `ScopeNames` is what help and the error message render.
 
 `EnsureBound` is the fallback bound: a run that named none of bytes/duration/crash_after_bytes measures for `DefaultDuration`, and recovery is left alone because it has no measure window to fill.
 
-`Workload.Validate` enforces: known kind, positive queues/msg_size/workers/batch, non-negative keys, `keys=0` for task queues, `ack_rate ∈ [0,1]`, `rate` XOR `rate_schedule`, one bound (bytes XOR duration XOR crash_after_bytes), and a schedule anchored at 0 s with strictly rising timestamps.
+`Workload.Validate` enforces: known kind, positive queues/msg_size/workers/batch, non-negative keys, `keys=0` for task queues, `ack_rate ∈ [0,1]`, one bound (bytes XOR duration XOR crash_after_bytes), and a valid schedule.
 
-`ParseRateSchedule("0:0,30s:100k,60s:10k")` and `DecodeRateScheduleYAML` produce the same `[]RatePoint`; suffix `k`=1000, `M`=1e6, `G`=1e9, plus `1.5k` fractional rates.
+**Rate** counts messages per second, never calls: `--rate 40k` with `--batch 64` issues 625 tickets/s of 64 messages each. `parseRate` accepts `k`=1e3, `M`=1e6, `G`=1e9 and fractions (`1.5k`).
+
+**Schedule** is one timeline of steps on the measure clock: `rate=<n>` re-paces the producers, and any `LayerSpec`, `MutMutable` key (`max_flush_wait`, `max_flush_bytes`, `max_cache`, retention and task knobs) is applied to every run queue through `Client.UpdateQueue`. A create-only key (`durability`, `max_segment`, `encryption`, `compaction`, `max_payload`) is a usage error — compare it across runs instead. Steps must not go back in time; steps at one instant apply in order. The flag form is `ParseSchedule("60s:rate=150k,60s:max_flush_wait=1ms")`; a scenario's `schedule:` is a list of points (`- at: 60s` plus keys), where a point applies its `rate` first, then its keys sorted. `Run` also checks (`validateScheduledSpecs`) that every spec the schedule passes through validates, so a bad step fails before the run starts. A rate step is refused in consume mode; recovery takes no schedule.
 
 ### Phases
 
@@ -1953,21 +1959,25 @@ type runner struct {
 }
 ```
 
-`Run` validates the resolved workload and spec, opens the client (`openClient`), registers the run in `<dir>/.bench-runs` (except for remote access), creates queues, opens driver handles, opens the envelope, starts the observer, dispatches by mode, and finishes the envelope.
+`Run` validates the resolved workload and spec, opens the client (`openClient`), registers the run in `<dir>/.bench-runs` (except for remote access), creates queues, opens driver handles, opens the envelope, starts the observer, dispatches by mode, stops the schedule timeline, and finishes the envelope with each side's summary and the applied events. Steps that fell after the measured window are reported in a note.
 
-`normalizeOptions` fills defaults: mode=produce, access=embedded, out=`bench`, stderr=io.Discard, metrics=`["throughput"]`, spec merges `DefaultSpec()`, and applies `GOMAXPROCS` when `CPU>0`.
+`normalizeOptions` fills defaults: mode=produce, access=embedded, out=`bench`, stderr=io.Discard, spec merges `DefaultSpec()`, and applies `GOMAXPROCS` when `CPU>0`.
 
-`validateAccess`: embedded/daemon require `--dir`; remote requires `--target`; `--dir` and `--target` are mutually exclusive. `validateMode`: recovery refuses multi-queue and non-embedded access. `validateMetrics`: rejects a name not in `knownMetrics` (`throughput, p50, p90, p99, queue_depth, size_bytes, rss_bytes, cpu_percent`).
+`validateAccess`: embedded/daemon require `--dir`; remote requires `--target`; `--dir` and `--target` are mutually exclusive. `validateMode`: recovery refuses multi-queue, non-embedded access, and a schedule; consume refuses a rate step.
 
 `validateBound` enforces one bound: `crash_after_bytes` replaces bytes and duration; else exactly one of bytes or duration.
 
 ### Modes
 
-**`runProduce`** (`mode_produce.go`): measured window, then drain. `produce` dispatches to `closedProduceWorker` (tight loop, per-batch latency) or `openProduceWorker` (one append per scheduled ticket; records corrected and uncorrected latency). `dispatchRate` paces tickets at the offered rate, interpolating through `RateSchedule`. `appendMessages` writes seeded payloads; log queues use `AppendBatch`, task queues enqueue one at a time. `keyFor(offset, keys)` renders `key-<offset%keys>` when `keys>0`.
+**`runProduce`** (`mode_produce.go`): measured window, then drain. `produce` dispatches to `closedProduceWorker` (tight loop; latency and service time coincide) or `openProduceWorker` (one batch per pacer ticket; latency runs from the ticket's scheduled time, service time from the call's start).
 
-**`runConsume`** (`mode_consume.go`): optional `populate`, then measure, drain. `consumeLog` builds one `queueCursor` per log queue (anchored at `MinOffset`), workers `claim` exclusive ranges, `readBatch`, verify if `opts.Verify`, count bytes; a run stops on `until()` or all workers going idle. `consumeTask` dequeues with `TryDequeue` and acks or nacks based on `ackDecision(offset)` (deterministic PRNG from seed + offset and `AckRate`).
+**Pacer** (`pacer.go`): `pacer{batch; rate, interval, next, issued, started atomics}` issues one ticket per batch at `batch·1s/rate`. `setRate` changes the pace mid-run (the timeline calls it); rate 0 pauses without accruing debt, and leaving a pause restarts the clock from now. `backlog(now)` is the messages owed — issued tickets no worker has taken plus tickets already late — and feeds `send_backlog_msgs`. `run` checks the bound per ticket and closes the ticket channel on return.
 
-**`runMix`** (`mode_mix.go`): producer and consumer worker pools run concurrently against one shared bound. Both use the same `until`; the run cancels both when either finishes.
+**Timeline** (`timeline.go`): `beginMeasure` starts one goroutine that sleeps to each step's time on the measure clock and applies it (`applyStep`); each applied step becomes a `result.EventView` with its series time, how long the update took, and any error. `endMeasure` and the post-dispatch path stop it, so no step runs after the window. `appendMessages` writes seeded payloads; log queues use `AppendBatch`, task queues enqueue one at a time. `keyFor(offset, keys)` renders `key-<offset%keys>` when `keys>0`.
+
+**`runConsume`** (`mode_consume.go`): optional `populate`, then measure, drain. `consumeLog` builds one `queueCursor` per log queue (anchored at `MinOffset`, guarded by `cursorsMu`), workers `claim` exclusive ranges, `readBatch`, verify if `opts.Verify`, count bytes; a run stops on `until()` or all workers going idle. Each read's duration is the consume sample. `consumeTask` dequeues with `TryDequeue` and acks or nacks based on `ackDecision(offset)` (deterministic PRNG from seed + offset and `AckRate`); the sample is the dequeue plus its settle, excluding verification.
+
+**`runMix`** (`mode_mix.go`): producer and consumer worker pools run concurrently against one shared bound. Both use the same `until`; the run cancels both when either finishes. Mix is the only mode that records end-to-end delivery age (`r.e2e`): consume time minus the record's append timestamp (log) or the task's `ScheduledAt` on its first attempt (task).
 
 **`runRecovery`** (`mode_recovery.go`): `recoveryPopulate` writes `CrashAfterBytes` through the run's own client, `recoveryCrash` releases the client and spawns a detached child (via `spawnDetached`) writing into the same queue, kills it after `childWriteWindow = 200 ms`, then `recoveryMeasure` reopens the directory and records `TimeToOpenNS`, `TimeToFirstReadNS`, `TimeToFullRecoveryNS`. The first read is `MinOffset`+`Read` for a log queue and `TryDequeue` for a task queue; full recovery is `LastOffset` (log) or `DeadLetters` (task).
 
@@ -2049,17 +2059,23 @@ func (e *envelope) Finish(m *result.MetricsView, phases []result.PhaseView, abor
 
 ```go
 type observer struct {
-    client mikyu.Client; env *envelope; m *Measure; phase func() Phase
-    names []string; kind string; stderr io.Writer
-    start, lastAt time.Time; calls *Histogram
+    r *runner; env *envelope; stderr io.Writer
+    lastAt time.Time; prev storageTotals; calls Histogram
     ctx context.Context; cancel context.CancelFunc; done chan struct{}; mu sync.Mutex
 }
-func newObserver(client mikyu.Client, env *envelope, m *Measure, phase func() Phase, names []string, kind string, stderr io.Writer) *observer
-func (o *observer) Start(ctx context.Context)
+func newObserver(r *runner, env *envelope, stderr io.Writer) *observer
+func (o *observer) Start(ctx context.Context)   // takes the counter baseline the first row diffs against
 func (o *observer) Stop()
 ```
 
-`run` ticks once per second; each tick samples `client.Metrics`, computes deltas since the previous tick via `m.SnapshotSince`, and appends a `SeriesRow`. The observer's own `Metrics` call latency is recorded in `o.calls` and reported as a note on `Stop`. `systemCols` aggregates the run's queues; `hostCols` converts the current `HostStats`. The observer is skipped entirely in recovery mode and when `DisableObservation` is set.
+`run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`:
+
+- `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
+- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_pending` records, broker CPU/RSS, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`appends`/`wal_flushes`), commit p99 (diffed `wal_flush_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
+- `sampleBacklog` — in runs that consume: the head minus the slowest cursor (log) or the active task count (task).
+- `client_cpu_percent` from `readHostStats`.
+
+The observer's own `Metrics` call latency is recorded in `o.calls` and reported as a note on `Stop`. The observer is skipped entirely in recovery mode and when `DisableObservation` is set.
 
 ### Measure — `measure.go`
 
@@ -2081,33 +2097,34 @@ func (h *Histogram) Percentile(p float64) time.Duration
 func (h *Histogram) Max() time.Duration
 func (h *Histogram) Len() int64
 func (h *Histogram) view() result.HistogramView
-func (h *Histogram) deltaView(prev *[]uint64) result.HistogramView
+func (h *Histogram) deltaView(prev *[]uint64) (result.HistogramView, int64)
+
+type track struct { h Histogram; mu sync.Mutex; prev []uint64 }   // a histogram plus its per-tick baseline
+func (t *track) record(d time.Duration)
+func (t *track) view() result.HistogramView
+func (t *track) tick() (result.HistogramView, int64)
 
 type Observation struct{ scheduled, started time.Time }
-type Measure struct {
-    corrected   *Histogram
-    uncorrected *Histogram
-    tail        *tailSamples
-    messages    atomic.Int64
-    verified    atomic.Bool
-    mu              sync.Mutex
-    prevCorrected   []uint64
-    prevUncorrected []uint64
-    prevMessages    int64
+type Measure struct {          // one side of a run: the producers or the consumers
+    latency, service track
+    tail     tailSamples
+    messages atomic.Int64
+    mu           sync.Mutex
+    prevMessages int64
 }
+type Tick struct { Messages, Samples int64; Latency, Service result.HistogramView }
 func NewMeasure() *Measure
-func (m *Measure) MarkVerified()
 func (m *Measure) Start(scheduled time.Time) Observation
-func (m *Measure) Finish(obs Observation)
-func (m *Measure) Record(latency time.Duration)
-func (m *Measure) AddMessages(n int64)
-func (m *Measure) Snapshot() result.MetricsView
-func (m *Measure) SnapshotSince(_ time.Time) result.MetricsView
+func (m *Measure) Finish(obs Observation, n int64)    // n messages moved by the call
+func (m *Measure) Record(d time.Duration, n int64)    // closed loop: latency and service coincide
+func (m *Measure) Messages() int64
+func (m *Measure) Summary(span time.Duration, msgSize int) *result.SideView
+func (m *Measure) Tick() Tick
 ```
 
 The histogram is log-linear: bucket 0 covers `[0, 1 ns)` and bucket i covers `[bounds[i-1], bounds[i])`. Bounds run from 1 ns to 1 h at a geometric ratio so relative resolution is uniform. `Record` uses `slices.BinarySearch`; `Percentile` interpolates within the bucket. The zero value works without a constructor (`sync.Once` allocates lazily).
 
-`tailSamples` keeps the largest `tailCapacity` observations in a min-heap (`tailHeap`), so `Snapshot` can report up to the top 0.1 %. `Start` returns an `Observation` capturing both scheduled and actual start; `Finish` records **corrected** latency (`now - scheduled`) and **uncorrected** (`now - started`). `SnapshotSince` returns only the observations added since the previous call by subtracting counts from a per-histogram `prev` slice, so the observer's per-tick throughput is accurate without snapshotting the full histogram.
+`tailSamples` keeps the largest `tailCapacity` observations in a min-heap (`tailHeap`), so `Snapshot` can report up to the top 0.1 %. `Start` returns an `Observation` capturing both scheduled and actual start; `Finish` records **latency** (`now - scheduled`, coordinated-omission corrected) and **service time** (`now - started`). `Tick` returns only what was recorded since the previous tick by diffing each track's counts against its `prev`, so per-second rows stay accurate without snapshotting the full histogram. The runner owns one `Measure` per side (`producers`, `consumers`) plus the mix-only `e2e` track.
 
 `TimerOverhead()` returns the measured cost of one `time.Now()` call; the bench starts this measurement in `init()` over 100,000 samples.
 
@@ -2176,13 +2193,15 @@ type Result struct {
     Environment  EnvironmentView
     Phases       []PhaseView
     Metrics      *MetricsView
+    Events       []EventView   // schedule steps as applied
     Notes        []string
 }
 type WorkloadView struct {
-    Kind, Duration, RateSchedule...
+    Kind, Duration...; Schedule []StepView
     Queues, MsgSize, Bytes, Rate, Workers, Batch, Keys, Preload, AckRate, CrashAfter, Seed...
 }
-type RatePoint struct{ At string; Rate uint64 }
+type StepView  struct{ At, Key, Value string }
+type EventView struct{ T float64; At, Key, Value string; TookNS int64; Error string }   // T is on the series clock
 type EnvironmentView struct {
     Host, OS, Arch, Kernel, Filesystem, GoVersion string
     SpecVersion uint16; BenchVersion int; GitSHA string
@@ -2192,17 +2211,22 @@ type EnvironmentView struct {
 }
 type PhaseView struct{ Name, Duration string; Bytes int64 }
 type MetricsView struct {
-    ThroughputMsgs, ThroughputBytes float64
-    LatencyCorrected, LatencyUncorrected HistogramView
-    TailSamplesNS []int64
-    Verified bool; BoundFired string; Messages int64
+    Producers, Consumers *SideView        // nil for a side the mode does not drive
+    EndToEnd             *HistogramView   // delivery age, mix runs only
+    Verified bool; BoundFired string
     Recovery *RecoveryMetrics
+}
+type SideView struct {
+    Messages int64
+    ThroughputMsgs, ThroughputBytes float64
+    Latency, Service HistogramView
+    TailSamplesNS []int64
 }
 type RecoveryMetrics struct{ TimeToOpenNS, TimeToFirstReadNS, TimeToFullRecoveryNS int64 }
 type HistogramView struct{ P50, P90, P95, P99, P999, Max int64 }
 ```
 
-Files: `result.json` (JSON document, `DisallowUnknownFields`, version-checked) and `series.csv` (fixed 19-column header).
+Files: `result.json` (JSON document, `DisallowUnknownFields`, version-checked) and `series.csv` (header from the column table; a header from another build is `ErrEnvelopeVersion`).
 
 ```go
 func ReadResult(dir string) (Result, error)
@@ -2213,10 +2237,20 @@ type SeriesWriter struct { file *os.File; row []byte }
 func OpenSeries(dir string) (*SeriesWriter, error)
 func (w *SeriesWriter) Append(r SeriesRow) error
 func (w *SeriesWriter) Close() error
-const CurrentVersion = 1
+const CurrentVersion = 2
+
+type Column int                       // ColOfferedRate … ColCfgMaxCache, in CSV order
+type ColumnSpec struct{ Key string; Unit Unit; Doc string }
+var Columns [numColumns]ColumnSpec    // the one table header, writer, reader, and plot share
+func LookupColumn(key string) (Column, bool)
+func ColumnKeys() []string
+type SeriesRow struct{ T float64; Phase string; values [numColumns]float64 }
+func NewRow(t float64, phase string) SeriesRow   // every reading starts absent (NaN)
+func (r *SeriesRow) Set(c Column, v float64)     // ±Inf is stored as absent
+func (r SeriesRow) Get(c Column) (float64, bool)
 ```
 
-Series layout (`seriesHeader`): `t, phase, client_*, system_*, host_*` in this fixed order. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
+Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_pending_records`), processes (`broker_cpu_percent`, `broker_rss_bytes`, `client_cpu_percent`), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
 
 Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 
@@ -2351,7 +2385,10 @@ func exitCode(err error) int {
 | `server.Server.mu` (Mutex) | `listener`, `stopCh`/`doneCh` | `Stop` idempotent. |
 | `server.serveConn` | none | One reader goroutine, one dispatcher goroutine; reader closes `reqCh` when the connection dies. |
 | `client.remoteClient.connSem` (`chan struct{}`) | connection slot budget | `discard` releases the slot; `release` returns to pool or closes. |
-| `bench.Measure.mu` (Mutex) | `prevCorrected`, `prevUncorrected`, `prevMessages` | Only `SnapshotSince` takes it; `Histogram` handles its own per-count atomics. |
+| `bench.Measure.mu` / `bench.track.mu` (Mutex) | `prevMessages`; each track's `prev` counts | Only `Tick` takes them; `Histogram` handles its own per-count atomics. |
+| `bench.pacer` (atomics) | `rate`, `interval`, `next`, `issued`, `started` | `run` advances `next` by CAS; `setRate` may race it from the timeline without a lock. |
+| `bench.timeline.mu` (Mutex) | `events`, `skipped` | The timeline goroutine appends; `Stop` cancels, waits, and copies. |
+| `bench.runner.cursorsMu` (Mutex) | `cursors` | Lazy cursor construction; the observer reads the slowest position under it. |
 | `bench.Histogram.once` / `counts[i]` atomics | bucket counters, `sum`, `total` | One `sync.Once` allocates the count slice; each `Record` uses `atomic.Uint64.Add`. |
 | `bench.tailSamples.mu` (Mutex) | `tailHeap.items` | `Record` pushes or replaces the minimum. |
 | `bench.observer.mu` (Mutex) | `cancel`, `done` | Only `Start`/`Stop` use it; the tick goroutine is otherwise single-writer. |
@@ -2440,9 +2477,12 @@ func exitCode(err error) int {
 | Bench is a client, not a driver | The harness opens clients through the public SDK only; no engine/driver code path is bench-specific. |
 | Bench payloads are a function of `(seed, offset)` | A consumer can verify every record byte for byte without a side channel. |
 | Bench histograms are log-linear | Uniform relative resolution from 1 ns to 1 h in one 10,000-bucket slice; no per-call heap allocation. |
-| Two latency histograms per run | Open-loop runs report both corrected (`now - scheduled`) and uncorrected (`now - started`) latencies. |
+| Two latency histograms per side | Open-loop runs report latency from the scheduled send (`now - scheduled`) and service time from the actual call (`now - started`); producers and consumers are measured apart, so a mix run never blends them. |
+| Rate is messages per second | A ticket is one batch, paced at `batch/rate`; batching changes how often a worker calls, never the offered load. |
+| One schedule for rate and knobs | Load steps and mutable queue-parameter steps share one timeline, applied through `UpdateQueue` and recorded as events on the series clock, so a chart can mark exactly when each change landed. Create-only keys are compared across runs, not mid-run. |
+| Series columns come from one table | `result.Columns` drives the header, writer, reader, and `bench plot`; absent readings are empty cells so "no samples" is never charted as zero. |
 | Tail samples in a bounded min-heap | Retains the largest observations without growing memory across a long run. |
-| `SnapshotSince` diffs counts | Per-tick throughput is accurate without snapshotting the whole histogram. |
+| `Tick` diffs counts | Per-tick throughput and percentiles are accurate without snapshotting the whole histogram. |
 | Envelope is written incrementally, atomically | `series.csv` is append-only, one syscall per row; `result.json` is replaced by rename so a killed run remains readable. |
 | `.bench-runs` is the run ownership record | A subsequent run clears stale queues and daemons deterministically, without touching the engine lock. |
 | Recovery mode spawns a detached child | The parent can kill mid-write without terminating the harness itself; `MIKYU_BENCH_CHILD` marks the child. |
