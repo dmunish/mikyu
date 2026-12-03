@@ -359,7 +359,7 @@ func collectBenchRows(v Verb) []flagRow {
 		rows = append(rows, flagRow{
 			group: "workload",
 			name:  "--" + p.FlagName,
-			kind:  "<" + p.Kind.String() + ">",
+			kind:  "<" + p.TypeName() + ">",
 			doc:   doc,
 			def:   workloadParamDefault(p),
 		})

@@ -57,30 +57,76 @@ func configBlock(t style.Theme, fm human.Formatter, r result.Result) string {
 	return kvBlock(t, 9, rows)
 }
 
-// metricsBlock renders throughput as a stat band above the latency and outcome rows.
+// metricsBlock renders each side's rate as a stat band above its latency and the run's outcome rows.
 func metricsBlock(t style.Theme, fm human.Formatter, r result.Result) string {
 	if r.Metrics == nil {
 		return ""
 	}
 	m := r.Metrics
-	rows := [][2]string{
-		{"latency", latencyLine(fm, m)},
-		{"verified", yesNo(m.Verified)},
-		{"bound", m.BoundFired},
-		{"cache", r.Environment.CacheState},
+	var rows [][2]string
+	if p := m.Producers; p != nil {
+		rows = append(rows, [2]string{"produce", latencyLine(fm, p.Latency)})
+		if p.Service != p.Latency {
+			rows = append(rows, [2]string{"service", latencyLine(fm, p.Service)})
+		}
 	}
+	if c := m.Consumers; c != nil {
+		rows = append(rows, [2]string{"consume", latencyLine(fm, c.Latency)})
+	}
+	if e := m.EndToEnd; e != nil {
+		rows = append(rows, [2]string{"delivery", latencyLine(fm, *e)})
+	}
+	if len(r.Events) > 0 {
+		rows = append(rows, [2]string{"schedule", eventsLine(r.Events)})
+	}
+	rows = append(rows,
+		[2]string{"verified", yesNo(m.Verified)},
+		[2]string{"bound", m.BoundFired},
+		[2]string{"cache", r.Environment.CacheState},
+	)
 	if m.Recovery != nil {
 		rows = append(rows, [2]string{"recovery", recoveryLine(fm, m.Recovery)})
 	}
 	return strings.Join(nonEmpty([]string{throughputBand(t, fm, m), kvBlock(t, 9, rows)}), "\n")
 }
 
-// throughputBand shows the message and byte rates side by side.
+// throughputBand shows each measured side's message rate, then the byte rate of the side that moved the data.
 func throughputBand(t style.Theme, fm human.Formatter, m *result.MetricsView) string {
-	return t.StatBand([]style.Stat{
-		{Value: fm.Count(int64(m.ThroughputMsgs)), Label: "msgs/s", Color: t.Ok},
-		{Value: fm.Rate(m.ThroughputBytes), Label: "bytes/s"},
-	})
+	var stats []style.Stat
+	var bytes float64
+	if p := m.Producers; p != nil {
+		stats = append(stats, style.Stat{Value: fm.Count(int64(p.ThroughputMsgs)), Label: "produced/s", Color: t.Ok})
+		bytes = p.ThroughputBytes
+	}
+	if c := m.Consumers; c != nil {
+		stats = append(stats, style.Stat{Value: fm.Count(int64(c.ThroughputMsgs)), Label: "consumed/s", Color: t.Ok})
+		if m.Producers == nil {
+			bytes = c.ThroughputBytes
+		}
+	}
+	if len(stats) == 0 {
+		return ""
+	}
+	return t.StatBand(append(stats, style.Stat{Value: fm.Rate(bytes), Label: "bytes/s"}))
+}
+
+// maxEventsShown bounds the schedule row; result.json keeps every event.
+const maxEventsShown = 4
+
+// eventsLine lists the applied schedule changes on the series clock, with any that failed.
+func eventsLine(events []result.EventView) string {
+	parts := make([]string, 0, min(len(events), maxEventsShown)+1)
+	for _, e := range events[:min(len(events), maxEventsShown)] {
+		part := fmt.Sprintf("%.1fs %s=%s", e.T, e.Key, e.Value)
+		if e.Error != "" {
+			part += " (failed: " + e.Error + ")"
+		}
+		parts = append(parts, part)
+	}
+	if extra := len(events) - maxEventsShown; extra > 0 {
+		parts = append(parts, fmt.Sprintf("+%d more in result.json", extra))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // specLine summarizes the effective queue spec in one line.
@@ -118,14 +164,16 @@ func workloadLine(fm human.Formatter, w result.WorkloadView) string {
 		parts = append(parts, "preload "+fm.Bytes(w.Preload))
 	}
 	if w.Rate > 0 {
-		parts = append(parts, fm.Count(int64(w.Rate))+" msg/s")
+		parts = append(parts, fm.Count(int64(w.Rate))+" msg/s offered")
+	}
+	if len(w.Schedule) > 0 {
+		parts = append(parts, fmt.Sprintf("%d scheduled steps", len(w.Schedule)))
 	}
 	return strings.Join(parts, " · ")
 }
 
-// latencyLine renders the uncorrected latency percentiles.
-func latencyLine(fm human.Formatter, m *result.MetricsView) string {
-	h := m.LatencyUncorrected
+// latencyLine renders a latency summary's percentiles.
+func latencyLine(fm human.Formatter, h result.HistogramView) string {
 	return fmt.Sprintf("p50 %s · p90 %s · p99 %s · max %s",
 		fm.Measured(time.Duration(h.P50)), fm.Measured(time.Duration(h.P90)),
 		fm.Measured(time.Duration(h.P99)), fm.Measured(time.Duration(h.Max)))

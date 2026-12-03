@@ -59,10 +59,6 @@ func BenchFlagSet(a *BenchArgs) *flag.FlagSet {
 	fs.BoolVar(&a.Options.Verify, "verify", false, "verify every payload the run reads")
 	fs.BoolVar(&a.Options.Cold, "cold", false, "drop the page cache before measuring")
 	fs.IntVar(&a.Options.CPU, "cpu", 0, "GOMAXPROCS override; 0 leaves it alone")
-	fs.Func("metric", "series metric to retain; repeatable", func(text string) error {
-		a.Options.Metrics = append(a.Options.Metrics, splitCSV(text)...)
-		return nil
-	})
 	fs.StringVar(&a.File, "file", "", "scenario YAML file (mode, spec, workload); --mode overrides its mode")
 	return fs
 }
@@ -82,7 +78,7 @@ func (a *BenchArgs) checkModeScope(mode bench.Mode) error {
 // PlotFlagSet binds the --metric flag for bench plot.
 func PlotFlagSet(metrics *[]string) *flag.FlagSet {
 	fs := NewFlagSet("bench plot")
-	fs.Func("metric", "metric to chart; repeatable", func(text string) error {
+	fs.Func("metric", "series column to chart, e.g. produce_p99_ns; repeatable", func(text string) error {
 		*metrics = append(*metrics, splitCSV(text)...)
 		return nil
 	})

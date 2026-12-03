@@ -22,31 +22,43 @@ type Result struct {
 	Environment  EnvironmentView `json:"environment"`
 	Phases       []PhaseView     `json:"phases"`
 	Metrics      *MetricsView    `json:"metrics,omitempty"`
+	Events       []EventView     `json:"events,omitempty"`
 	Notes        []string        `json:"notes,omitempty"`
 }
 
 // WorkloadView is the resolved workload as the envelope records it.
 type WorkloadView struct {
-	Kind         string      `json:"kind"`
-	Queues       int         `json:"queues"`
-	MsgSize      int         `json:"msg_size"`
-	Bytes        int64       `json:"bytes,omitempty"`
-	Duration     string      `json:"duration,omitempty"`
-	Rate         uint64      `json:"rate,omitempty"`
-	RateSchedule []RatePoint `json:"rate_schedule,omitempty"`
-	Workers      int         `json:"workers"`
-	Batch        int         `json:"batch"`
-	Keys         int         `json:"keys,omitempty"`
-	Preload      int64       `json:"preload,omitempty"`
-	AckRate      float64     `json:"ack_rate,omitempty"`
-	CrashAfter   int64       `json:"crash_after_bytes,omitempty"`
-	Seed         uint32      `json:"seed"`
+	Kind       string     `json:"kind"`
+	Queues     int        `json:"queues"`
+	MsgSize    int        `json:"msg_size"`
+	Bytes      int64      `json:"bytes,omitempty"`
+	Duration   string     `json:"duration,omitempty"`
+	Rate       uint64     `json:"rate,omitempty"`
+	Schedule   []StepView `json:"schedule,omitempty"`
+	Workers    int        `json:"workers"`
+	Batch      int        `json:"batch"`
+	Keys       int        `json:"keys,omitempty"`
+	Preload    int64      `json:"preload,omitempty"`
+	AckRate    float64    `json:"ack_rate,omitempty"`
+	CrashAfter int64      `json:"crash_after_bytes,omitempty"`
+	Seed       uint32     `json:"seed"`
 }
 
-// RatePoint is one step of a time-varying offered rate.
-type RatePoint struct {
-	At   string `json:"at"`
-	Rate uint64 `json:"rate"`
+// StepView is one scheduled change as the workload declared it: at At into the measured window, Key takes Value.
+type StepView struct {
+	At    string `json:"at"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// EventView is one scheduled change as it actually happened; T is on the series clock.
+type EventView struct {
+	T      float64 `json:"t"`
+	At     string  `json:"at"`
+	Key    string  `json:"key"`
+	Value  string  `json:"value"`
+	TookNS int64   `json:"took_ns,omitempty"`
+	Error  string  `json:"error,omitempty"`
 }
 
 // EnvironmentView records the host and build the numbers were produced on.
@@ -74,17 +86,24 @@ type PhaseView struct {
 	Bytes    int64  `json:"bytes"`
 }
 
-// MetricsView is the measured outcome; open-loop runs fill both latency histograms.
+// MetricsView is the measured outcome; each side is present only when the mode drove it.
 type MetricsView struct {
-	ThroughputMsgs     float64          `json:"throughput_msgs_per_sec"`
-	ThroughputBytes    float64          `json:"throughput_bytes_per_sec"`
-	LatencyCorrected   HistogramView    `json:"latency_corrected"`
-	LatencyUncorrected HistogramView    `json:"latency_uncorrected"`
-	TailSamplesNS      []int64          `json:"tail_samples_ns,omitempty"`
-	Verified           bool             `json:"verified"`
-	BoundFired         string           `json:"bound_fired"`
-	Messages           int64            `json:"messages"`
-	Recovery           *RecoveryMetrics `json:"recovery,omitempty"`
+	Producers  *SideView        `json:"producers,omitempty"`
+	Consumers  *SideView        `json:"consumers,omitempty"`
+	EndToEnd   *HistogramView   `json:"end_to_end,omitempty"`
+	Verified   bool             `json:"verified"`
+	BoundFired string           `json:"bound_fired"`
+	Recovery   *RecoveryMetrics `json:"recovery,omitempty"`
+}
+
+// SideView is one direction of traffic: Latency runs from the intended start, Service from the actual call.
+type SideView struct {
+	Messages        int64         `json:"messages"`
+	ThroughputMsgs  float64       `json:"throughput_msgs_per_sec"`
+	ThroughputBytes float64       `json:"throughput_bytes_per_sec"`
+	Latency         HistogramView `json:"latency"`
+	Service         HistogramView `json:"service"`
+	TailSamplesNS   []int64       `json:"tail_samples_ns,omitempty"`
 }
 
 // RecoveryMetrics times the three milestones of a crash-recovery run.

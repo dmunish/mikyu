@@ -2,6 +2,7 @@ package result
 
 import (
 	"flag"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,9 +61,14 @@ func sampleResult() Result {
 			Queues:   1,
 			MsgSize:  256,
 			Duration: "5s",
-			Workers:  8,
-			Batch:    1,
-			Seed:     42,
+			Rate:     10000,
+			Schedule: []StepView{
+				{At: "2s", Key: "max_flush_wait", Value: "1ms"},
+				{At: "3s", Key: "rate", Value: "20k"},
+			},
+			Workers: 8,
+			Batch:   1,
+			Seed:    42,
 		},
 		Environment: EnvironmentView{
 			Host:            "bench-host",
@@ -79,18 +85,24 @@ func sampleResult() Result {
 			{Name: "measure", Duration: "5s", Bytes: 4096},
 		},
 		Metrics: &MetricsView{
-			ThroughputMsgs:  240123.5,
-			ThroughputBytes: 62914560,
-			LatencyCorrected: HistogramView{
-				P50: 42000, P90: 180000, P95: 400000, P99: 1200000, P999: 4000000, Max: 8100000,
+			Producers: &SideView{
+				Messages:        1200000,
+				ThroughputMsgs:  240123.5,
+				ThroughputBytes: 62914560,
+				Latency: HistogramView{
+					P50: 42000, P90: 180000, P95: 400000, P99: 1200000, P999: 4000000, Max: 8100000,
+				},
+				Service: HistogramView{
+					P50: 40000, P90: 150000, P95: 350000, P99: 900000, P999: 3000000, Max: 7000000,
+				},
+				TailSamplesNS: []int64{8100000, 7000000, 4000000},
 			},
-			LatencyUncorrected: HistogramView{
-				P50: 40000, P90: 150000, P95: 350000, P99: 900000, P999: 3000000, Max: 7000000,
-			},
-			TailSamplesNS: []int64{8100000, 7000000, 4000000},
-			Verified:      true,
-			BoundFired:    "duration",
-			Messages:      1200000,
+			Verified:   true,
+			BoundFired: "duration",
+		},
+		Events: []EventView{
+			{T: 3.5, At: "2s", Key: "max_flush_wait", Value: "1ms", TookNS: 250000},
+			{T: 4.5, At: "3s", Key: "rate", Value: "20k"},
 		},
 		Notes: []string{"observation enabled"},
 	}
@@ -142,7 +154,7 @@ func TestVersionCheck(t *testing.T) {
 
 func TestReadResultRejectsUnknownFields(t *testing.T) {
 	dir := t.TempDir()
-	body := `{"version":1,"run_id":"x","surprise":true}`
+	body := `{"version":2,"run_id":"x","surprise":true}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, resultFileName), []byte(body), 0o644))
 
 	_, err := ReadResult(dir)
@@ -155,11 +167,15 @@ func TestSeriesStreaming(t *testing.T) {
 	w, err := OpenSeries(dir)
 	require.NoError(t, err)
 
-	want := []SeriesRow{
-		{T: 1, Phase: "populate", Client: ClientCols{MsgsInFlight: 3, Throughput: 1000.5, P50NS: 10, P90NS: 20, P99NS: 30}},
-		{T: 2, Phase: "measure", Client: ClientCols{MsgsInFlight: 5, Throughput: 2000.25, P50NS: 40, P90NS: 50, P99NS: 60}},
-		{T: 3, Phase: "measure", System: SystemCols{QueueDepth: 900, WALChannelFill: 0.25}, Host: HostCols{RSSBytes: 1 << 30, CPUPercent: 87.5, Threads: 32}},
-	}
+	first := NewRow(1, "populate")
+	first.Set(ColProduceRate, 1000.5)
+	first.Set(ColProduceP99, 30)
+	second := NewRow(2, "measure")
+	second.Set(ColOfferedRate, 2000)
+	second.Set(ColCacheHitRatio, 0.25)
+	second.Set(ColStoredBytes, 1<<30)
+	third := NewRow(3, "measure")
+	want := []SeriesRow{first, second, third}
 	for _, row := range want {
 		require.NoError(t, w.Append(row))
 	}
@@ -167,7 +183,62 @@ func TestSeriesStreaming(t *testing.T) {
 
 	got, err := ReadSeries(dir)
 	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.True(t, want[i].Equal(got[i]), "row %d round-trips", i)
+	}
+	_, ok := got[2].Get(ColProduceRate)
+	assert.False(t, ok, "an absent reading stays absent on disk")
+}
+
+func TestSeriesWritesEmptyCellsForAbsentReadings(t *testing.T) {
+	dir := t.TempDir()
+	w, err := OpenSeries(dir)
+	require.NoError(t, err)
+	row := NewRow(1.25, "measure")
+	row.Set(ColProduceP99, 1234.6)
+	row.Set(ColBrokerCPU, 12.3456)
+	require.NoError(t, w.Append(row))
+	require.NoError(t, w.Close())
+
+	data, err := os.ReadFile(filepath.Join(dir, seriesFileName))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, lines, 2)
+	cells := strings.Split(lines[1], ",")
+	require.Len(t, cells, 2+int(numColumns))
+	assert.Equal(t, "1.250", cells[0])
+	assert.Equal(t, "1235", cells[2+int(ColProduceP99)], "nanoseconds are whole numbers")
+	assert.Equal(t, "12.346", cells[2+int(ColBrokerCPU)])
+	assert.Empty(t, cells[2+int(ColProduceRate)], "an absent reading is an empty cell, never zero")
+}
+
+func TestSeriesRowSetDropsInfinity(t *testing.T) {
+	row := NewRow(0, "measure")
+	row.Set(ColWALCommitRecords, math.Inf(1))
+	_, ok := row.Get(ColWALCommitRecords)
+	assert.False(t, ok)
+	row.Set(ColWALCommitRecords, 0)
+	v, ok := row.Get(ColWALCommitRecords)
+	assert.True(t, ok, "zero is a reading, not an absence")
+	assert.Zero(t, v)
+}
+
+func TestColumnTableIsComplete(t *testing.T) {
+	seen := map[string]bool{}
+	for c := range numColumns {
+		spec := c.Spec()
+		require.NotEmpty(t, spec.Key, "column %d has no key", c)
+		assert.NotEmpty(t, spec.Doc, "column %s has no doc", spec.Key)
+		assert.NotEmpty(t, spec.Unit, "column %s has no unit", spec.Key)
+		assert.False(t, seen[spec.Key], "column %s is declared twice", spec.Key)
+		seen[spec.Key] = true
+		got, ok := LookupColumn(spec.Key)
+		assert.True(t, ok)
+		assert.Equal(t, c, got)
+	}
+	_, ok := LookupColumn("throughput")
+	assert.False(t, ok)
 }
 
 func TestSeriesEmptyAfterHeader(t *testing.T) {
@@ -182,15 +253,34 @@ func TestSeriesEmptyAfterHeader(t *testing.T) {
 
 	head, err := os.ReadFile(filepath.Join(dir, seriesFileName))
 	require.NoError(t, err)
-	assert.Equal(t, seriesHeader, string(head))
+	assert.Equal(t, seriesHeader(), string(head))
+	assert.True(t, strings.HasPrefix(string(head), "t,phase,offered_msgs_per_sec,"))
 }
 
 func TestReadSeriesRejectsShortRow(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, seriesFileName), []byte(seriesHeader+"1,measure\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, seriesFileName), []byte(seriesHeader()+"1,measure\n"), 0o644))
 
 	_, err := ReadSeries(dir)
 	require.Error(t, err)
+}
+
+func TestReadSeriesRejectsGarbageCell(t *testing.T) {
+	dir := t.TempDir()
+	row := "1,measure" + strings.Repeat(",x", int(numColumns)) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, seriesFileName), []byte(seriesHeader()+row), 0o644))
+
+	_, err := ReadSeries(dir)
+	require.ErrorContains(t, err, "offered_msgs_per_sec")
+}
+
+func TestReadSeriesRejectsAnotherSchema(t *testing.T) {
+	dir := t.TempDir()
+	old := "t,phase,client_msgs_in_flight,client_throughput_msgs_per_sec\n1,measure,0,10\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, seriesFileName), []byte(old), 0o644))
+
+	_, err := ReadSeries(dir)
+	require.ErrorIs(t, err, ErrEnvelopeVersion)
 }
 
 func TestIsRun(t *testing.T) {

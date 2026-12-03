@@ -109,8 +109,8 @@ func (h *Histogram) view() result.HistogramView {
 	return viewFromCounts(counts, total)
 }
 
-// deltaView returns the observations added since the previous call and advances prev to the current counts.
-func (h *Histogram) deltaView(prev *[]uint64) result.HistogramView {
+// deltaView returns the observations added since the previous call, and their count, and advances prev.
+func (h *Histogram) deltaView(prev *[]uint64) (result.HistogramView, int64) {
 	h.init()
 	if *prev == nil {
 		*prev = make([]uint64, len(h.counts))
@@ -123,7 +123,7 @@ func (h *Histogram) deltaView(prev *[]uint64) result.HistogramView {
 		(*prev)[i] = cur
 		total += delta[i]
 	}
-	return viewFromCounts(delta, total)
+	return viewFromCounts(delta, total), int64(total)
 }
 
 // viewFromCounts renders percentiles and a maximum from bucket counts.
@@ -182,82 +182,107 @@ func boundAt(i int) float64 {
 	}
 }
 
+// track is one latency distribution read both cumulatively and per observer tick.
+type track struct {
+	h    Histogram
+	mu   sync.Mutex
+	prev []uint64
+}
+
+// record adds one observation.
+func (t *track) record(d time.Duration) { t.h.Record(d) }
+
+// view summarizes every observation so far.
+func (t *track) view() result.HistogramView { return t.h.view() }
+
+// tick summarizes the observations since the previous tick and counts them.
+func (t *track) tick() (result.HistogramView, int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.h.deltaView(&t.prev)
+}
+
 // Observation is the token returned by Start; it carries the scheduled and actual send times.
 type Observation struct {
 	scheduled time.Time
 	started   time.Time
 }
 
-// Measure accumulates client-side latency for one run; it is safe for concurrent use.
+// Measure accumulates one side's traffic: latency from each call's scheduled start, service time from its actual start.
 type Measure struct {
-	corrected   *Histogram
-	uncorrected *Histogram
-	tail        *tailSamples
-	messages    atomic.Int64
-	verified    atomic.Bool
+	latency  track
+	service  track
+	tail     tailSamples
+	messages atomic.Int64
 
-	mu              sync.Mutex
-	prevCorrected   []uint64
-	prevUncorrected []uint64
-	prevMessages    int64
+	mu           sync.Mutex
+	prevMessages int64
+}
+
+// Tick is one observer interval of a Measure.
+type Tick struct {
+	Messages int64
+	Samples  int64
+	Latency  result.HistogramView
+	Service  result.HistogramView
 }
 
 // NewMeasure returns an empty measure.
-func NewMeasure() *Measure {
-	return &Measure{corrected: &Histogram{}, uncorrected: &Histogram{}, tail: &tailSamples{}}
-}
-
-// MarkVerified records that the run had verification enabled.
-func (m *Measure) MarkVerified() { m.verified.Store(true) }
+func NewMeasure() *Measure { return &Measure{} }
 
 // Start records the intended send time and returns a token Finish completes.
 func (m *Measure) Start(scheduled time.Time) Observation {
 	return Observation{scheduled: scheduled, started: time.Now()}
 }
 
-// Finish records one open-loop observation: corrected uses the scheduled time, uncorrected the actual start.
-func (m *Measure) Finish(obs Observation) {
+// Finish records one scheduled call covering n messages.
+func (m *Measure) Finish(obs Observation, n int64) {
 	now := time.Now()
-	corrected := now.Sub(obs.scheduled)
-	m.corrected.Record(corrected)
-	m.uncorrected.Record(now.Sub(obs.started))
-	m.tail.record(corrected)
-}
-
-// Record records one closed-loop observation directly.
-func (m *Measure) Record(latency time.Duration) {
-	m.uncorrected.Record(latency)
+	latency := now.Sub(obs.scheduled)
+	m.latency.record(latency)
+	m.service.record(now.Sub(obs.started))
 	m.tail.record(latency)
+	m.messages.Add(n)
 }
 
-// AddMessages counts how many queue messages an observation covered.
-func (m *Measure) AddMessages(n int64) { m.messages.Add(n) }
+// Record records one unscheduled call covering n messages.
+func (m *Measure) Record(d time.Duration, n int64) {
+	m.latency.record(d)
+	m.service.record(d)
+	m.tail.record(d)
+	m.messages.Add(n)
+}
 
-// Snapshot returns the cumulative histograms and tail samples without resetting.
-func (m *Measure) Snapshot() result.MetricsView {
+// Messages returns how many messages the recorded calls covered.
+func (m *Measure) Messages() int64 { return m.messages.Load() }
+
+// Summary renders the side's cumulative outcome over a measured window of span.
+func (m *Measure) Summary(span time.Duration, msgSize int) *result.SideView {
 	total := m.messages.Load()
-	return result.MetricsView{
-		LatencyCorrected:   m.corrected.view(),
-		LatencyUncorrected: m.uncorrected.view(),
-		TailSamplesNS:      m.tail.snapshot(total),
-		Messages:           total,
-		Verified:           m.verified.Load(),
+	view := &result.SideView{
+		Messages:      total,
+		Latency:       m.latency.view(),
+		Service:       m.service.view(),
+		TailSamplesNS: m.tail.snapshot(total),
 	}
+	if secs := span.Seconds(); secs > 0 {
+		view.ThroughputMsgs = float64(total) / secs
+		view.ThroughputBytes = view.ThroughputMsgs * float64(msgSize)
+	}
+	return view
 }
 
-// SnapshotSince returns the observations recorded since the previous SnapshotSince call.
-func (m *Measure) SnapshotSince(_ time.Time) result.MetricsView {
+// Tick returns the calls and messages recorded since the previous Tick.
+func (m *Measure) Tick() Tick {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	total := m.messages.Load()
 	delta := total - m.prevMessages
 	m.prevMessages = total
-	return result.MetricsView{
-		LatencyCorrected:   m.corrected.deltaView(&m.prevCorrected),
-		LatencyUncorrected: m.uncorrected.deltaView(&m.prevUncorrected),
-		Messages:           delta,
-		Verified:           m.verified.Load(),
-	}
+	m.mu.Unlock()
+
+	latency, samples := m.latency.tick()
+	service, _ := m.service.tick()
+	return Tick{Messages: delta, Samples: samples, Latency: latency, Service: service}
 }
 
 // tailSamples keeps the largest observations in a bounded min-heap.

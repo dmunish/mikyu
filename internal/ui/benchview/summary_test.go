@@ -37,16 +37,18 @@ func sampleResult() result.Result {
 		Environment: result.EnvironmentView{CacheState: "warm"},
 		Phases:      []result.PhaseView{{Name: "measure", Duration: "5s", Bytes: 1 << 30}},
 		Metrics: &result.MetricsView{
-			ThroughputMsgs:  240_123,
-			ThroughputBytes: 61_471_488,
-			LatencyUncorrected: result.HistogramView{
-				P50: 42_000, P90: 180_000, P95: 400_000, P99: 1_200_000, P999: 4_000_000, Max: 8_100_000,
-			},
-			LatencyCorrected: result.HistogramView{
-				P50: 42_000, P90: 180_000, P95: 400_000, P99: 1_200_000, P999: 4_000_000, Max: 8_100_000,
+			Producers: &result.SideView{
+				Messages:        1_200_000,
+				ThroughputMsgs:  240_123,
+				ThroughputBytes: 61_471_488,
+				Latency: result.HistogramView{
+					P50: 42_000, P90: 180_000, P95: 400_000, P99: 1_200_000, P999: 4_000_000, Max: 8_100_000,
+				},
+				Service: result.HistogramView{
+					P50: 42_000, P90: 180_000, P95: 400_000, P99: 1_200_000, P999: 4_000_000, Max: 8_100_000,
+				},
 			},
 			BoundFired: "duration",
-			Messages:   1_200_000,
 		},
 	}
 }
@@ -110,4 +112,44 @@ func TestShowRoundTrip(t *testing.T) {
 	require.NoError(t, Show(&buf, dir, style.PlainTheme(), human.Formatter{}))
 	assert.Contains(t, buf.String(), sampleResult().RunID)
 	assert.Contains(t, buf.String(), dir, "the written path is the directory read")
+}
+
+func TestSummaryShowsBothSidesAndDelivery(t *testing.T) {
+	r := sampleResult()
+	r.Mode = "mix"
+	r.Metrics.Producers.Service.P99 = 900_000
+	r.Metrics.Consumers = &result.SideView{
+		Messages: 1_000_000, ThroughputMsgs: 200_000, ThroughputBytes: 51_200_000,
+		Latency: result.HistogramView{P50: 10_000, P99: 300_000, Max: 2_000_000},
+	}
+	r.Metrics.EndToEnd = &result.HistogramView{P50: 2_000_000, P99: 9_000_000}
+	out := renderSummary(t, r)
+	assert.Contains(t, out, "produce")
+	assert.Contains(t, out, "service", "a service time that differs from latency gets its own row")
+	assert.Contains(t, out, "consume")
+	assert.Contains(t, out, "delivery")
+	assert.Contains(t, out, "200,000")
+}
+
+func TestSummaryListsScheduleEvents(t *testing.T) {
+	r := sampleResult()
+	r.Workload.Rate = 40_000
+	r.Workload.Schedule = []result.StepView{{At: "1m0s", Key: "max_flush_wait", Value: "1ms"}}
+	r.Events = []result.EventView{
+		{T: 60.2, At: "1m0s", Key: "max_flush_wait", Value: "1ms", TookNS: 150_000},
+		{T: 60.2, At: "1m0s", Key: "rate", Value: "150k", Error: "boom"},
+	}
+	out := renderSummary(t, r)
+	assert.Contains(t, out, "schedule")
+	assert.Contains(t, out, "60.2s max_flush_wait=1ms · 60.2s rate=150k (failed: boom)")
+	assert.Contains(t, out, "40,000 msg/s offered")
+	assert.Contains(t, out, "1 scheduled steps")
+}
+
+func TestSummaryBoundsTheScheduleRow(t *testing.T) {
+	r := sampleResult()
+	for i := range 6 {
+		r.Events = append(r.Events, result.EventView{T: float64(i), Key: "rate", Value: "1"})
+	}
+	assert.Contains(t, renderSummary(t, r), "+2 more in result.json")
 }

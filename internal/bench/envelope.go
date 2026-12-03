@@ -38,10 +38,11 @@ func (e *envelope) AddNote(note string) { e.notes = append(e.notes, note) }
 // result returns the envelope's current document.
 func (e *envelope) result() result.Result { return e.r }
 
-// Finish rewrites result.json with the final metrics and closes the series stream.
-func (e *envelope) Finish(m *result.MetricsView, phases []result.PhaseView, aborted string) error {
+// Finish rewrites result.json with the final metrics and schedule events, and closes the series stream.
+func (e *envelope) Finish(m *result.MetricsView, phases []result.PhaseView, events []result.EventView, aborted string) error {
 	e.r.Metrics = m
 	e.r.Phases = phases
+	e.r.Events = events
 	e.r.Notes = e.notes
 	e.r.EndedAt = time.Now()
 	if aborted == "" {

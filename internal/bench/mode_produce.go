@@ -13,7 +13,7 @@ import (
 // runProduce drives the write path: a measured window, then drain.
 func runProduce(ctx context.Context, r *runner) error {
 	r.beginPhase(PhaseMeasure)
-	r.beginMeasure()
+	r.beginMeasure(ctx)
 	if err := r.produce(ctx, func() bool { return r.limitReached(r.written.Load()) }); err != nil {
 		return err
 	}
@@ -31,13 +31,13 @@ func (r *runner) produce(ctx context.Context, until func() bool) error {
 	var wg sync.WaitGroup
 	errCh := make(chan error, w.Workers)
 
-	if r.openLoop() {
+	if r.pacer != nil {
 		schedCtx, cancel := context.WithCancel(ctx)
 		tickets := make(chan time.Time, 256)
 		schedDone := make(chan struct{})
 		go func() {
 			defer close(schedDone)
-			r.dispatchRate(schedCtx, tickets, until)
+			r.pacer.run(schedCtx, tickets, until)
 		}()
 		for range w.Workers {
 			wg.Go(func() {
@@ -84,26 +84,25 @@ func (r *runner) closedProduceWorker(ctx context.Context, until func() bool) err
 		if err := r.appendMessages(ctx, start, bufs); err != nil {
 			return err
 		}
-		r.measure.AddMessages(int64(w.Batch))
-		r.measure.Record(time.Since(began))
+		r.producers.Record(time.Since(began), int64(w.Batch))
 	}
 }
 
-// openProduceWorker appends one batch per scheduled ticket, recording corrected and uncorrected latency.
+// openProduceWorker appends one batch per ticket, timing it from the ticket's scheduled send time.
 func (r *runner) openProduceWorker(ctx context.Context, tickets <-chan time.Time) error {
 	w := r.opts.Workload
 	bufs := makePayloadBuffers(w.Batch, w.MsgSize)
 	for scheduled := range tickets {
+		r.pacer.take()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		obs := r.measure.Start(scheduled)
+		obs := r.producers.Start(scheduled)
 		start := r.seq.Add(uint64(w.Batch)) - uint64(w.Batch)
 		if err := r.appendMessages(ctx, start, bufs); err != nil {
 			return err
 		}
-		r.measure.AddMessages(int64(w.Batch))
-		r.measure.Finish(obs)
+		r.producers.Finish(obs, int64(w.Batch))
 	}
 	return nil
 }
@@ -137,67 +136,6 @@ func (r *runner) appendMessages(ctx context.Context, start uint64, bufs [][]byte
 	r.written.Add(n)
 	r.addPhaseBytes(n)
 	return nil
-}
-
-// dispatchRate paces scheduled send times into the ticket channel at the offered rate.
-func (r *runner) dispatchRate(ctx context.Context, tickets chan<- time.Time, until func() bool) {
-	defer close(tickets)
-	base := time.Now()
-	next := base
-	for {
-		if ctx.Err() != nil || until() {
-			return
-		}
-		rate := r.offeredRate(time.Since(base))
-		if rate == 0 {
-			if !sleepCtx(ctx, 5*time.Millisecond) {
-				return
-			}
-			continue
-		}
-		interval := max(time.Second/time.Duration(rate), time.Microsecond)
-		for !next.After(time.Now()) {
-			select {
-			case tickets <- next:
-			case <-ctx.Done():
-				return
-			}
-			next = next.Add(interval)
-		}
-		if wait := time.Until(next); wait > 0 {
-			if !sleepCtx(ctx, min(wait, time.Millisecond)) {
-				return
-			}
-		}
-	}
-}
-
-// offeredRate interpolates the target send rate at elapsed from the workload's schedule.
-func (r *runner) offeredRate(elapsed time.Duration) uint64 {
-	w := r.opts.Workload
-	if len(w.RateSchedule) == 0 {
-		return w.Rate
-	}
-	points := w.RateSchedule
-	if elapsed <= points[0].At {
-		return points[0].Rate
-	}
-	for i := 1; i < len(points); i++ {
-		if elapsed >= points[i].At {
-			continue
-		}
-		span := points[i].At - points[i-1].At
-		if span <= 0 {
-			return points[i].Rate
-		}
-		frac := float64(elapsed-points[i-1].At) / float64(span)
-		v := float64(points[i-1].Rate) + frac*float64(int64(points[i].Rate)-int64(points[i-1].Rate))
-		if v <= 0 {
-			return 0
-		}
-		return uint64(v)
-	}
-	return points[len(points)-1].Rate
 }
 
 // makePayloadBuffers allocates one reusable buffer per message in a batch.

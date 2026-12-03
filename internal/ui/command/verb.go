@@ -375,6 +375,7 @@ func benchVerb() Verb {
 				Usage: []string{"bench run [flags] [--mode produce|consume|mix|recovery]"},
 				Examples: []Example{
 					{Invocation: "bench run --dir ./data --bytes 1GiB"},
+					{Invocation: "bench run --mode mix --duration 3m --rate 40k --schedule 60s:rate=150k,120s:max_flush_wait=1ms"},
 					{Invocation: "bench run --mode consume --preload 512MiB --verify"},
 				},
 				ExtraFlags: []FlagDoc{
@@ -389,7 +390,6 @@ func benchVerb() Verb {
 					{Name: "verify", Kind: "bool", Doc: "Verify every payload the run reads"},
 					{Name: "cold", Kind: "bool", Doc: "Drop the page cache before measuring"},
 					{Name: "cpu", Kind: "int", Doc: "GOMAXPROCS override; 0 leaves it alone"},
-					{Name: "metric", Kind: "string", Doc: "Series metric to retain; repeatable"},
 					{Name: "file", Kind: "string", Doc: "Scenario YAML file; --mode overrides its mode"},
 				},
 				Flags: FlagsBench,
@@ -409,10 +409,10 @@ func benchVerb() Verb {
 			{
 				Name: "plot", Args: "<run-dir>", Kind: KindAdmin, Modes: ModeCLI | ModeREPL, Local: true,
 				Summary: "Chart a run's series",
-				Long:    "Reads a run's series.csv and draws one ASCII chart per requested metric.",
+				Long:    "Reads a run's series.csv and draws one ASCII chart per requested column, marking where the run's schedule changed the rate or a queue parameter. With no --metric it charts the produce rate, or the consume rate for a run that only consumes.",
 				Usage:   []string{"bench plot <run-dir> [--metric <name>]..."},
 				ExtraFlags: []FlagDoc{
-					{Name: "metric", Kind: "string", Doc: "Metric to chart: throughput, p50, p90, p99, queue_depth, size_bytes, rss_bytes, cpu_percent", Default: "throughput"},
+					{Name: "metric", Kind: "string", Doc: "Series column to chart, e.g. produce_p99_ns or wal_commits_per_sec; repeatable"},
 				},
 			},
 		},

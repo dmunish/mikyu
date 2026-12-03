@@ -73,7 +73,6 @@ type Options struct {
 	Verify             bool
 	Cold               bool
 	CPU                int
-	Metrics            []string
 	Workload           Workload
 	Spec               spec.Spec
 	Progress           func(ProgressEvent)

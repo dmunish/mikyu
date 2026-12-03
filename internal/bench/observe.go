@@ -11,21 +11,18 @@ import (
 
 	"github.com/dmunish/mikyu"
 	"github.com/dmunish/mikyu/internal/bench/result"
+	"github.com/dmunish/mikyu/internal/metrics"
 )
 
-// observer samples client, system, and host observations once per second and streams them to the envelope.
+// observer samples the run, its queues, and both processes once per second and streams one row per sample.
 type observer struct {
-	client mikyu.Client
+	r      *runner
 	env    *envelope
-	m      *Measure
-	phase  func() Phase
-	names  []string
-	kind   string
 	stderr io.Writer
 
-	start  time.Time
 	lastAt time.Time
-	calls  *Histogram
+	prev   storageTotals
+	calls  Histogram
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -33,19 +30,21 @@ type observer struct {
 	mu     sync.Mutex
 }
 
-// newObserver builds an observer over one run's client, envelope, and queue set.
-func newObserver(client mikyu.Client, env *envelope, m *Measure, phase func() Phase, names []string, kind string, stderr io.Writer) *observer {
-	return &observer{client: client, env: env, m: m, phase: phase, names: names, kind: kind, stderr: stderr, calls: &Histogram{}}
+// newObserver builds an observer over one run.
+func newObserver(r *runner, env *envelope, stderr io.Writer) *observer {
+	return &observer{r: r, env: env, stderr: stderr}
 }
 
-// Start launches the sampling goroutine; Stop ends it.
+// Start takes the baseline the first row's per-second readings diff against, then samples every second; Stop ends it.
 func (o *observer) Start(ctx context.Context) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.ctx, o.cancel = context.WithCancel(ctx)
 	o.done = make(chan struct{})
-	o.start = time.Now()
-	o.lastAt = o.start
+	o.lastAt = time.Now()
+	if snapshot, err := o.r.client.Metrics(o.ctx); err == nil {
+		o.prev = totalsOf(snapshot, o.r.queueNames)
+	}
 	go o.run()
 }
 
@@ -79,11 +78,10 @@ func (o *observer) run() {
 	}
 }
 
-// tick appends one observation row.
+// tick appends one row.
 func (o *observer) tick() {
-	now := time.Now()
 	began := time.Now()
-	snapshot, err := o.client.Metrics(o.ctx)
+	snapshot, err := o.r.client.Metrics(o.ctx)
 	o.calls.Record(time.Since(began))
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -91,64 +89,192 @@ func (o *observer) tick() {
 		}
 		return
 	}
-	row := result.SeriesRow{
-		T:      now.Sub(o.start).Seconds(),
-		Phase:  string(o.phase()),
-		Client: o.clientCols(now),
-		System: systemCols(snapshot, o.names, o.kind),
-		Host:   hostCols(readHostStats()),
-	}
+	now := time.Now()
+	elapsed := now.Sub(o.lastAt).Seconds()
+	o.lastAt = now
+
+	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
+	o.r.sampleClient(&row, now, elapsed)
+	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev, elapsed)
+	o.r.sampleBacklog(&row, snapshot)
+	row.Set(result.ColClientCPU, readHostStats().CPUPercent)
 	if err := o.env.AppendRow(row); err != nil {
 		fmt.Fprintf(o.stderr, "bench observer: series: %v\n", err)
 	}
 }
 
-// clientCols computes the throughput and latency deltas since the previous tick.
-func (o *observer) clientCols(now time.Time) result.ClientCols {
-	delta := o.m.SnapshotSince(o.lastAt)
-	elapsed := now.Sub(o.lastAt).Seconds()
-	o.lastAt = now
-	throughput := 0.0
+// sampleClient fills the columns the bench itself measures: offered load and each side's traffic.
+func (r *runner) sampleClient(row *result.SeriesRow, now time.Time, elapsed float64) {
+	if r.pacer != nil {
+		row.Set(result.ColOfferedRate, float64(r.pacer.offered()))
+		row.Set(result.ColSendBacklog, float64(r.pacer.backlog(now)))
+	}
+	if r.drivesProduce() {
+		t := r.producers.Tick()
+		setSide(row, t, elapsed, result.ColProduceRate, result.ColProduceSamples)
+		if t.Samples > 0 {
+			row.Set(result.ColProduceP50, float64(t.Latency.P50))
+			row.Set(result.ColProduceP99, float64(t.Latency.P99))
+			row.Set(result.ColProduceMax, float64(t.Latency.Max))
+			row.Set(result.ColProduceServiceP99, float64(t.Service.P99))
+		}
+	}
+	if r.drivesConsume() {
+		t := r.consumers.Tick()
+		setSide(row, t, elapsed, result.ColConsumeRate, result.ColConsumeSamples)
+		if t.Samples > 0 {
+			row.Set(result.ColConsumeP50, float64(t.Latency.P50))
+			row.Set(result.ColConsumeP99, float64(t.Latency.P99))
+		}
+	}
+	if r.tracksDelivery() {
+		if view, n := r.e2e.tick(); n > 0 {
+			row.Set(result.ColE2EP50, float64(view.P50))
+			row.Set(result.ColE2EP99, float64(view.P99))
+		}
+	}
+}
+
+// setSide writes a side's message rate and sample count.
+func setSide(row *result.SeriesRow, t Tick, elapsed float64, rate, samples result.Column) {
 	if elapsed > 0 {
-		throughput = float64(delta.Messages) / elapsed
+		row.Set(rate, float64(t.Messages)/elapsed)
 	}
-	return result.ClientCols{
-		Throughput: throughput,
-		P50NS:      delta.LatencyUncorrected.P50,
-		P90NS:      delta.LatencyUncorrected.P90,
-		P99NS:      delta.LatencyUncorrected.P99,
-	}
+	row.Set(samples, float64(t.Samples))
 }
 
-// systemCols aggregates the run's queues from one snapshot.
-func systemCols(snapshot mikyu.Metrics, names []string, kind string) result.SystemCols {
-	var cols result.SystemCols
+// sampleBacklog fills the queue backlog: what consumers have yet to take, only in a run that consumes.
+func (r *runner) sampleBacklog(row *result.SeriesRow, snapshot mikyu.Metrics) {
+	if !r.drivesConsume() {
+		return
+	}
+	queues := runQueues(snapshot, r.queueNames)
+	if !r.isLog() {
+		var active int64
+		for _, q := range queues {
+			active += q.Tasks.Active
+		}
+		row.Set(result.ColQueueBacklog, float64(active))
+		return
+	}
+	position, ok := r.consumerPosition()
+	if !ok {
+		return
+	}
+	var head int64
+	for _, q := range queues {
+		head += q.LastOffset()
+	}
+	row.Set(result.ColQueueBacklog, float64(max(head-int64(position), 0)))
+}
+
+// storageTotals are the cumulative engine counters a row diffs against.
+type storageTotals struct {
+	valid   bool
+	appends int64
+	commits int64
+	blocks  int64
+	hits    int64
+	misses  int64
+	commit  metrics.HistogramSnapshot // merged wal_flush_duration, in seconds
+}
+
+// totalsOf sums the run's queues' cumulative counters.
+func totalsOf(snapshot mikyu.Metrics, names []string) storageTotals {
+	t := storageTotals{valid: true}
+	for _, q := range runQueues(snapshot, names) {
+		t.appends += q.Counters["appends"]
+		t.commits += q.Counters["wal_flushes"]
+		t.blocks += q.Counters["wal_block_events"]
+		t.hits += q.Counters["cache_hits"]
+		t.misses += q.Counters["cache_misses"]
+		if h, ok := q.Histograms["wal_flush_duration"]; ok && len(h.Counts) > 0 {
+			t.commit = mergeCounts(t.commit, h)
+		}
+	}
+	return t
+}
+
+// mergeCounts adds one queue's histogram into the running total; every queue shares the engine's bounds.
+func mergeCounts(acc metrics.HistogramSnapshot, h metrics.HistogramView) metrics.HistogramSnapshot {
+	if acc.Counts == nil {
+		return metrics.HistogramSnapshot{Bounds: h.Bounds, Counts: slices.Clone(h.Counts), Total: h.Total}
+	}
+	if len(acc.Counts) != len(h.Counts) {
+		return acc
+	}
+	for i, n := range h.Counts {
+		acc.Counts[i] += n
+	}
+	acc.Total += h.Total
+	return acc
+}
+
+// sampleStorage fills the engine and process columns from one snapshot and returns the totals the next row diffs against.
+func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals, elapsed float64) storageTotals {
+	queues := runQueues(snapshot, names)
+	var stored, pending int64
+	for _, q := range queues {
+		stored += q.SizeBytes()
+		pending += q.Gauges["wal_pending"]
+	}
+	if len(queues) > 0 {
+		row.Set(result.ColStoredBytes, float64(stored))
+		row.Set(result.ColWALPending, float64(pending))
+		eff := queues[0].EffectiveSpec(snapshot.Session)
+		if v := eff.Flush.MaxWait; v != nil {
+			row.Set(result.ColCfgMaxFlushWait, float64(v.Duration()))
+		}
+		if v := eff.Flush.MaxBytes; v != nil {
+			row.Set(result.ColCfgMaxFlushBytes, float64(*v))
+		}
+		if v := eff.Storage.MaxCache; v != nil {
+			row.Set(result.ColCfgMaxCache, float64(*v))
+		}
+	}
+	row.Set(result.ColBrokerCPU, snapshot.Process.CPUPercent)
+	row.Set(result.ColBrokerRSS, float64(snapshot.Process.RSSBytes))
+
+	cur := totalsOf(snapshot, names)
+	if !prev.valid || elapsed <= 0 {
+		return cur
+	}
+	commits := cur.commits - prev.commits
+	row.Set(result.ColWALCommitRate, float64(commits)/elapsed)
+	row.Set(result.ColWALBlockRate, float64(cur.blocks-prev.blocks)/elapsed)
+	if commits > 0 {
+		row.Set(result.ColWALCommitRecords, float64(cur.appends-prev.appends)/float64(commits))
+		if p99, ok := commitP99(prev.commit, cur.commit); ok {
+			row.Set(result.ColWALCommitP99, p99)
+		}
+	}
+	if reads := (cur.hits - prev.hits) + (cur.misses - prev.misses); reads > 0 {
+		row.Set(result.ColCacheHitRatio, float64(cur.hits-prev.hits)/float64(reads))
+	}
+	return cur
+}
+
+// commitP99 returns the 99th percentile, in nanoseconds, of the WAL batches between two cumulative histograms.
+func commitP99(prev, cur metrics.HistogramSnapshot) (float64, bool) {
+	if len(cur.Counts) == 0 || cur.Total <= prev.Total {
+		return 0, false
+	}
+	delta := metrics.HistogramSnapshot{Bounds: cur.Bounds, Counts: slices.Clone(cur.Counts), Total: cur.Total - prev.Total}
+	if len(prev.Counts) == len(cur.Counts) {
+		for i := range delta.Counts {
+			delta.Counts[i] -= prev.Counts[i]
+		}
+	}
+	return delta.Percentile(0.99) * float64(time.Second), true
+}
+
+// runQueues returns the snapshot's views of the run's own queues.
+func runQueues(snapshot mikyu.Metrics, names []string) []metrics.QueueView {
+	var out []metrics.QueueView
 	for _, q := range snapshot.Queues {
-		if !slices.Contains(names, q.Name) {
-			continue
+		if slices.Contains(names, q.Name) {
+			out = append(out, q)
 		}
-		if kind == KindTask {
-			cols.QueueDepth += q.Tasks.Active
-		} else {
-			cols.QueueDepth += q.LastOffset() - q.MinOffset()
-		}
-		cols.Segments += q.Segments()
-		cols.SizeBytes += q.SizeBytes()
-		cols.CacheHits += q.Counters["cache_hits"]
-		cols.CacheMisses += q.Counters["cache_misses"]
-		cols.WALChannelFill = max(cols.WALChannelFill, q.Backpressure.WALChannelFill)
-		cols.WALByteFill = max(cols.WALByteFill, q.Backpressure.WALByteFill)
 	}
-	cols.CacheBytes = snapshot.Storage.CacheBytes
-	return cols
-}
-
-// hostCols converts the host reading into the series shape.
-func hostCols(stats HostStats) result.HostCols {
-	return result.HostCols{
-		RSSBytes:   stats.RSSBytes,
-		CPUPercent: stats.CPUPercent,
-		OpenFDs:    stats.OpenFDs,
-		Threads:    stats.Threads,
-	}
+	return out
 }

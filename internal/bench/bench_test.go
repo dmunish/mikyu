@@ -39,7 +39,11 @@ func TestProduceClosedLoop(t *testing.T) {
 	require.True(t, res.Complete)
 	require.NotNil(t, res.Metrics)
 	assert.Equal(t, "bytes", res.Metrics.BoundFired)
-	assert.Greater(t, res.Metrics.Messages, int64(0))
+	require.NotNil(t, res.Metrics.Producers)
+	assert.Nil(t, res.Metrics.Consumers, "a produce run measures no consumers")
+	assert.Nil(t, res.Metrics.EndToEnd)
+	assert.Positive(t, res.Metrics.Producers.Messages)
+	assert.Equal(t, res.Metrics.Producers.Latency, res.Metrics.Producers.Service, "an unscheduled call has no queueing to separate")
 	assert.Equal(t, "produce", res.Mode)
 	assert.Equal(t, "embedded", res.Access)
 	assert.NotEmpty(t, res.Phases)
@@ -54,7 +58,7 @@ func TestProduceBatch(t *testing.T) {
 	res, err := Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.True(t, res.Complete)
-	moved := res.Metrics.Messages * int64(opts.Workload.MsgSize)
+	moved := res.Metrics.Producers.Messages * int64(opts.Workload.MsgSize)
 	assert.GreaterOrEqual(t, moved, opts.Workload.Bytes, "counted bytes must cover the budget")
 }
 
@@ -68,7 +72,20 @@ func TestProduceOpenLoop(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Complete)
 	assert.Equal(t, "duration", res.Metrics.BoundFired)
-	assert.InDelta(t, 10_000.0, res.Metrics.ThroughputMsgs, 1_000.0, "offered rate must be tracked")
+	assert.InDelta(t, 10_000.0, res.Metrics.Producers.ThroughputMsgs, 1_000.0, "offered rate must be tracked")
+}
+
+// The rate counts messages, so batching changes how often a worker calls, never how much is offered.
+func TestProduceRateCountsMessagesNotBatches(t *testing.T) {
+	opts := baseOptions(t, ModeProduce)
+	opts.Spec = asyncSpec()
+	opts.Workload.Duration = time.Second
+	opts.Workload.Batch = 50
+	opts.Workload.Rate = 10_000
+
+	res, err := Run(t.Context(), opts)
+	require.NoError(t, err)
+	assert.InDelta(t, 10_000.0, res.Metrics.Producers.ThroughputMsgs, 1_000.0)
 }
 
 func TestConsumeWithPreload(t *testing.T) {
@@ -80,7 +97,9 @@ func TestConsumeWithPreload(t *testing.T) {
 	res, err := Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.True(t, res.Complete)
-	assert.Equal(t, int64((1<<20)/256), res.Metrics.Messages)
+	require.NotNil(t, res.Metrics.Consumers)
+	assert.Nil(t, res.Metrics.Producers, "the populate phase is not measured")
+	assert.Equal(t, int64((1<<20)/256), res.Metrics.Consumers.Messages)
 }
 
 // A run that stops because its source ran out did not hit any declared bound, and must not claim one did.
@@ -95,7 +114,7 @@ func TestConsumeReportsDrainedWhenTheBacklogRunsOut(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Complete)
 	assert.Equal(t, "drained", res.Metrics.BoundFired)
-	assert.Positive(t, res.Metrics.Messages, "a drained backlog still produced observations")
+	assert.Positive(t, res.Metrics.Consumers.Messages, "a drained backlog still produced observations")
 }
 
 func TestProduceTaskQueue(t *testing.T) {
@@ -108,19 +127,33 @@ func TestProduceTaskQueue(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Complete)
 	assert.Equal(t, "task", res.Workload.Kind)
-	assert.Greater(t, res.Metrics.Messages, int64(0))
+	assert.Positive(t, res.Metrics.Producers.Messages)
 }
 
-func TestMixSymmetric(t *testing.T) {
-	opts := baseOptions(t, ModeMix)
-	opts.Spec = asyncSpec()
-	opts.Workload.Duration = 500 * time.Millisecond
-	opts.Workload.Workers = 2
+// A mix run reports each side on its own, plus how old a record is when its consumer gets it.
+func TestMixMeasuresEachSideApart(t *testing.T) {
+	for _, kind := range []string{KindLog, KindTask} {
+		t.Run(kind, func(t *testing.T) {
+			opts := baseOptions(t, ModeMix)
+			opts.Spec = asyncSpec()
+			opts.Workload.Kind = kind
+			opts.Workload.Duration = 500 * time.Millisecond
+			opts.Workload.Workers = 2
+			opts.Workload.AckRate = 1
 
-	res, err := Run(t.Context(), opts)
-	require.NoError(t, err)
-	require.True(t, res.Complete)
-	assert.Greater(t, res.Metrics.Messages, int64(0))
+			res, err := Run(t.Context(), opts)
+			require.NoError(t, err)
+			require.True(t, res.Complete)
+			m := res.Metrics
+			require.NotNil(t, m.Producers)
+			require.NotNil(t, m.Consumers)
+			require.NotNil(t, m.EndToEnd, "consumers read what the producers just wrote")
+			assert.Positive(t, m.Producers.Messages)
+			assert.Positive(t, m.Consumers.Messages)
+			assert.LessOrEqual(t, m.Consumers.Messages, m.Producers.Messages, "consumers never read more than was written")
+			assert.Positive(t, m.EndToEnd.P50)
+		})
+	}
 }
 
 func TestAbortOnCancel(t *testing.T) {
@@ -164,7 +197,9 @@ func TestEnvelopeStreaming(t *testing.T) {
 	dir := t.TempDir()
 	env, err := newEnvelope(dir, result.Result{Version: result.CurrentVersion, RunID: "bench-partial", Mode: "produce"})
 	require.NoError(t, err)
-	require.NoError(t, env.AppendRow(result.SeriesRow{T: 1, Phase: "measure", Client: result.ClientCols{Throughput: 1000}}))
+	row := result.NewRow(1, "measure")
+	row.Set(result.ColProduceRate, 1000)
+	require.NoError(t, env.AppendRow(row))
 
 	loaded, err := result.ReadResult(dir)
 	require.NoError(t, err, "a partially written envelope must stay readable")
@@ -173,7 +208,9 @@ func TestEnvelopeStreaming(t *testing.T) {
 	rows, err := result.ReadSeries(dir)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, 1000.0, rows[0].Client.Throughput)
+	v, ok := rows[0].Get(result.ColProduceRate)
+	assert.True(t, ok)
+	assert.Equal(t, 1000.0, v)
 
 	require.NoError(t, env.series.Close())
 }

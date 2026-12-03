@@ -62,19 +62,18 @@ func TestEnsureBoundMeasuresForTheDefaultDuration(t *testing.T) {
 	require.NoError(t, w.Validate())
 }
 
-// A reading mode with no backlog measures nothing, so a bare run must backfill one.
-func TestEnsureBoundBackfillsTheReadingModes(t *testing.T) {
-	for _, mode := range []Mode{ModeConsume, ModeMix} {
-		w := DefaultWorkload()
-		w.EnsureBound(mode)
-		assert.Equal(t, int64(DefaultPreload), w.Preload, mode)
-		assert.Equal(t, int64(DefaultPreload), w.Bytes, "%s drains exactly its own backlog", mode)
-		require.NoError(t, w.Validate(), mode)
-	}
+// A consume run with no backlog measures nothing, so a bare run must backfill one.
+func TestEnsureBoundBackfillsTheConsumeMode(t *testing.T) {
+	w := DefaultWorkload()
+	w.EnsureBound(ModeConsume)
+	assert.Equal(t, int64(DefaultPreload), w.Preload)
+	assert.Equal(t, int64(DefaultPreload), w.Bytes, "consume drains exactly its own backlog")
+	require.NoError(t, w.Validate())
 }
 
-func TestEnsureBoundLeavesAWriteModeUnbackfilled(t *testing.T) {
-	for _, mode := range []Mode{ModeProduce, ModeRecovery} {
+// A mix run's consumers read what its producers write, so a backlog would only delay them.
+func TestEnsureBoundLeavesTheWritingModesUnbackfilled(t *testing.T) {
+	for _, mode := range []Mode{ModeProduce, ModeMix, ModeRecovery} {
 		w := DefaultWorkload()
 		w.EnsureBound(mode)
 		assert.Zero(t, w.Preload, "%s has nothing to read back", mode)

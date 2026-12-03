@@ -61,6 +61,9 @@ func TestBenchRejectsAFlagAnotherModeOwns(t *testing.T) {
 		{"preload in consume", []string{"--mode", "consume", "--preload", "1MiB"}, true},
 		{"rate in consume", []string{"--mode", "consume", "--rate", "1000"}, false},
 		{"rate in mix", []string{"--mode", "mix", "--rate", "1000"}, true},
+		{"preload in mix", []string{"--mode", "mix", "--preload", "1MiB"}, false},
+		{"schedule in consume", []string{"--mode", "consume", "--schedule", "1s:max_cache=64MiB"}, true},
+		{"schedule in recovery", []string{"--mode", "recovery", "--crash-after-bytes", "1MiB", "--schedule", "1s:max_cache=64MiB"}, false},
 		{"crash-after-bytes in recovery", []string{"--mode", "recovery", "--crash-after-bytes", "1MiB"}, true},
 		{"crash-after-bytes in produce", []string{"--crash-after-bytes", "1MiB"}, false},
 		{"unscoped flag in recovery", []string{"--mode", "recovery", "--workers", "2"}, true},
@@ -250,12 +253,35 @@ func TestBenchCleanupStaleIsOnByDefault(t *testing.T) {
 	assert.True(t, opts.NoCleanupStale)
 }
 
-func TestBenchMetricFlagAcceptsCommaLists(t *testing.T) {
+// A run records every column, so there is nothing for a run-time --metric to select.
+func TestBenchRunHasNoMetricFlag(t *testing.T) {
+	_, err := resolveBench([]string{"--dir", "d", "--duration", "1s", "--metric", "p50"},
+		spec.BuiltinSession(), envLookup(nil))
+	require.ErrorIs(t, err, bench.ErrUsage)
+}
+
+func TestBenchRateAndScheduleFlags(t *testing.T) {
 	opts, err := resolveBench(
-		[]string{"--dir", "d", "--duration", "1s", "--metric", "p50,p99", "--metric", "throughput"},
+		[]string{"--dir", "d", "--duration", "2m", "--rate", "40k", "--schedule", "60s:rate=150k,60s:max_flush_wait=1ms"},
 		spec.BuiltinSession(), envLookup(nil))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p50", "p99", "throughput"}, opts.Metrics)
+	assert.Equal(t, uint64(40_000), opts.Workload.Rate)
+	assert.Equal(t, []bench.Step{
+		{At: time.Minute, Key: "rate", Value: "150k"},
+		{At: time.Minute, Key: "max_flush_wait", Value: "1ms"},
+	}, opts.Workload.Schedule)
+
+	_, err = resolveBench([]string{"--dir", "d", "--duration", "1s", "--schedule", "1s:durability=async"},
+		spec.BuiltinSession(), envLookup(nil))
+	require.ErrorIs(t, err, bench.ErrUsage, "a create-only key is refused before the run starts")
+}
+
+func TestBenchScheduleFromTheEnvironment(t *testing.T) {
+	opts, err := resolveBench([]string{"--dir", "d", "--duration", "1s"},
+		spec.BuiltinSession(), envLookup(map[string]string{"MIKYU_BENCH_SCHEDULE": "0s:rate=10"}))
+	require.NoError(t, err)
+	require.Len(t, opts.Workload.Schedule, 1)
+	assert.True(t, opts.Workload.OpenLoop())
 }
 
 func TestSplitCSVTrimsAndDropsEmpties(t *testing.T) {
@@ -266,7 +292,7 @@ func TestSplitCSVTrimsAndDropsEmpties(t *testing.T) {
 func TestModeScopeDocNamesEveryScopedMode(t *testing.T) {
 	preload, ok := bench.Lookup("preload")
 	require.True(t, ok)
-	assert.Equal(t, "consume|mix", modeScopeDoc(preload))
+	assert.Equal(t, "consume", modeScopeDoc(preload))
 
 	rate, ok := bench.Lookup("rate")
 	require.True(t, ok)

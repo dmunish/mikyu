@@ -43,12 +43,12 @@
       --msg-size             <bytes>     Payload size in bytes (default 1 KiB)
       --bytes                <bytes>     Total bytes to write before stopping
       --duration             <duration>  Total measure-phase duration (default 1m0s)
-      --rate                 <uint32>    Target messages/s; 0 = unthrottled (produce|mix only) (default 0)
-      --rate-schedule        <string>    Rate schedule: '0:0,30s:100k,60s:10k' (produce|mix only)
+      --rate                 <rate>      Offered messages/s (100k, 1.5M); 0 runs closed-loop unless the schedule sets a rate (produce|mix only) (default 0)
+      --schedule             <schedule>  Timeline of rate and mutable queue-parameter changes: '60s:rate=150k,60s:max_flush_wait=1ms' (produce|consume|mix only)
       --workers              <int>       Concurrent client workers (default 8)
       --batch                <int>       Messages per API call (default 64)
       --keys                 <int>       Distinct key cardinality; 0 = unkeyed (produce|mix only) (default 0)
-      --preload              <bytes>     Bytes written before measurement (populate phase) (consume|mix only) (default unlimited)
+      --preload              <bytes>     Bytes written before measurement (populate phase) (consume only) (default unlimited)
       --ack-rate             <float>     Fraction of task dequeues that Ack (rest Nack) (consume|mix only) (default 0.9)
       --crash-after-bytes    <bytes>     Bytes written before simulated crash (recovery only)
       --seed                 <uint32>    PRNG seed for payload generation and ack decisions (default 0)
@@ -65,10 +65,10 @@
       --verify               <bool>      Verify every payload the run reads
       --cold                 <bool>      Drop the page cache before measuring
       --cpu                  <int>       GOMAXPROCS override; 0 leaves it alone
-      --metric               <string>    Series metric to retain; repeatable
       --file                 <string>    Scenario YAML file; --mode overrides its mode
 
   EXAMPLES
     > mikyu bench run --dir ./data --bytes 1GiB
+    > mikyu bench run --mode mix --duration 3m --rate 40k --schedule 60s:rate=150k,120s:max_flush_wait=1ms
     > mikyu bench run --mode consume --preload 512MiB --verify
 

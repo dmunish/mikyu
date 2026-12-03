@@ -30,7 +30,7 @@ func TestDaemonAccess(t *testing.T) {
 	require.True(t, res.Complete)
 	assert.Equal(t, "daemon", res.Access)
 	assert.NotEmpty(t, res.AccessTarget)
-	assert.Greater(t, res.Metrics.Messages, int64(0))
+	assert.Greater(t, res.Metrics.Producers.Messages, int64(0))
 	assert.False(t, daemon.IsDaemonAlive(res.AccessTarget), "a non-persisted daemon must be stopped")
 }
 

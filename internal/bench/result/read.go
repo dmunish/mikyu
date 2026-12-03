@@ -5,9 +5,12 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -40,7 +43,7 @@ func ReadResult(dir string) (Result, error) {
 	return r, nil
 }
 
-// ReadSeries reads every observation from <dir>/series.csv.
+// ReadSeries reads every observation from <dir>/series.csv; a header from another schema is ErrEnvelopeVersion.
 func ReadSeries(dir string) ([]SeriesRow, error) {
 	file, err := os.Open(filepath.Join(dir, seriesFileName))
 	if err != nil {
@@ -51,22 +54,33 @@ func ReadSeries(dir string) ([]SeriesRow, error) {
 	}
 	defer file.Close()
 
-	records, err := csv.NewReader(file).ReadAll()
+	reader := csv.NewReader(file)
+	reader.ReuseRecord = true
+	header, err := reader.Read()
+	if errors.Is(err, io.EOF) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(records) < 2 {
-		return nil, nil
+	if strings.Join(header, ",")+"\n" != seriesHeader() {
+		return nil, fmt.Errorf("%w: series.csv header does not match this build", ErrEnvelopeVersion)
 	}
-	rows := make([]SeriesRow, 0, len(records)-1)
-	for _, rec := range records[1:] {
-		row, err := parseRow(rec)
+	var rows []SeriesRow
+	for line := 2; ; line++ {
+		rec, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			return rows, nil
+		}
 		if err != nil {
 			return nil, err
 		}
+		row, err := parseRow(rec)
+		if err != nil {
+			return nil, fmt.Errorf("result: series.csv line %d: %w", line, err)
+		}
 		rows = append(rows, row)
 	}
-	return rows, nil
 }
 
 // IsRun reports whether dir holds both envelope files.
@@ -79,45 +93,23 @@ func IsRun(dir string) bool {
 	return true
 }
 
+// parseRow decodes one record; an empty cell is an absent reading.
 func parseRow(rec []string) (SeriesRow, error) {
-	if len(rec) != 19 {
-		return SeriesRow{}, errors.New("result: series row has " + strconv.Itoa(len(rec)) + " columns, want 19")
+	t, err := strconv.ParseFloat(rec[0], 64)
+	if err != nil {
+		return SeriesRow{}, err
 	}
-	var r SeriesRow
-	r.T, _ = strconv.ParseFloat(rec[0], 64)
-	r.Phase = rec[1]
-	r.Client = ClientCols{
-		MsgsInFlight: num(rec[2]),
-		Throughput:   flt(rec[3]),
-		P50NS:        num(rec[4]),
-		P90NS:        num(rec[5]),
-		P99NS:        num(rec[6]),
+	row := NewRow(t, rec[1])
+	for c := range numColumns {
+		cell := rec[2+int(c)]
+		if cell == "" {
+			continue
+		}
+		v, err := strconv.ParseFloat(cell, 64)
+		if err != nil {
+			return SeriesRow{}, fmt.Errorf("%s: %w", Columns[c].Key, err)
+		}
+		row.Set(c, v)
 	}
-	r.System = SystemCols{
-		QueueDepth:     num(rec[7]),
-		Segments:       num(rec[8]),
-		SizeBytes:      num(rec[9]),
-		CacheHits:      num(rec[10]),
-		CacheMisses:    num(rec[11]),
-		CacheBytes:     num(rec[12]),
-		WALChannelFill: flt(rec[13]),
-		WALByteFill:    flt(rec[14]),
-	}
-	r.Host = HostCols{
-		RSSBytes:   num(rec[15]),
-		CPUPercent: flt(rec[16]),
-		OpenFDs:    num(rec[17]),
-		Threads:    num(rec[18]),
-	}
-	return r, nil
-}
-
-func num(s string) int64 {
-	v, _ := strconv.ParseInt(s, 10, 64)
-	return v
-}
-
-func flt(s string) float64 {
-	v, _ := strconv.ParseFloat(s, 64)
-	return v
+	return row, nil
 }

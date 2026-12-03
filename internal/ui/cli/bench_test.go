@@ -79,7 +79,7 @@ func TestBenchRunWritesARunWithoutOpeningAClient(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, out, "spec")
-	assert.Contains(t, out, "MSGS/S")
+	assert.Contains(t, out, "PRODUCED/S")
 	assert.NotContains(t, app.errOut.String(), "\x1b[", "a pipe never gets a progress bar")
 	assert.NotContains(t, out, "unknown command", "the run must dispatch, not fall through")
 }
@@ -94,7 +94,7 @@ func TestBenchRunConsumesThroughTheModeFlag(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, out, "spec")
-	assert.Contains(t, out, "MSGS/S")
+	assert.Contains(t, out, "CONSUMED/S")
 }
 
 // TestBenchRunNeedsNoDirectoryFlag proves the run's own data directory is the fallback.
@@ -107,7 +107,7 @@ func TestBenchRunNeedsNoDirectoryFlag(t *testing.T) {
 		"--bytes", "65536", "--workers", "1")
 	require.NoError(t, err)
 
-	assert.Contains(t, out, "MSGS/S")
+	assert.Contains(t, out, "PRODUCED/S")
 	assert.DirExists(t, "mikyu-bench")
 }
 
