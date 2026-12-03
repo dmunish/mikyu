@@ -4,5 +4,6 @@
 .scratch
 
 skills-lock.json
-bench-scratch/
-bench/
+/bench-scratch/
+/bench/
+/tune/
