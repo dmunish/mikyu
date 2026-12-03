@@ -2447,7 +2447,7 @@ func exitCode(err error) int {
   - `TestOrderedDelivery`, `TestBoundedSubmissionBlocksAndCancels`, `TestFailurePropagation`, `TestWriteErrorEntersFailedState`, `TestCloseDuringFlight`, `TestCloseIsIdempotent`, `TestDataSyncBoundary`, `TestSyncFailsAfterBatchError`, `TestSyncWaitsForInFlightWrites`, `TestDoneMaySubmitAnotherBatch`.
   - `iow`'s `TestMain` ignores the process-wide ring/iocp reapers by design (they outlive the test binary).
 - Bench tests:
-  - `internal/bench/table_test.go`, `bench_test.go`, `measure_test.go`, `verify_test.go`, `access_test.go`, `mode_*_test.go`, `lifecycle_test.go`, `defaults_test.go`, `host_test.go`, `cache_test.go`, `metrics_test.go`, `observe_test.go`, `phases_test.go`.
+  - `internal/bench/table_test.go`, `bench_test.go`, `measure_test.go`, `verify_test.go`, `access_test.go`, `mode_*_test.go`, `lifecycle_test.go`, `defaults_test.go`, `host_test.go`, `cache_test.go`, `observe_test.go`, `phases_test.go`, `pacer_test.go`, `schedule_test.go`.
   - `internal/bench/result/result_test.go`.
   - `internal/node/bench_test.go`, `internal/engine/stress_bench_test.go`, `internal/queue/taskqueue/bench_test.go` — build-tagged `bench`.
 
