@@ -81,7 +81,7 @@ func TestRuntimeSourceShape(t *testing.T) {
 		"latency.p50":      snap.Scheduler.Latency.P50,
 		"latency.p90":      snap.Scheduler.Latency.P90,
 		"latency.p99":      snap.Scheduler.Latency.P99,
-		"cpu.percent":      snap.Process.CPUPercent,
+		"cpu.cores":        snap.Process.CPUCores,
 		"cpu.usersec":      snap.Process.CPUSecondsUser,
 		"cpu.syssec":       snap.Process.CPUSecondsSys,
 		"locks.globalwait": snap.Locks.GlobalWaitSec,

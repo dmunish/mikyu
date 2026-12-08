@@ -58,7 +58,7 @@ const (
 //	Signal                                Warn     Critical
 //	storage.cache_bytes / cache_limit     >= 0.95
 //	gc.pause.p99_ms                       > 10     > 50
-//	process.cpu_percent                   > 80     > 95
+//	process.cpu_cores / gomaxprocs        > 0.8    > 0.95
 //
 // A signal sitting at zero reads as absent rather than as a violation, so a
 // quiet queue is always healthy and an unconfigured bound never trips a ratio.
@@ -72,8 +72,8 @@ const (
 	cacheWarn    = 0.95
 	pauseWarnMs  = 10
 	pauseCritMs  = 50
-	cpuWarnPct   = 80
-	cpuCritPct   = 95
+	cpuWarn      = 0.8
+	cpuCrit      = 0.95
 )
 
 // String names the state the way the UI speaks it.
@@ -183,7 +183,7 @@ func QueueHealth(q QueueView) Health {
 func NodeHealth(s Snapshot) Health {
 	h := atLeast(fraction(float64(s.Storage.CacheBytes), float64(s.Storage.CacheLimit)), cacheWarn)
 	h = worst(h, above(s.GC.Pause.P99Ms, pauseWarnMs, pauseCritMs))
-	h = worst(h, above(s.Process.CPUPercent, cpuWarnPct, cpuCritPct))
+	h = worst(h, above(fraction(s.Process.CPUCores, float64(s.Runtime.GOMAXPROCS)), cpuWarn, cpuCrit))
 	for _, q := range s.Queues {
 		h = worst(h, QueueHealth(q))
 	}

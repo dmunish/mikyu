@@ -29,9 +29,6 @@ mikyu_gc_pause_total_seconds_total 0
 # HELP mikyu_lock_global_wait_seconds_total Seconds the runtime spent waiting on all mutexes.
 # TYPE mikyu_lock_global_wait_seconds_total counter
 mikyu_lock_global_wait_seconds_total 0
-# HELP mikyu_process_cpu_percent Process CPU over the last collector interval, percent of all GOMAXPROCS cores (0-100).
-# TYPE mikyu_process_cpu_percent gauge
-mikyu_process_cpu_percent 1.25
 # HELP mikyu_process_cpu_seconds_total CPU time consumed by the process.
 # TYPE mikyu_process_cpu_seconds_total counter
 mikyu_process_cpu_seconds_total{state="sys"} 0

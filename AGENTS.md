@@ -1470,7 +1470,7 @@ func newCollector(reg *metrics.Registry, mc MetricsConfig, sources ...metrics.So
 
 `Acquire` applies `WithMetrics` only when opening a **new** node; a second `Acquire` on the same dir reuses the existing collector.
 
-**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats, cumulative GC CPU seconds (`/cpu/classes/gc/total:cpu-seconds`, a runtime estimate advanced at the end of each cycle), cumulative process CPU seconds, and current and peak RSS. It keeps no rate baseline: the collector derives `CPUPercent` per tick (§14). Platform readers:
+**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats, cumulative GC CPU seconds (`/cpu/classes/gc/total:cpu-seconds`, a runtime estimate advanced at the end of each cycle), cumulative process CPU seconds, and current and peak RSS. It keeps no rate baseline: the collector derives `CPUCores` per tick (§14). Platform readers:
 
 - Unix: `getrusage(RUSAGE_SELF)` for CPU time and peak RSS; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin.
 - Linux: current RSS from `/proc/self/statm` on every read; `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s. Darwin and the BSDs cannot read the current RSS without cgo and report 0 (unavailable).
@@ -1631,7 +1631,7 @@ type RuntimeView struct {
 }
 type HeapView struct{ Alloc, Sys, Inuse, Idle, Released, Objects, TotalAlloc, TotalFree int64 }
 type ProcessView struct {
-    CPUPercent, CPUSecondsUser, CPUSecondsSys       float64  // CPUPercent: last tick, of all GOMAXPROCS cores
+    CPUCores, CPUSecondsUser, CPUSecondsSys         float64  // CPUCores: busy cores over the last tick
     RSSBytes, PeakRSSBytes, VSZBytes, Threads, OpenFDs int64  // RSSBytes 0 = unavailable
 }
 type GCView struct {
@@ -1681,7 +1681,7 @@ func QueueHealth(q QueueView) Health
 func NodeHealth(s Snapshot) Health
 ```
 
-Queue signals: WAL channel/byte fill (≥0.5/0.9), queue-full events, retry-budget drops, blocked producers, task dead letters, task in-flight ratio (≥0.8/0.95), log group lag ratio (>0.1/>0.5). Node signals: cache fill (≥0.95), GC pause P99 (>10 ms/>50 ms), CPU percent (>80/>95). A non-finite reading reads as absent.
+Queue signals: WAL channel/byte fill (≥0.5/0.9), queue-full events, retry-budget drops, blocked producers, task dead letters, task in-flight ratio (≥0.8/0.95), log group lag ratio (>0.1/>0.5). Node signals: cache fill (≥0.95), GC pause P99 (>10 ms/>50 ms), CPU cores per `GOMAXPROCS` (>0.8/>0.95). A non-finite reading reads as absent.
 
 ### Collector
 
@@ -1696,7 +1696,7 @@ func (c *Collector) History() []Snapshot
 func (c *Collector) Subscribe() (<-chan Snapshot, func())
 ```
 
-`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `CPUPercent` is a tick's own reading: each tick diffs cumulative CPU seconds against the previous tick and divides by the wall time of all `GOMAXPROCS` cores, so it holds 0–100 and the health thresholds mean "the process is using its whole CPU allowance". An on-demand `Snapshot` reports the last tick's value and never moves the baseline. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
+`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `CPUCores` is a tick's own reading: each tick diffs cumulative CPU seconds against the previous tick and divides by the wall time, giving busy cores in the same unit as the bench columns; health divides it by `GOMAXPROCS`, so its thresholds mean "the process is using its whole CPU allowance". An on-demand `Snapshot` reports the last tick's value and never moves the baseline. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
 
 ### Prometheus
 

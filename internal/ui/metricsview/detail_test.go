@@ -90,6 +90,14 @@ func TestDetailRSS(t *testing.T) {
 	assert.Contains(t, renderDetail(t, snap, nil), "64.0 MiB")
 }
 
+func TestDetailCPU(t *testing.T) {
+	snap := fixtureSnapshot()
+	snap.Process.CPUCores, snap.Runtime.GOMAXPROCS = 1.2, 8
+	assert.Contains(t, renderDetail(t, snap, nil), "1.20 of 8 cores", "busy cores against the cores the process may use")
+	assert.Equal(t, "1.2", cpuLoad(1.2, 8, human.Formatter{Raw: true}))
+	assert.Equal(t, "1.20 cores", cpuLoad(1.2, 0, human.Formatter{}), "no allowance to read against")
+}
+
 // TestDetailSkipsInternalScopes: a non-queue instrument scope is not a queue card.
 func TestDetailSkipsInternalScopes(t *testing.T) {
 	snap := fixtureSnapshot()

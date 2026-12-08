@@ -38,7 +38,7 @@ func fullSnapshot() Snapshot {
 			UptimeSec: 5025.5,
 		},
 		Process: ProcessView{
-			CPUPercent:     12.4,
+			CPUCores:       1.24,
 			CPUSecondsUser: 120.5,
 			CPUSecondsSys:  30.25,
 			RSSBytes:       128 << 20,

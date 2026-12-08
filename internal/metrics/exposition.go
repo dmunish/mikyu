@@ -233,7 +233,6 @@ func (e exposition) runtime(s Snapshot) {
 
 // process emits process-level resource readings.
 func (e exposition) process(s Snapshot) {
-	e.series("mikyu_process_cpu_percent", "Process CPU over the last collector interval, percent of all GOMAXPROCS cores (0-100).", dto.MetricType_GAUGE, s.Process.CPUPercent)
 	e.series("mikyu_process_cpu_seconds_total", "CPU time consumed by the process.", dto.MetricType_COUNTER, s.Process.CPUSecondsUser, [2]string{"state", "user"})
 	e.series("mikyu_process_cpu_seconds_total", "CPU time consumed by the process.", dto.MetricType_COUNTER, s.Process.CPUSecondsSys, [2]string{"state", "sys"})
 	if s.Process.RSSBytes > 0 {
