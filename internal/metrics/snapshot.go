@@ -85,6 +85,7 @@ type ProcessView struct {
 type GCView struct {
 	Cycles        int64     `json:"cycles"`
 	PauseTotalMs  float64   `json:"pause_total_ms"`
+	CPUSeconds    float64   `json:"cpu_seconds"` // runtime estimate, advanced at the end of each cycle
 	NextGCBytes   int64     `json:"next_gc_bytes"`
 	MemLimitBytes int64     `json:"mem_limit_bytes"`
 	Pause         PauseView `json:"pause"`

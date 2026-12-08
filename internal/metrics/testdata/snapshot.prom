@@ -1,6 +1,9 @@
 # HELP mikyu_build_info Build and platform identity of this node.
 # TYPE mikyu_build_info gauge
 mikyu_build_info{arch="",go_version="",os="",spec_version="0"} 1
+# HELP mikyu_gc_cpu_seconds_total Estimated CPU time spent on garbage collection, advanced at the end of each cycle.
+# TYPE mikyu_gc_cpu_seconds_total counter
+mikyu_gc_cpu_seconds_total 0
 # HELP mikyu_gc_cycles_total Completed garbage collection cycles.
 # TYPE mikyu_gc_cycles_total counter
 mikyu_gc_cycles_total 3

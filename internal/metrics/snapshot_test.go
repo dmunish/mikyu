@@ -50,6 +50,7 @@ func fullSnapshot() Snapshot {
 		GC: GCView{
 			Cycles:        42,
 			PauseTotalMs:  1234.5,
+			CPUSeconds:    9.5,
 			NextGCBytes:   128 << 20,
 			MemLimitBytes: 512 << 20,
 			Pause:         PauseView{P50Ms: 0.3, P90Ms: 0.9, P99Ms: 2.1, MaxMs: 4.2},

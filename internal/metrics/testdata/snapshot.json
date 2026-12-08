@@ -47,6 +47,7 @@
   "gc": {
     "cycles": 42,
     "pause_total_ms": 1234.5,
+    "cpu_seconds": 9.5,
     "next_gc_bytes": 134217728,
     "mem_limit_bytes": 536870912,
     "pause": {

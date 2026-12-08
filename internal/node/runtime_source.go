@@ -21,6 +21,7 @@ var runtimeMetricNames = []string{
 	"/sched/goroutines/waiting:goroutines",
 	"/sched/latencies:seconds",
 	"/gc/cycles/total:gc-cycles",
+	"/cpu/classes/gc/total:cpu-seconds",
 	"/gc/pauses:seconds",
 	"/gc/heap/goal:bytes",
 	"/gc/gomemlimit:bytes",
@@ -116,6 +117,8 @@ func (s *RuntimeSource) read(dst *metrics.Snapshot) {
 			dst.Runtime.GoroutineStates.Waiting = int64(sampleUint(sample))
 		case "/gc/cycles/total:gc-cycles":
 			dst.GC.Cycles = int64(sampleUint(sample))
+		case "/cpu/classes/gc/total:cpu-seconds":
+			dst.GC.CPUSeconds = sampleFloat(sample)
 		case "/gc/heap/goal:bytes":
 			dst.GC.NextGCBytes = int64(sampleUint(sample))
 		case "/gc/gomemlimit:bytes":
