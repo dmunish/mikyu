@@ -20,9 +20,10 @@ type observer struct {
 	env    *envelope
 	stderr io.Writer
 
-	lastAt time.Time
-	prev   storageTotals
-	calls  Histogram
+	lastAt    time.Time
+	prev      storageTotals
+	prevUsage usage
+	calls     Histogram
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -44,6 +45,7 @@ func (o *observer) Start(ctx context.Context) {
 	o.lastAt = time.Now()
 	if snapshot, err := o.r.client.Metrics(o.ctx); err == nil {
 		o.prev = totalsOf(snapshot, o.r.queueNames)
+		o.prevUsage = readUsage(snapshot, o.r.separateClient())
 	}
 	go o.run()
 }
@@ -97,7 +99,12 @@ func (o *observer) tick() {
 	o.r.sampleClient(&row, now, elapsed)
 	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev, elapsed)
 	o.r.sampleBacklog(&row, snapshot)
-	row.Set(result.ColClientCPU, readHostStats().CPUPercent)
+	cur := readUsage(snapshot, o.r.separateClient())
+	sampleResources(&row, o.prevUsage, cur)
+	o.prevUsage = cur
+	if row.Phase == string(PhaseMeasure) {
+		o.r.resources.observe(row)
+	}
 	if err := o.env.AppendRow(row); err != nil {
 		fmt.Fprintf(o.stderr, "bench observer: series: %v\n", err)
 	}
@@ -210,7 +217,7 @@ func mergeCounts(acc metrics.HistogramSnapshot, h metrics.HistogramView) metrics
 	return acc
 }
 
-// sampleStorage fills the engine and process columns from one snapshot and returns the totals the next row diffs against.
+// sampleStorage fills the engine columns from one snapshot and returns the totals the next row diffs against.
 func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals, elapsed float64) storageTotals {
 	queues := runQueues(snapshot, names)
 	var stored, pending int64
@@ -232,9 +239,6 @@ func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string
 			row.Set(result.ColCfgMaxCache, float64(*v))
 		}
 	}
-	row.Set(result.ColBrokerCPU, snapshot.Process.CPUPercent)
-	row.Set(result.ColBrokerRSS, float64(snapshot.Process.RSSBytes))
-
 	cur := totalsOf(snapshot, names)
 	if !prev.valid || elapsed <= 0 {
 		return cur

@@ -99,6 +99,13 @@ func sampleResult() Result {
 			},
 			Verified:   true,
 			BoundFired: "duration",
+			Resources: &ResourcesView{
+				Broker: BrokerResources{
+					CPUCoresMean: 2.4, CPUCoresPeak: 3.1, CPUNSPerMsg: 1800, GCCPUShare: 0.06,
+					MemPeakBytes: 182 << 20, PeakRSSBytes: 640 << 20,
+				},
+				Client: &ClientResources{CPUCoresMean: 0.9, CPUCoresPeak: 1.2, PeakRSSBytes: 48 << 20},
+			},
 		},
 		Events: []EventView{
 			{T: 3.5, At: "2s", Key: "max_flush_wait", Value: "1ms", TookNS: 250000},

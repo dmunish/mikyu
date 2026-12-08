@@ -2,19 +2,18 @@
 
 package bench
 
-import (
-	"syscall"
-	"time"
-)
+import "syscall"
 
-// rusageStats returns the process's peak RSS in bytes and cumulative CPU nanoseconds.
-func rusageStats() (rssBytes, cpuNanos int64) {
+// readPlatform reads cumulative CPU time and peak RSS from getrusage.
+func readPlatform() HostStats {
 	var ru syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return 0, 0
+		return HostStats{}
 	}
-	seconds := timevalSeconds(ru.Utime) + timevalSeconds(ru.Stime)
-	return int64(ru.Maxrss) * rusageRSSUnit, int64(seconds * float64(time.Second))
+	return HostStats{
+		CPUSeconds:   timevalSeconds(ru.Utime) + timevalSeconds(ru.Stime),
+		PeakRSSBytes: int64(ru.Maxrss) * rusageRSSUnit,
+	}
 }
 
 // timevalSeconds converts a timeval to seconds.

@@ -63,7 +63,6 @@ func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 			walQueue("q1", 600, 20, 1, 5, 5, []uint64{10, 10, 0, 0}),
 			walQueue("other", 2e6, 2e6, 2e6, 2e6, 2e6, []uint64{0, 0, 0, 2e6}),
 		},
-		Process: metrics.ProcessView{CPUPercent: 42.5, RSSBytes: 1 << 20},
 	}
 
 	prev := totalsOf(before, names)
@@ -82,8 +81,6 @@ func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 	assert.Equal(t, 1.0, get(result.ColCacheHitRatio), "30 hits and no misses this interval")
 	assert.Equal(t, 2000.0, get(result.ColStoredBytes))
 	assert.Equal(t, 14.0, get(result.ColWALPending))
-	assert.Equal(t, 42.5, get(result.ColBrokerCPU))
-	assert.Equal(t, float64(1<<20), get(result.ColBrokerRSS))
 	assert.Equal(t, float64(2*time.Millisecond), get(result.ColCfgMaxFlushWait), "the stored override, not the default")
 	assert.Equal(t, float64(*spec.Builtin().Flush.MaxBytes), get(result.ColCfgMaxFlushBytes))
 	p99 := get(result.ColWALCommitP99)
@@ -228,9 +225,19 @@ func TestMixRunSeriesCarriesBothSides(t *testing.T) {
 	require.True(t, res.Complete)
 	for _, c := range []result.Column{
 		result.ColProduceRate, result.ColConsumeRate, result.ColE2EP99, result.ColQueueBacklog,
-		result.ColWALCommitRate, result.ColBrokerCPU, result.ColCfgMaxCache,
+		result.ColWALCommitRate, result.ColBrokerCPU, result.ColBrokerMem, result.ColCfgMaxCache,
 	} {
 		assert.NotEmpty(t, seriesOf(t, opts.Out, c), c.Spec().Key)
 	}
+	assert.Empty(t, seriesOf(t, opts.Out, result.ColClientCPU), "under embedded access the bench is the broker")
+
+	require.NotNil(t, res.Metrics.Resources)
+	broker := res.Metrics.Resources.Broker
+	assert.Positive(t, broker.CPUCoresMean)
+	assert.Positive(t, broker.CPUCoresPeak, "the peak is the largest measure-phase row")
+	assert.Positive(t, broker.CPUNSPerMsg)
+	assert.Positive(t, broker.MemPeakBytes)
+	assert.Nil(t, res.Metrics.Resources.Client)
+	assert.Contains(t, res.Notes, "broker resources include the load generator; use --access daemon to separate them")
 	assert.Empty(t, seriesOf(t, opts.Out, result.ColOfferedRate), "a closed-loop run offers no rate")
 }

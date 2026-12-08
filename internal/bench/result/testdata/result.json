@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "run_id": "bench-177261981234567890",
   "mode": "produce",
   "access": "embedded",
@@ -40,7 +40,7 @@
     "arch": "amd64",
     "go_version": "go1.27.0",
     "spec_version": 1,
-    "bench_version": 2,
+    "bench_version": 3,
     "client_cpu": 8,
     "cache_state": "warm",
     "timer_overhead_ns": 42
@@ -80,7 +80,22 @@
       ]
     },
     "verified": true,
-    "bound_fired": "duration"
+    "bound_fired": "duration",
+    "resources": {
+      "broker": {
+        "cpu_cores_mean": 2.4,
+        "cpu_cores_peak": 3.1,
+        "cpu_ns_per_msg": 1800,
+        "gc_cpu_share": 0.06,
+        "mem_peak_bytes": 190840832,
+        "peak_rss_bytes": 671088640
+      },
+      "client": {
+        "cpu_cores_mean": 0.9,
+        "cpu_cores_peak": 1.2,
+        "peak_rss_bytes": 50331648
+      }
+    }
   },
   "events": [
     {

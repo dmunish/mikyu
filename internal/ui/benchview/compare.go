@@ -160,6 +160,30 @@ func metricsRows(results []result.Result, fm human.Formatter) []compareRow {
 			return fm.Measured(time.Duration(m.EndToEnd.P99))
 		})})
 	}
+	if anyMetric(results, func(m *result.MetricsView) bool { return m.Resources != nil }) {
+		broker := func(fn func(result.BrokerResources) string) func(result.Result) string {
+			return metricString(func(m *result.MetricsView) string {
+				if m.Resources == nil {
+					return "-"
+				}
+				return fn(m.Resources.Broker)
+			})
+		}
+		dims = append(dims,
+			dimension{"broker cores", broker(func(b result.BrokerResources) string { return fm.Cores(b.CPUCoresMean) })},
+			dimension{"cpu per msg", broker(func(b result.BrokerResources) string { return fm.Measured(time.Duration(b.CPUNSPerMsg)) })},
+			dimension{"gc share", broker(func(b result.BrokerResources) string { return fm.Percent(b.GCCPUShare) })},
+			dimension{"broker mem peak", broker(func(b result.BrokerResources) string { return fm.Bytes(b.MemPeakBytes) })},
+		)
+	}
+	if anyMetric(results, func(m *result.MetricsView) bool { return m.Resources != nil && m.Resources.Client != nil }) {
+		dims = append(dims, dimension{"client cores", metricString(func(m *result.MetricsView) string {
+			if m.Resources == nil || m.Resources.Client == nil {
+				return "-"
+			}
+			return fm.Cores(m.Resources.Client.CPUCoresMean)
+		})})
+	}
 	dims = append(dims,
 		dimension{"bound", metricString(func(m *result.MetricsView) string { return m.BoundFired })},
 		dimension{"verified", metricString(func(m *result.MetricsView) string { return yesNo(m.Verified) })},

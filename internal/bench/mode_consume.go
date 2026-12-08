@@ -30,7 +30,7 @@ func runConsume(ctx context.Context, r *runner) error {
 	if err := r.consume(ctx, func() bool { return r.limitReached(r.consumed.Load()) }, true); err != nil {
 		return err
 	}
-	r.endMeasure(time.Now())
+	r.endMeasure(ctx)
 	r.endPhase(time.Now())
 
 	r.beginPhase(PhaseDrain)

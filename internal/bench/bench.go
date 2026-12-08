@@ -108,7 +108,11 @@ func Run(ctx context.Context, opts Options) (result.Result, error) {
 	if runErr != nil {
 		aborted = runErr.Error()
 	}
-	if err := env.Finish(r.metrics(), r.phasesCopy(), r.events, aborted); err != nil && runErr == nil {
+	metrics := r.metrics()
+	if metrics.Resources != nil && !r.separateClient() {
+		env.AddNote("broker resources include the load generator; use --access daemon to separate them")
+	}
+	if err := env.Finish(metrics, r.phasesCopy(), r.events, aborted); err != nil && runErr == nil {
 		runErr = err
 	}
 	return env.result(), runErr
@@ -132,7 +136,16 @@ func (r *runner) metrics() *result.MetricsView {
 		view := r.e2e.view()
 		m.EndToEnd = &view
 	}
+	m.Resources = r.resources.view(r.costedMessages())
 	return m
+}
+
+// costedMessages is what the broker's CPU per message divides by: messages written, or read in a consume run.
+func (r *runner) costedMessages() int64 {
+	if r.drivesProduce() {
+		return r.producers.Messages()
+	}
+	return r.consumers.Messages()
 }
 
 // validateScheduledSpecs checks that every queue spec the schedule passes through is one a queue could be created with.
@@ -236,6 +249,7 @@ type runner struct {
 	measureStart time.Time
 	measureBegin time.Time
 	measureEnd   time.Time
+	resources    resourceMeter
 	timeline     *timeline
 	events       []result.EventView
 	skippedSteps int
@@ -411,8 +425,9 @@ func (r *runner) phasesCopy() []result.PhaseView {
 	return slices.Clone(r.phases)
 }
 
-// beginMeasure starts the measured window and the schedule that runs across it.
+// beginMeasure starts the measured window, its resource reading, and the schedule that runs across it.
 func (r *runner) beginMeasure(ctx context.Context) {
+	r.resources.begin(r.usage(ctx))
 	now := time.Now()
 	r.measureMu.Lock()
 	r.measureStart = now
@@ -423,13 +438,26 @@ func (r *runner) beginMeasure(ctx context.Context) {
 	}
 }
 
-// endMeasure closes the measured window and stops the schedule.
-func (r *runner) endMeasure(now time.Time) {
+// endMeasure closes the measured window, takes its closing resource reading, and stops the schedule.
+func (r *runner) endMeasure(ctx context.Context) {
 	r.measureMu.Lock()
-	r.measureEnd = now
+	r.measureEnd = time.Now()
 	r.measureMu.Unlock()
+	r.resources.finish(r.usage(context.WithoutCancel(ctx)))
 	r.stopTimeline()
 }
+
+// usage reads the resource counters now; a failed snapshot is an invalid reading.
+func (r *runner) usage(ctx context.Context) usage {
+	snapshot, err := r.client.Metrics(ctx)
+	if err != nil {
+		return usage{}
+	}
+	return readUsage(snapshot, r.separateClient())
+}
+
+// separateClient reports whether the bench runs in its own process, apart from the broker.
+func (r *runner) separateClient() bool { return r.opts.Access != AccessEmbedded }
 
 // stopTimeline ends a running schedule and keeps what it applied; it is safe to call again.
 func (r *runner) stopTimeline() {

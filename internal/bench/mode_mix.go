@@ -14,7 +14,7 @@ func runMix(ctx context.Context, r *runner) error {
 	if err := r.mix(ctx, func() bool { return r.limitReached(r.written.Load()) }); err != nil {
 		return err
 	}
-	r.endMeasure(time.Now())
+	r.endMeasure(ctx)
 	r.endPhase(time.Now())
 
 	r.beginPhase(PhaseDrain)

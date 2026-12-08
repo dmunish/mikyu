@@ -76,6 +76,9 @@ func metricsBlock(t style.Theme, fm human.Formatter, r result.Result) string {
 	if e := m.EndToEnd; e != nil {
 		rows = append(rows, [2]string{"delivery", latencyLine(fm, *e)})
 	}
+	if res := m.Resources; res != nil {
+		rows = append(rows, [2]string{"resources", resourcesLine(fm, res)})
+	}
 	if len(r.Events) > 0 {
 		rows = append(rows, [2]string{"schedule", eventsLine(r.Events)})
 	}
@@ -108,6 +111,24 @@ func throughputBand(t style.Theme, fm human.Formatter, m *result.MetricsView) st
 		return ""
 	}
 	return t.StatBand(append(stats, style.Stat{Value: fm.Rate(bytes), Label: "bytes/s"}))
+}
+
+// resourcesLine renders what the measured window cost: broker CPU, its cost per message, GC share, memory, then the client.
+func resourcesLine(fm human.Formatter, res *result.ResourcesView) string {
+	b := res.Broker
+	cpu := "broker " + fm.Cores(b.CPUCoresMean)
+	if b.CPUCoresPeak > 0 {
+		cpu += " (peak " + fm.Cores(b.CPUCoresPeak) + ")"
+	}
+	parts := []string{cpu}
+	if b.CPUNSPerMsg > 0 {
+		parts = append(parts, fm.Measured(time.Duration(b.CPUNSPerMsg))+"/msg")
+	}
+	parts = append(parts, "GC "+fm.Percent(b.GCCPUShare), "mem "+fm.Bytes(b.MemPeakBytes))
+	if c := res.Client; c != nil {
+		parts = append(parts, "client "+fm.Cores(c.CPUCoresMean))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // maxEventsShown bounds the schedule row; result.json keeps every event.
