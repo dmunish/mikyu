@@ -141,7 +141,8 @@ func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 	p := snap.Process
 	rows := [][2]string{
 		{"cpu", f.Percent(unit(p.CPUPercent / 100))},
-		{"rss", f.Bytes(p.RSSBytes)},
+		{"rss", currentRSS(p.RSSBytes, f)},
+		{"peak rss", f.Bytes(p.PeakRSSBytes)},
 		{"vsz", f.Bytes(p.VSZBytes)},
 		{"threads", f.Count(p.Threads)},
 		{"open fds", f.Count(p.OpenFDs)},
@@ -156,6 +157,14 @@ func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 	}
 	return block + "\n" + t.Paint(t.Label).Render(fmt.Sprintf("%.1f u · %.1f s",
 		finiteOrZero(p.CPUSecondsUser), finiteOrZero(p.CPUSecondsSys)))
+}
+
+// currentRSS renders the current resident set, or a dash where the platform cannot read it.
+func currentRSS(n int64, f human.Formatter) string {
+	if n <= 0 {
+		return "-"
+	}
+	return f.Bytes(n)
 }
 
 // gcBlock reports collector cycles, pauses, and allocation flow.

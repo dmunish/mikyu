@@ -36,7 +36,10 @@ mikyu_process_cpu_seconds_total{state="user"} 0
 # HELP mikyu_process_open_fds Open file descriptors.
 # TYPE mikyu_process_open_fds gauge
 mikyu_process_open_fds 0
-# HELP mikyu_process_rss_bytes Resident set size in bytes.
+# HELP mikyu_process_peak_rss_bytes Largest resident set size since the process started, in bytes.
+# TYPE mikyu_process_peak_rss_bytes gauge
+mikyu_process_peak_rss_bytes 0
+# HELP mikyu_process_rss_bytes Current resident set size in bytes.
 # TYPE mikyu_process_rss_bytes gauge
 mikyu_process_rss_bytes 4096
 # HELP mikyu_process_threads OS threads in the process.

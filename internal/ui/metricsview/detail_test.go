@@ -78,6 +78,18 @@ func TestDetailMemLimit(t *testing.T) {
 	assert.Contains(t, renderDetail(t, snap, nil), "mem limit   512.0 MiB")
 }
 
+func TestDetailRSS(t *testing.T) {
+	snap := fixtureSnapshot()
+	snap.Process.PeakRSSBytes = 96 << 20
+	out := renderDetail(t, snap, nil)
+	assert.Regexp(t, `rss +-
+`, out, "a current RSS the platform cannot read is a dash, not 0 B")
+	assert.Contains(t, out, "96.0 MiB")
+
+	snap.Process.RSSBytes = 64 << 20
+	assert.Contains(t, renderDetail(t, snap, nil), "64.0 MiB")
+}
+
 // TestDetailSkipsInternalScopes: a non-queue instrument scope is not a queue card.
 func TestDetailSkipsInternalScopes(t *testing.T) {
 	snap := fixtureSnapshot()

@@ -4,8 +4,8 @@ package node
 
 import "syscall"
 
-// readProcessRSS returns the process peak resident set size in bytes.
-func readProcessRSS() int64 {
+// readProcessPeakRSS returns the largest resident set size the process has reached, in bytes.
+func readProcessPeakRSS() int64 {
 	ru, ok := readRusage()
 	if !ok {
 		return 0

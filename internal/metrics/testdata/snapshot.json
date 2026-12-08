@@ -39,6 +39,7 @@
     "cpu_seconds_user": 120.5,
     "cpu_seconds_sys": 30.25,
     "rss_bytes": 134217728,
+    "peak_rss_bytes": 167772160,
     "vsz_bytes": 2147483648,
     "threads": 12,
     "open_fds": 48

@@ -63,7 +63,11 @@ func TestRuntimeSourceShape(t *testing.T) {
 	} {
 		assert.GreaterOrEqual(t, v, int64(0), name)
 	}
-	require.Positive(t, snap.Process.RSSBytes)
+	require.Positive(t, snap.Process.PeakRSSBytes)
+	require.GreaterOrEqual(t, snap.Process.RSSBytes, int64(0), "0 where the platform cannot read the current RSS")
+	if snap.Process.RSSBytes > 0 {
+		require.GreaterOrEqual(t, snap.Process.PeakRSSBytes, snap.Process.RSSBytes, "the peak is never below the current")
+	}
 	require.GreaterOrEqual(t, snap.Process.VSZBytes, int64(0))
 	require.Positive(t, snap.Process.Threads)
 	require.GreaterOrEqual(t, snap.Process.OpenFDs, int64(0))

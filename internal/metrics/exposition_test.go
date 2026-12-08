@@ -334,7 +334,7 @@ func TestExpositionStorageAndProcess(t *testing.T) {
 		DataDir: `C:\data\mikyu`, Queues: 2, SizeBytes: 4096,
 		CommittedBytes: 1000, FlushedBytes: 900, PendingBytes: 100, CacheHits: 30, CacheMisses: 2,
 	}
-	snap.Process = ProcessView{CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, VSZBytes: 8192, Threads: 9, OpenFDs: 21}
+	snap.Process = ProcessView{CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, PeakRSSBytes: 4096, VSZBytes: 8192, Threads: 9, OpenFDs: 21}
 	out := renderCollector(t, snap, CollectOptions{})
 
 	assert.Contains(t, out, `data_dir="C:\\data\\mikyu"`)
@@ -348,6 +348,8 @@ func TestExpositionStorageAndProcess(t *testing.T) {
 	assert.Contains(t, out, "mikyu_process_vsz_bytes 8192")
 	assert.Contains(t, out, "mikyu_process_threads 9")
 	assert.Contains(t, out, "mikyu_process_open_fds 21")
+	assert.Contains(t, out, "mikyu_process_peak_rss_bytes 4096")
+	assert.NotContains(t, out, "mikyu_process_rss_bytes", "a current RSS the platform cannot read is absent, not zero")
 }
 
 // TestExpositionLockObservers: each observed lock becomes a labeled series.
@@ -615,7 +617,7 @@ func fullSurfaceSnapshot() Snapshot {
 			Stack:           MemoryClassView{Inuse: 1, Sys: 2},
 			Metadata:        MemoryClassView{Inuse: 3, Sys: 4},
 		},
-		Process: ProcessView{CPUPercent: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, VSZBytes: 8192, Threads: 9, OpenFDs: 21},
+		Process: ProcessView{CPUPercent: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, VSZBytes: 8192, Threads: 9, OpenFDs: 21},
 		GC: GCView{
 			Cycles: 3, PauseTotalMs: 4, NextGCBytes: 5, MemLimitBytes: 6,
 			Pause: PauseView{P50Ms: 0.1, P90Ms: 0.2, P99Ms: 0.3, MaxMs: 0.4},
@@ -717,7 +719,7 @@ var coveredFields = []string{
 	"Snapshot.Runtime.Stack.Inuse", "Snapshot.Runtime.Stack.Sys",
 	"Snapshot.Runtime.Metadata.Inuse", "Snapshot.Runtime.Metadata.Sys",
 	"Snapshot.Process.CPUPercent", "Snapshot.Process.CPUSecondsUser", "Snapshot.Process.CPUSecondsSys",
-	"Snapshot.Process.RSSBytes", "Snapshot.Process.VSZBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
+	"Snapshot.Process.RSSBytes", "Snapshot.Process.PeakRSSBytes", "Snapshot.Process.VSZBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
 	"Snapshot.GC.Cycles", "Snapshot.GC.PauseTotalMs", "Snapshot.GC.NextGCBytes", "Snapshot.GC.MemLimitBytes",
 	"Snapshot.GC.Pause.P50Ms", "Snapshot.GC.Pause.P90Ms", "Snapshot.GC.Pause.P99Ms", "Snapshot.GC.Pause.MaxMs",
 	"Snapshot.Scheduler.Latency.P50", "Snapshot.Scheduler.Latency.P90", "Snapshot.Scheduler.Latency.P99",

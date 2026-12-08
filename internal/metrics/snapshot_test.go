@@ -42,6 +42,7 @@ func fullSnapshot() Snapshot {
 			CPUSecondsUser: 120.5,
 			CPUSecondsSys:  30.25,
 			RSSBytes:       128 << 20,
+			PeakRSSBytes:   160 << 20,
 			VSZBytes:       2 << 30,
 			Threads:        12,
 			OpenFDs:        48,

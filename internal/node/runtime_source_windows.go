@@ -43,29 +43,26 @@ type processMemoryCounters struct {
 	PeakPagefileUsage          uintptr
 }
 
-// readProcessMemory reports the working set and pagefile usage in bytes.
-func readProcessMemory() (rss, vsz int64) {
+// readProcessMemory reads the process memory counters; the zero value means unavailable.
+func readProcessMemory() processMemoryCounters {
 	h, _, _ := procGetCurrentProcess.Call()
 	var pmc processMemoryCounters
 	pmc.cb = uint32(unsafe.Sizeof(pmc))
 	r, _, _ := syscall.SyscallN(procGetProcessMemoryInfo.Addr(), h, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.cb))
 	if r == 0 {
-		return 0, 0
+		return processMemoryCounters{}
 	}
-	return int64(pmc.WorkingSetSize), int64(pmc.PagefileUsage)
+	return pmc
 }
 
-// readProcessRSS returns the process working set in bytes.
-func readProcessRSS() int64 {
-	rss, _ := readProcessMemory()
-	return rss
-}
+// readProcessRSS returns the current working set in bytes.
+func readProcessRSS() int64 { return int64(readProcessMemory().WorkingSetSize) }
+
+// readProcessPeakRSS returns the largest working set the process has reached, in bytes.
+func readProcessPeakRSS() int64 { return int64(readProcessMemory().PeakWorkingSetSize) }
 
 // readProcessVSZ returns the process pagefile usage in bytes.
-func readProcessVSZ() int64 {
-	_, vsz := readProcessMemory()
-	return vsz
-}
+func readProcessVSZ() int64 { return int64(readProcessMemory().PagefileUsage) }
 
 // windowsFiletime mirrors the Win32 FILETIME structure: 64-bit 100-ns units.
 type windowsFiletime struct {
