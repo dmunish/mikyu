@@ -254,6 +254,7 @@ func (e exposition) process(s Snapshot) {
 // gc emits collector pacing and stop-the-world pause distribution.
 func (e exposition) gc(s Snapshot) {
 	e.series("mikyu_gc_cycles_total", "Completed garbage collection cycles.", dto.MetricType_COUNTER, float64(s.GC.Cycles))
+	e.series("mikyu_gc_cpu_seconds_total", "Estimated CPU time spent on garbage collection, advanced at the end of each cycle.", dto.MetricType_COUNTER, s.GC.CPUSeconds)
 	e.series("mikyu_gc_pause_total_seconds_total", "Cumulative stop-the-world pause time.", dto.MetricType_COUNTER, millis(s.GC.PauseTotalMs))
 	e.quantiles("mikyu_gc_pause_seconds", "Stop-the-world pause distribution in seconds.", 0, 0, [][2]float64{
 		{0.5, millis(s.GC.Pause.P50Ms)},

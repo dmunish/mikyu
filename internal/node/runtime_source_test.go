@@ -111,6 +111,7 @@ func TestRuntimeSourceGCPercentiles(t *testing.T) {
 	src.Collect(t.Context(), &snap)
 
 	require.Positive(t, snap.GC.PauseTotalMs)
+	require.Positive(t, snap.GC.CPUSeconds, "ten forced cycles cost CPU")
 	assert.LessOrEqual(t, snap.GC.Pause.P50Ms, snap.GC.Pause.P90Ms)
 	assert.LessOrEqual(t, snap.GC.Pause.P90Ms, snap.GC.Pause.P99Ms)
 	assert.LessOrEqual(t, snap.GC.Pause.P99Ms, snap.GC.Pause.MaxMs)
