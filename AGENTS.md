@@ -1470,12 +1470,12 @@ func newCollector(reg *metrics.Registry, mc MetricsConfig, sources ...metrics.So
 
 `Acquire` applies `WithMetrics` only when opening a **new** node; a second `Acquire` on the same dir reuses the existing collector.
 
-**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats each tick. `cpuPercent` converts cumulative CPU into a percent against wall-clock delta; the first sample establishes the baseline and reports zero. Platform readers:
+**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats, cumulative GC CPU seconds (`/cpu/classes/gc/total:cpu-seconds`, a runtime estimate advanced at the end of each cycle), cumulative process CPU seconds, and current and peak RSS. It keeps no rate baseline: the collector derives `CPUPercent` per tick (§14). Platform readers:
 
-- Unix: `getrusage(RUSAGE_SELF)`; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin.
-- Linux: `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s.
+- Unix: `getrusage(RUSAGE_SELF)` for CPU time and peak RSS; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin.
+- Linux: current RSS from `/proc/self/statm` on every read; `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s. Darwin and the BSDs cannot read the current RSS without cgo and report 0 (unavailable).
 - Darwin: `/dev/fd` cached 5 s.
-- Windows: `GetProcessMemoryInfo`, `GetProcessTimes`, `GetProcessHandleCount`, toolhelp thread snapshot cached 5 s.
+- Windows: `GetProcessMemoryInfo` (`WorkingSetSize` current, `PeakWorkingSetSize` peak), `GetProcessTimes`, `GetProcessHandleCount`, toolhelp thread snapshot cached 5 s.
 
 **Benchmark support** (`bench_test.go`): `BenchmarkLookupTaskQueue` (single-driver lookup) and `BenchmarkSharedCheckpointSweep` (`Node.sweepCheckpoints` over 10,000 installed task entries). Build-tagged `bench`.
 
@@ -1631,11 +1631,11 @@ type RuntimeView struct {
 }
 type HeapView struct{ Alloc, Sys, Inuse, Idle, Released, Objects, TotalAlloc, TotalFree int64 }
 type ProcessView struct {
-    CPUPercent, CPUSecondsUser, CPUSecondsSys float64
-    RSSBytes, VSZBytes, Threads, OpenFDs      int64
+    CPUPercent, CPUSecondsUser, CPUSecondsSys       float64  // CPUPercent: last tick, of all GOMAXPROCS cores
+    RSSBytes, PeakRSSBytes, VSZBytes, Threads, OpenFDs int64  // RSSBytes 0 = unavailable
 }
 type GCView struct {
-    Cycles int64; PauseTotalMs float64; NextGCBytes, MemLimitBytes int64
+    Cycles int64; PauseTotalMs, CPUSeconds float64; NextGCBytes, MemLimitBytes int64
     Pause PauseView
 }
 type SchedulerView struct{ Latency LatencyView }
@@ -1696,7 +1696,7 @@ func (c *Collector) History() []Snapshot
 func (c *Collector) Subscribe() (<-chan Snapshot, func())
 ```
 
-`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
+`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `CPUPercent` is a tick's own reading: each tick diffs cumulative CPU seconds against the previous tick and divides by the wall time of all `GOMAXPROCS` cores, so it holds 0–100 and the health thresholds mean "the process is using its whole CPU allowance". An on-demand `Snapshot` reports the last tick's value and never moves the baseline. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
 
 ### Prometheus
 
@@ -2071,9 +2071,9 @@ func (o *observer) Stop()
 `run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`:
 
 - `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
-- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_pending` records, broker CPU/RSS, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`appends`/`wal_flushes`), commit p99 (diffed `wal_flush_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
+- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_pending` records, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`appends`/`wal_flushes`), commit p99 (diffed `wal_flush_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
 - `sampleBacklog` — in runs that consume: the head minus the slowest cursor (log) or the active task count (task).
-- `client_cpu_percent` from `readHostStats`.
+- `sampleResources` — from the same snapshot and, under daemon or remote access, `readHostStats`: broker memory (`Heap.Sys − Heap.Released`, what the Go runtime holds, so mapped segment pages never count), and against the previous reading broker CPU cores, broker GC CPU cores, and client CPU cores. Broker deltas use the snapshot's own timestamp, so a remote host's clock never mixes with the bench's. Measure-phase rows also feed the run's `resourceMeter` peaks.
 
 The observer's own `Metrics` call latency is recorded in `o.calls` and reported as a note on `Stop`. The observer is skipped entirely in recovery mode and when `DisableObservation` is set.
 
@@ -2128,19 +2128,22 @@ The histogram is log-linear: bucket 0 covers `[0, 1 ns)` and bucket i covers `[b
 
 `TimerOverhead()` returns the measured cost of one `time.Now()` call; the bench starts this measurement in `init()` over 100,000 samples.
 
-### Host Stats
+### Resources — `resources.go`, `host*.go`
 
 ```go
-type HostStats struct { RSSBytes, VSZBytes int64; CPUPercent float64; OpenFDs, Threads int64 }
+type HostStats struct { CPUSeconds float64; PeakRSSBytes int64 }   // the bench process, cumulative
 func readHostStats() HostStats
-func cpuPercentDelta(usedNs int64) float64
+type usage struct { /* broker CPU, GC CPU, memory, peak RSS at the broker's timestamp; client CPU and peak RSS */ }
+func readUsage(snapshot mikyu.Metrics, separateClient bool) usage
+func sampleResources(row *result.SeriesRow, prev, cur usage)
+type resourceMeter struct { /* the window's edge readings and its peaks */ }
 ```
 
-`readHostStats` caches to 1 s so repeated observation does not perturb the run. Platform readers:
+The bench diffs cumulative counters itself and never consumes a rate someone else computed. `beginMeasure` and `endMeasure` each take a reading (`runner.usage`, one `Metrics` call outside the timed window), so `MetricsView.Resources` covers the measured window only — populate and drain are excluded. CPU per message divides broker CPU by messages written (produce, mix) or read (consume). The client side exists only when the bench is its own process (daemon and remote access); an embedded run adds a note that broker resources include the load generator.
 
-- **Linux** (`host_linux.go`): `getrusage` for RSS and CPU; `/proc/self/stat` for VSZ; `/proc/self/status` for threads; `/proc/self/fd` for FDs. `dropCache(dir)` fadvises every file under `dir` with `FADV_DONTNEED`, then re-reads the largest to force major faults; verifies the fault count grew.
-- **Darwin** (`host_darwin.go`): `getrusage` for RSS and CPU; `/dev/fd` for FDs. `dropCache` cannot evict the page cache; returns false.
-- **Windows** (`host_windows.go`): `GetProcessMemoryInfo`, `GetProcessTimes`, `GetProcessHandleCount`, `CreateToolhelp32Snapshot`+`Thread32*` for threads cached 5 s. `dropCache` returns false.
+- **Linux** (`host_linux.go`, `host_posix.go`): `getrusage` for CPU and peak RSS. `dropCache(dir)` fadvises every file under `dir` with `FADV_DONTNEED`, then re-reads the largest to force major faults; verifies the fault count grew.
+- **Darwin** (`host_darwin.go`, `host_posix.go`): `getrusage` for CPU and peak RSS. `dropCache` cannot evict the page cache; returns false.
+- **Windows** (`host_windows.go`): `GetProcessTimes` for CPU, `GetProcessMemoryInfo` for the peak working set. `dropCache` returns false.
 - **Fallback** (`host_other.go`): all zeros.
 
 ### Payload Seeding and Verification
@@ -2215,7 +2218,11 @@ type MetricsView struct {
     EndToEnd             *HistogramView   // delivery age, mix runs only
     Verified bool; BoundFired string
     Recovery *RecoveryMetrics
+    Resources *ResourcesView              // the measured window's cost; nil for recovery
 }
+type ResourcesView struct { Broker BrokerResources; Client *ClientResources }   // Client nil under embedded access
+type BrokerResources struct { CPUCoresMean, CPUCoresPeak, CPUNSPerMsg, GCCPUShare float64; MemPeakBytes, PeakRSSBytes int64 }
+type ClientResources struct { CPUCoresMean, CPUCoresPeak float64; PeakRSSBytes int64 }
 type SideView struct {
     Messages int64
     ThroughputMsgs, ThroughputBytes float64
@@ -2237,7 +2244,7 @@ type SeriesWriter struct { file *os.File; row []byte }
 func OpenSeries(dir string) (*SeriesWriter, error)
 func (w *SeriesWriter) Append(r SeriesRow) error
 func (w *SeriesWriter) Close() error
-const CurrentVersion = 2
+const CurrentVersion = 3
 
 type Column int                       // ColOfferedRate … ColCfgMaxCache, in CSV order
 type ColumnSpec struct{ Key string; Unit Unit; Doc string }
@@ -2250,7 +2257,7 @@ func (r *SeriesRow) Set(c Column, v float64)     // ±Inf is stored as absent
 func (r SeriesRow) Get(c Column) (float64, bool)
 ```
 
-Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_pending_records`), processes (`broker_cpu_percent`, `broker_rss_bytes`, `client_cpu_percent`), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
+Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_pending_records`), processes (`broker_cpu_cores`, `broker_gc_cpu_cores`, `broker_mem_bytes`, `client_cpu_cores` — CPU in cores, CPU-seconds per wall second), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. The client column is absent under embedded access, where the bench is the broker. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
 
 Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 
@@ -2392,7 +2399,7 @@ func exitCode(err error) int {
 | `bench.Histogram.once` / `counts[i]` atomics | bucket counters, `sum`, `total` | One `sync.Once` allocates the count slice; each `Record` uses `atomic.Uint64.Add`. |
 | `bench.tailSamples.mu` (Mutex) | `tailHeap.items` | `Record` pushes or replaces the minimum. |
 | `bench.observer.mu` (Mutex) | `cancel`, `done` | Only `Start`/`Stop` use it; the tick goroutine is otherwise single-writer. |
-| `bench.hostCache.mu` / `cpuBaseline.mu` | cached `HostStats`, previous CPU reading | 1 s cache; CPU delta uses a mutex-guarded baseline. |
+| `bench.resourceMeter.mu` (Mutex) | window edge readings, peaks | The mode goroutine sets the edges; the observer folds measure-phase rows into the peaks. |
 | `bench.result.SeriesWriter` | none (single writer) | One append per row, unbuffered; a killed run leaves only complete rows. |
 | `bench.runs` file | none (temp + rename) | Last writer wins; `acquire` and `release` are the only writers. |
 | `bench.lifecycle.lastRunID` (atomic.Int64) | monotonic run-ID allocation | `CompareAndSwap` loop survives a coarse clock. |
@@ -2483,6 +2490,7 @@ func exitCode(err error) int {
 | Bench is a client, not a driver | The harness opens clients through the public SDK only; no engine/driver code path is bench-specific. |
 | Bench payloads are a function of `(seed, offset)` | A consumer can verify every record byte for byte without a side channel. |
 | Bench histograms are log-linear | Uniform relative resolution from 1 ns to 1 h in one 10,000-bucket slice; no per-call heap allocation. |
+| Resources in cores, from counters the bench diffs | CPU-seconds per wall second means the same on every machine; diffing cumulative counters at known instants gives exact windows, where a percent someone else computed has an unknown one. Memory is what the Go runtime holds, identical on every OS and blind to mapped segment pages, which RSS counts though they are reclaimable cache. |
 | Two latency histograms per side | Open-loop runs report latency from the scheduled send (`now - scheduled`) and service time from the actual call (`now - started`); producers and consumers are measured apart, so a mix run never blends them. |
 | Rate is messages per second | A ticket is one batch, paced at `batch/rate`; batching changes how often a worker calls, never the offered load. |
 | One schedule for rate and knobs | Load steps and mutable queue-parameter steps share one timeline, applied through `UpdateQueue` and recorded as events on the series clock, so a chart can mark exactly when each change landed. Create-only keys are compared across runs, not mid-run. |
