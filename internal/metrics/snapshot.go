@@ -71,7 +71,7 @@ type MemoryClassView struct {
 
 // ProcessView reports process-level resource gauges.
 type ProcessView struct {
-	CPUPercent     float64 `json:"cpu_percent"`
+	CPUPercent     float64 `json:"cpu_percent"` // over the last collector interval, of all GOMAXPROCS cores
 	CPUSecondsUser float64 `json:"cpu_seconds_user"`
 	CPUSecondsSys  float64 `json:"cpu_seconds_sys"`
 	RSSBytes       int64   `json:"rss_bytes"`

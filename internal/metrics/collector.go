@@ -25,8 +25,9 @@ type Collector struct {
 	cfg     Config
 	sources []Source
 
-	latest  atomic.Pointer[Snapshot]
-	history *RingBuffer[Snapshot]
+	latest   atomic.Pointer[Snapshot]
+	lastTick atomic.Pointer[Snapshot]
+	history  *RingBuffer[Snapshot]
 
 	mu       sync.Mutex
 	subs     map[int]*subscriber
@@ -109,6 +110,9 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	snap := c.build(ctx)
+	if last := c.lastTick.Load(); last != nil {
+		snap.Process.CPUPercent = last.Process.CPUPercent
+	}
 	c.latest.Store(&snap)
 	return snap, nil
 }
@@ -164,6 +168,8 @@ func (c *Collector) run(ctx context.Context) {
 
 func (c *Collector) tick(ctx context.Context) {
 	snap := c.build(ctx)
+	snap.Process.CPUPercent = cpuPercent(c.lastTick.Load(), snap)
+	c.lastTick.Store(&snap)
 	c.history.Push(snap)
 	c.latest.Store(&snap)
 	c.fanout(snap)
@@ -310,6 +316,22 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 		}
 	}
 }
+
+// cpuPercent is the process's CPU time between two ticks as a percent of the wall time of all its GOMAXPROCS cores.
+func cpuPercent(prev *Snapshot, next Snapshot) float64 {
+	if prev == nil || next.Runtime.GOMAXPROCS <= 0 {
+		return 0
+	}
+	wall := next.Timestamp.Sub(prev.Timestamp).Seconds()
+	used := cpuSeconds(next.Process) - cpuSeconds(prev.Process)
+	if wall <= 0 || used <= 0 {
+		return 0
+	}
+	return min(100, 100*used/(wall*float64(next.Runtime.GOMAXPROCS)))
+}
+
+// cpuSeconds is the process's cumulative user and system CPU time.
+func cpuSeconds(p ProcessView) float64 { return p.CPUSecondsUser + p.CPUSecondsSys }
 
 func rate(prev, cur int64, elapsed float64) float64 {
 	if cur <= prev {

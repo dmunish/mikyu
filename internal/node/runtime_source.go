@@ -247,41 +247,6 @@ func readProcess(dst *metrics.ProcessView) {
 	dst.VSZBytes = readProcessVSZ()
 	dst.Threads = readProcessThreads()
 	dst.OpenFDs = readProcessFDs()
-	user := readProcessUserSeconds()
-	sys := readProcessSysSeconds()
-	dst.CPUSecondsUser = user
-	dst.CPUSecondsSys = sys
-	dst.CPUPercent = cpuPercent(int64((user + sys) * float64(time.Second)))
-}
-
-var (
-	cpuMu     sync.Mutex
-	cpuSample = struct {
-		usedNs int64
-		wallNs int64
-		valid  bool
-	}{}
-)
-
-// cpuPercent converts a cumulative process CPU-time reading (nanoseconds) into
-// a utilization percent against the process's own wall-clock delta. The first
-// sample only establishes the baseline and reports zero.
-func cpuPercent(usedNs int64) float64 {
-	now := time.Now().UnixNano()
-	cpuMu.Lock()
-	defer cpuMu.Unlock()
-	if !cpuSample.valid {
-		cpuSample.usedNs = usedNs
-		cpuSample.wallNs = now
-		cpuSample.valid = true
-		return 0
-	}
-	dCPU := usedNs - cpuSample.usedNs
-	dWall := now - cpuSample.wallNs
-	cpuSample.usedNs = usedNs
-	cpuSample.wallNs = now
-	if dWall <= 0 {
-		return 0
-	}
-	return 100 * float64(dCPU) / float64(dWall)
+	dst.CPUSecondsUser = readProcessUserSeconds()
+	dst.CPUSecondsSys = readProcessSysSeconds()
 }
