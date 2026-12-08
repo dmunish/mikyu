@@ -94,6 +94,30 @@ type MetricsView struct {
 	Verified   bool             `json:"verified"`
 	BoundFired string           `json:"bound_fired"`
 	Recovery   *RecoveryMetrics `json:"recovery,omitempty"`
+	Resources  *ResourcesView   `json:"resources,omitempty"`
+}
+
+// ResourcesView is what the measured window cost each process, from its cumulative counters at the window's edges.
+type ResourcesView struct {
+	Broker BrokerResources  `json:"broker"`
+	Client *ClientResources `json:"client,omitempty"` // nil when the bench is the broker's own process
+}
+
+// BrokerResources is the cost of the process running the engine; peaks are the largest series row.
+type BrokerResources struct {
+	CPUCoresMean float64 `json:"cpu_cores_mean"`
+	CPUCoresPeak float64 `json:"cpu_cores_peak"`
+	CPUNSPerMsg  float64 `json:"cpu_ns_per_msg"` // per message written, or read in a consume run
+	GCCPUShare   float64 `json:"gc_cpu_share"`
+	MemPeakBytes int64   `json:"mem_peak_bytes"` // held by the Go runtime
+	PeakRSSBytes int64   `json:"peak_rss_bytes"` // OS-reported since the process started; counts mapped segment pages
+}
+
+// ClientResources is the cost of the bench process when it is not the broker.
+type ClientResources struct {
+	CPUCoresMean float64 `json:"cpu_cores_mean"`
+	CPUCoresPeak float64 `json:"cpu_cores_peak"`
+	PeakRSSBytes int64   `json:"peak_rss_bytes"`
 }
 
 // SideView is one direction of traffic: Latency runs from the intended start, Service from the actual call.

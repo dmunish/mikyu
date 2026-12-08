@@ -42,6 +42,8 @@ func TestPlotRefusesUnknownMetric(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnknownMetric)
 	assert.Contains(t, err.Error(), "supported:")
 	assert.Contains(t, err.Error(), "produce_p99_ns", "the error lists the series columns")
+	assert.Contains(t, err.Error(), "broker_cpu_cores")
+	assert.Contains(t, err.Error(), "broker_mem_bytes")
 }
 
 func TestPlotRendersChart(t *testing.T) {

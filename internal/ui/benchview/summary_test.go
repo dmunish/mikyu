@@ -49,6 +49,12 @@ func sampleResult() result.Result {
 				},
 			},
 			BoundFired: "duration",
+			Resources: &result.ResourcesView{
+				Broker: result.BrokerResources{
+					CPUCoresMean: 2.4, CPUCoresPeak: 3.1, CPUNSPerMsg: 1800, GCCPUShare: 0.06,
+					MemPeakBytes: 182 << 20, PeakRSSBytes: 640 << 20,
+				},
+			},
 		},
 	}
 }
@@ -152,4 +158,19 @@ func TestSummaryBoundsTheScheduleRow(t *testing.T) {
 		r.Events = append(r.Events, result.EventView{T: float64(i), Key: "rate", Value: "1"})
 	}
 	assert.Contains(t, renderSummary(t, r), "+2 more in result.json")
+}
+
+func TestSummaryResources(t *testing.T) {
+	r := sampleResult()
+	assert.Contains(t, renderSummary(t, r),
+		"resources broker 2.40 cores (peak 3.10 cores) · 1.8µs/msg · GC 6.0 % · mem 182.0 MiB")
+
+	r.Metrics.Resources.Broker.CPUCoresPeak = 0
+	r.Metrics.Resources.Client = &result.ClientResources{CPUCoresMean: 0.9}
+	out := renderSummary(t, r)
+	assert.Contains(t, out, "broker 2.40 cores · 1.8µs/msg", "no series rows, no peak")
+	assert.Contains(t, out, "· client 0.90 cores")
+
+	r.Metrics.Resources = nil
+	assert.NotContains(t, renderSummary(t, r), "resources")
 }

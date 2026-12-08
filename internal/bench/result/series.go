@@ -29,7 +29,8 @@ const (
 	ColWALBlockRate
 	ColWALPending
 	ColBrokerCPU
-	ColBrokerRSS
+	ColBrokerGCCPU
+	ColBrokerMem
 	ColClientCPU
 	ColCfgMaxFlushWait
 	ColCfgMaxFlushBytes
@@ -42,12 +43,12 @@ const (
 type Unit string
 
 const (
-	UnitPerSec  Unit = "/s"
-	UnitCount   Unit = "count"
-	UnitNanos   Unit = "ns"
-	UnitBytes   Unit = "bytes"
-	UnitRatio   Unit = "ratio"
-	UnitPercent Unit = "%"
+	UnitPerSec Unit = "/s"
+	UnitCount  Unit = "count"
+	UnitNanos  Unit = "ns"
+	UnitBytes  Unit = "bytes"
+	UnitRatio  Unit = "ratio"
+	UnitCores  Unit = "cores"
 )
 
 // integral reports whether the unit is a whole number on disk.
@@ -84,9 +85,10 @@ var Columns = [numColumns]ColumnSpec{
 	ColWALCommitP99:      {"wal_commit_p99_ns", UnitNanos, "99th percentile write and sync time of a WAL batch this second"},
 	ColWALBlockRate:      {"wal_block_events_per_sec", UnitPerSec, "Times producers waited for a free async WAL slot this second"},
 	ColWALPending:        {"wal_pending_records", UnitCount, "Records staged but not yet written"},
-	ColBrokerCPU:         {"broker_cpu_percent", UnitPercent, "CPU of the process running the engine"},
-	ColBrokerRSS:         {"broker_rss_bytes", UnitBytes, "Resident memory of the process running the engine"},
-	ColClientCPU:         {"client_cpu_percent", UnitPercent, "CPU of the bench process; the same process as the broker under embedded access"},
+	ColBrokerCPU:         {"broker_cpu_cores", UnitCores, "CPU-seconds per second of the process running the engine; includes the load generator under embedded access"},
+	ColBrokerGCCPU:       {"broker_gc_cpu_cores", UnitCores, "Of the broker's CPU, the runtime's estimate spent on garbage collection; it advances as each GC cycle ends"},
+	ColBrokerMem:         {"broker_mem_bytes", UnitBytes, "Memory the broker's Go runtime holds from the OS; mapped segment pages are not counted"},
+	ColClientCPU:         {"client_cpu_cores", UnitCores, "CPU-seconds per second of the bench process, when it is not the broker (daemon and remote access)"},
 	ColCfgMaxFlushWait:   {"cfg_max_flush_wait_ns", UnitNanos, "max_flush_wait in effect"},
 	ColCfgMaxFlushBytes:  {"cfg_max_flush_bytes", UnitBytes, "max_flush_bytes in effect"},
 	ColCfgMaxCache:       {"cfg_max_cache", UnitBytes, "max_cache in effect"},
