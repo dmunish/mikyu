@@ -4,9 +4,9 @@
 
 **Scope:** `internal/bench`, `internal/bench/result`, `internal/ui/benchview`, and three fixes in the shared metrics surface (`internal/node` runtime source, `internal/metrics` health and exposition, `internal/ui/metricsview`) that the bench must not build on top of.
 
-**Status:** implemented on `metrics` in five commits (§7). Where the build departs from the plan:
+**Status:** implemented on `metrics` (§7). Where the build departs from the plan:
 
-- **CPU percent is of `GOMAXPROCS` cores, not `NumCPU`,** and the *collector* computes it per tick from cumulative seconds; `RuntimeSource` keeps no baseline at all. `GOMAXPROCS` is the CPU the process may use (cgroup-aware since Go 1.25), so a 2-CPU container on a 64-core host still reads 100 % when saturated. On-demand snapshots report the last tick's value.
+- **The node reports CPU in cores, not percent.** `ProcessView.CPUPercent` became `CPUCores` (`cpu_cores`), the same unit as the bench columns, and the *collector* computes it per tick from cumulative seconds; `RuntimeSource` keeps no baseline at all. On-demand snapshots report the last tick's value. Health divides by `GOMAXPROCS` (the CPU the process may use, cgroup-aware since Go 1.25), so a saturated 2-CPU container on a 64-core host still warns. The `mikyu_process_cpu_percent` gauge is gone: `rate()` over `mikyu_process_cpu_seconds_total` gives cores over any window.
 - **Linux current RSS reads `/proc/self/statm`** on every call, not the 5 s-cached `/proc/self/status` scan.
 - **GC CPU is a runtime estimate advanced only at the end of each GC cycle,** so `broker_gc_cpu_cores` is lumpy second to second; the window's `gc_cpu_share` is exact over many cycles. The share divides by the OS-reported process CPU and is clamped to 1.
 - **`result.json` splits the summary into `BrokerResources` and `ClientResources`** instead of one struct with broker-only fields; `cpu_ns_per_msg` and `gc_cpu_share` exist only on the broker.

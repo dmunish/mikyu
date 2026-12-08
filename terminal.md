@@ -66,7 +66,7 @@ Exact rules — implement precisely this table (export it as documentation in `s
 | task queue: `in_flight / max_in_flight` | ≥ 0.8 | ≥ 0.95 |
 | node: `storage.cache_bytes / cache_limit` | ≥ 0.95 | — |
 | node: `gc.pause.p99_ms` | > 10 | > 50 |
-| node: `process.cpu_percent` | > 80 | > 95 |
+| node: `process.cpu_cores / gomaxprocs` | > 0.8 | > 0.95 |
 
 Node/queue state = worst signal present. Write table-driven tests: each row, both sides of each threshold, and a "quiet snapshot ⇒ OK" case.
 

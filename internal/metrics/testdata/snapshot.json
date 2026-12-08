@@ -35,7 +35,7 @@
     "uptime_seconds": 5025.5
   },
   "process": {
-    "cpu_percent": 12.4,
+    "cpu_cores": 1.24,
     "cpu_seconds_user": 120.5,
     "cpu_seconds_sys": 30.25,
     "rss_bytes": 134217728,

@@ -122,12 +122,14 @@ func TestNodeHealthSignals(t *testing.T) {
 		{"gc pause over warn", func(s *Snapshot) { s.GC.Pause.P99Ms = 10.1 }, HealthWarn},
 		{"gc pause at crit boundary stays warn", func(s *Snapshot) { s.GC.Pause.P99Ms = 50 }, HealthWarn},
 		{"gc pause over crit", func(s *Snapshot) { s.GC.Pause.P99Ms = 50.1 }, HealthCritical},
-		{"cpu at warn boundary stays ok", func(s *Snapshot) { s.Process.CPUPercent = 80 }, HealthOK},
-		{"cpu over warn", func(s *Snapshot) { s.Process.CPUPercent = 80.1 }, HealthWarn},
-		{"cpu at crit boundary stays warn", func(s *Snapshot) { s.Process.CPUPercent = 95 }, HealthWarn},
-		{"cpu over crit", func(s *Snapshot) { s.Process.CPUPercent = 95.1 }, HealthCritical},
+		{"cpu at warn boundary stays ok", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 8, 10 }, HealthOK},
+		{"cpu over warn", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 8.1, 10 }, HealthWarn},
+		{"cpu at crit boundary stays warn", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 9.5, 10 }, HealthWarn},
+		{"cpu over crit", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 9.6, 10 }, HealthCritical},
+		{"one busy core of eight is healthy", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 1, 8 }, HealthOK},
+		{"cpu without gomaxprocs is no signal", func(s *Snapshot) { s.Process.CPUCores = 64 }, HealthOK},
 		{"worst signal wins", func(s *Snapshot) {
-			s.Process.CPUPercent = 96
+			s.Process.CPUCores, s.Runtime.GOMAXPROCS = 4, 4
 			s.GC.Pause.P99Ms = 60
 		}, HealthCritical},
 		{"degraded queue degrades node", func(s *Snapshot) {
@@ -157,7 +159,7 @@ func TestQueueHealthIgnoresNonFinite(t *testing.T) {
 		q := logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = fill })
 		assert.Equal(t, HealthOK, QueueHealth(q), "fill %v", fill)
 	}
-	snap := Snapshot{GC: GCView{Pause: PauseView{P99Ms: math.NaN()}}, Process: ProcessView{CPUPercent: math.Inf(1)}}
+	snap := Snapshot{GC: GCView{Pause: PauseView{P99Ms: math.NaN()}}, Process: ProcessView{CPUCores: math.Inf(1)}, Runtime: RuntimeView{GOMAXPROCS: 4}}
 	assert.Equal(t, HealthOK, NodeHealth(snap))
 }
 

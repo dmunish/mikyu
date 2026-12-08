@@ -136,11 +136,20 @@ func goroutineStates(s metrics.GoroutineStates, t style.Theme) string {
 		s.Running, s.Runnable, s.Waiting))
 }
 
+// cpuLoad renders busy cores against the cores the process may use.
+func cpuLoad(cores float64, procs int, f human.Formatter) string {
+	cores = finiteOrZero(cores)
+	if f.Raw || procs <= 0 {
+		return f.Cores(cores)
+	}
+	return fmt.Sprintf("%.2f of %d cores", cores, procs)
+}
+
 // processBlock reports process-level resource gauges.
 func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int) string {
 	p := snap.Process
 	rows := [][2]string{
-		{"cpu", f.Percent(unit(p.CPUPercent / 100))},
+		{"cpu", cpuLoad(p.CPUCores, snap.Runtime.GOMAXPROCS, f)},
 		{"rss", currentRSS(p.RSSBytes, f)},
 		{"peak rss", f.Bytes(p.PeakRSSBytes)},
 		{"vsz", f.Bytes(p.VSZBytes)},

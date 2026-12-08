@@ -44,12 +44,12 @@ stack         0 B
 metadata      0 B
 0 running · 0 runnable · 0 waiting
 PROCESS
-cpu      0.0 %
-rss          -
-peak rss   0 B
-vsz        0 B
-threads      0
-open fds     0
+cpu      0.00 cores
+rss               -
+peak rss        0 B
+vsz             0 B
+threads           0
+open fds          0
 0.0 u · 0.0 s
 GC
 cycles         0

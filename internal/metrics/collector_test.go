@@ -167,7 +167,7 @@ func (s *cpuSource) Collect(_ context.Context, dst *Snapshot) {
 	dst.Process.CPUSecondsUser = s.seconds
 }
 
-func TestCollectorCPUPercentIsPerTickAgainstAllCores(t *testing.T) {
+func TestCollectorCPUCoresArePerTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		src := &cpuSource{}
 		c := New(NewRegistry(Config{}), Config{Interval: time.Second, History: 10}, src)
@@ -179,36 +179,33 @@ func TestCollectorCPUPercentIsPerTickAgainstAllCores(t *testing.T) {
 		synctest.Sleep(500 * time.Millisecond)
 		mid, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
-		assert.Zero(t, mid.Process.CPUPercent, "an on-demand snapshot reports the last tick's reading")
+		assert.Zero(t, mid.Process.CPUCores, "an on-demand snapshot reports the last tick's reading")
 
 		src.seconds = 2
 		synctest.Sleep(500 * time.Millisecond)
 		synctest.Wait()
 		history := c.History()
 		require.Len(t, history, 2)
-		assert.InDelta(t, 50, history[1].Process.CPUPercent, 1e-9,
-			"2 CPU-seconds over 1 s on 4 cores is half the machine, whatever on-demand snapshots ran in between")
+		assert.InDelta(t, 2, history[1].Process.CPUCores, 1e-9,
+			"2 CPU-seconds over 1 s is two cores, whatever on-demand snapshots ran in between")
 
 		after, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
-		assert.InDelta(t, 50, after.Process.CPUPercent, 1e-9)
+		assert.InDelta(t, 2, after.Process.CPUCores, 1e-9)
 	})
 }
 
-func TestCPUPercent(t *testing.T) {
+func TestCPUCores(t *testing.T) {
 	at := time.Unix(100, 0)
-	snap := func(dt time.Duration, seconds float64, procs int) Snapshot {
+	snap := func(dt time.Duration, seconds float64) Snapshot {
 		s := Snapshot{Timestamp: at.Add(dt)}
-		s.Runtime.GOMAXPROCS = procs
 		s.Process.CPUSecondsUser, s.Process.CPUSecondsSys = seconds/2, seconds/2
 		return s
 	}
-	prev := snap(0, 10, 8)
-	assert.InDelta(t, 12.5, cpuPercent(&prev, snap(time.Second, 11, 8)), 1e-9, "one busy core of eight")
-	assert.Equal(t, HealthOK, NodeHealth(Snapshot{Process: ProcessView{CPUPercent: cpuPercent(&prev, snap(time.Second, 11, 8))}}),
-		"one saturated core on a many-core host is healthy")
-	assert.Equal(t, 100.0, cpuPercent(&prev, snap(time.Second, 20, 8)), "capped at the whole machine")
-	assert.Zero(t, cpuPercent(nil, snap(time.Second, 11, 8)), "no previous tick")
-	assert.Zero(t, cpuPercent(&prev, snap(0, 11, 8)), "no elapsed time")
-	assert.Zero(t, cpuPercent(&prev, snap(time.Second, 9, 8)), "a counter that went back")
+	prev := snap(0, 10)
+	assert.InDelta(t, 1, cpuCores(&prev, snap(time.Second, 11)), 1e-9, "one busy core")
+	assert.InDelta(t, 2.5, cpuCores(&prev, snap(2*time.Second, 15)), 1e-9, "user and system time both count")
+	assert.Zero(t, cpuCores(nil, snap(time.Second, 11)), "no previous tick")
+	assert.Zero(t, cpuCores(&prev, snap(0, 11)), "no elapsed time")
+	assert.Zero(t, cpuCores(&prev, snap(time.Second, 9)), "a counter that went back")
 }

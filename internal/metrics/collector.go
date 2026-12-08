@@ -111,7 +111,7 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	snap := c.build(ctx)
 	if last := c.lastTick.Load(); last != nil {
-		snap.Process.CPUPercent = last.Process.CPUPercent
+		snap.Process.CPUCores = last.Process.CPUCores
 	}
 	c.latest.Store(&snap)
 	return snap, nil
@@ -168,7 +168,7 @@ func (c *Collector) run(ctx context.Context) {
 
 func (c *Collector) tick(ctx context.Context) {
 	snap := c.build(ctx)
-	snap.Process.CPUPercent = cpuPercent(c.lastTick.Load(), snap)
+	snap.Process.CPUCores = cpuCores(c.lastTick.Load(), snap)
 	c.lastTick.Store(&snap)
 	c.history.Push(snap)
 	c.latest.Store(&snap)
@@ -317,9 +317,9 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 	}
 }
 
-// cpuPercent is the process's CPU time between two ticks as a percent of the wall time of all its GOMAXPROCS cores.
-func cpuPercent(prev *Snapshot, next Snapshot) float64 {
-	if prev == nil || next.Runtime.GOMAXPROCS <= 0 {
+// cpuCores is the process's CPU time between two ticks per second of wall time: how many cores it kept busy.
+func cpuCores(prev *Snapshot, next Snapshot) float64 {
+	if prev == nil {
 		return 0
 	}
 	wall := next.Timestamp.Sub(prev.Timestamp).Seconds()
@@ -327,7 +327,7 @@ func cpuPercent(prev *Snapshot, next Snapshot) float64 {
 	if wall <= 0 || used <= 0 {
 		return 0
 	}
-	return min(100, 100*used/(wall*float64(next.Runtime.GOMAXPROCS)))
+	return used / wall
 }
 
 // cpuSeconds is the process's cumulative user and system CPU time.

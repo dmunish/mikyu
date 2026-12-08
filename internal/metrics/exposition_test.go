@@ -35,7 +35,7 @@ func goldenSnapshot() Snapshot {
 			UptimeSec:  12.5,
 		},
 		GC:      GCView{Cycles: 3},
-		Process: ProcessView{CPUPercent: 1.25, RSSBytes: 4096},
+		Process: ProcessView{CPUCores: 1.25, RSSBytes: 4096},
 		Totals:  TotalsView{Queues: 1, Messages: 10, Bytes: 2048},
 		Queues: []QueueView{{
 			Name:     "events",
@@ -206,7 +206,7 @@ func TestExpositionInfoSkipsInternalScopes(t *testing.T) {
 func TestExpositionNoNaNOrInf(t *testing.T) {
 	snap := goldenSnapshot()
 	snap.Runtime.UptimeSec = math.NaN()
-	snap.Process.CPUPercent = math.Inf(1)
+	snap.Process.CPUCores = math.Inf(1)
 	snap.Queues[0].Backpressure.WALChannelFill = math.Inf(-1)
 	hist := snap.Queues[0].Histograms["append_duration"]
 	hist.Sum = math.NaN()
@@ -617,7 +617,7 @@ func fullSurfaceSnapshot() Snapshot {
 			Stack:           MemoryClassView{Inuse: 1, Sys: 2},
 			Metadata:        MemoryClassView{Inuse: 3, Sys: 4},
 		},
-		Process: ProcessView{CPUPercent: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, VSZBytes: 8192, Threads: 9, OpenFDs: 21},
+		Process: ProcessView{CPUCores: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, VSZBytes: 8192, Threads: 9, OpenFDs: 21},
 		GC: GCView{
 			Cycles: 3, PauseTotalMs: 4, CPUSeconds: 0.75, NextGCBytes: 5, MemLimitBytes: 6,
 			Pause: PauseView{P50Ms: 0.1, P90Ms: 0.2, P99Ms: 0.3, MaxMs: 0.4},
@@ -718,7 +718,7 @@ var coveredFields = []string{
 	"Snapshot.Runtime.Heap.TotalAlloc", "Snapshot.Runtime.Heap.TotalFree",
 	"Snapshot.Runtime.Stack.Inuse", "Snapshot.Runtime.Stack.Sys",
 	"Snapshot.Runtime.Metadata.Inuse", "Snapshot.Runtime.Metadata.Sys",
-	"Snapshot.Process.CPUPercent", "Snapshot.Process.CPUSecondsUser", "Snapshot.Process.CPUSecondsSys",
+	"Snapshot.Process.CPUSecondsUser", "Snapshot.Process.CPUSecondsSys",
 	"Snapshot.Process.RSSBytes", "Snapshot.Process.PeakRSSBytes", "Snapshot.Process.VSZBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
 	"Snapshot.GC.Cycles", "Snapshot.GC.PauseTotalMs", "Snapshot.GC.CPUSeconds", "Snapshot.GC.NextGCBytes", "Snapshot.GC.MemLimitBytes",
 	"Snapshot.GC.Pause.P50Ms", "Snapshot.GC.Pause.P90Ms", "Snapshot.GC.Pause.P99Ms", "Snapshot.GC.Pause.MaxMs",
@@ -757,6 +757,7 @@ var skipFields = map[string]string{
 	"Snapshot.Queues[].Spec":      "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Queues[].Derived":   "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Queues[].Effective": "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Process.CPUCores":   "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
 }
 
 // walkLeaves reports every leaf field path of t, using [] for slice elements.
