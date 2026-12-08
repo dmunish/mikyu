@@ -74,7 +74,8 @@ type ProcessView struct {
 	CPUPercent     float64 `json:"cpu_percent"` // over the last collector interval, of all GOMAXPROCS cores
 	CPUSecondsUser float64 `json:"cpu_seconds_user"`
 	CPUSecondsSys  float64 `json:"cpu_seconds_sys"`
-	RSSBytes       int64   `json:"rss_bytes"`
+	RSSBytes       int64   `json:"rss_bytes"`      // current; 0 where the platform cannot read it
+	PeakRSSBytes   int64   `json:"peak_rss_bytes"` // largest since the process started
 	VSZBytes       int64   `json:"vsz_bytes"`
 	Threads        int64   `json:"threads"`
 	OpenFDs        int64   `json:"open_fds"`

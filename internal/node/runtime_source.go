@@ -244,6 +244,7 @@ func histogramSum(h *runtime_metrics.Float64Histogram) float64 {
 // readProcess fills the process view from the platform's process readers.
 func readProcess(dst *metrics.ProcessView) {
 	dst.RSSBytes = readProcessRSS()
+	dst.PeakRSSBytes = readProcessPeakRSS()
 	dst.VSZBytes = readProcessVSZ()
 	dst.Threads = readProcessThreads()
 	dst.OpenFDs = readProcessFDs()

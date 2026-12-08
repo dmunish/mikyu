@@ -29,6 +29,23 @@ var procCache struct {
 	stats procStats
 }
 
+// readProcessRSS returns the current resident set size in bytes from /proc/self/statm.
+func readProcessRSS() int64 {
+	data, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) < 2 {
+		return 0
+	}
+	pages, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || pages < 0 {
+		return 0
+	}
+	return pages * int64(os.Getpagesize())
+}
+
 // readProcessVSZ returns the process virtual memory size in bytes.
 func readProcessVSZ() int64 { return cachedProcStats().vsz }
 

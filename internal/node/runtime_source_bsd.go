@@ -5,6 +5,9 @@ package node
 // rssUnitBytes converts getrusage's Maxrss unit (kilobytes on the BSDs) to bytes.
 const rssUnitBytes int64 = 1024
 
+// readProcessRSS is unavailable without cgo on the BSDs; peak RSS still is.
+func readProcessRSS() int64 { return 0 }
+
 // readProcessVSZ is unavailable without cgo on the BSDs.
 func readProcessVSZ() int64 { return 0 }
 

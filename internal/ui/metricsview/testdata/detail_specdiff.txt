@@ -45,7 +45,8 @@ metadata      0 B
 0 running · 0 runnable · 0 waiting
 PROCESS
 cpu      0.0 %
-rss        0 B
+rss          -
+peak rss   0 B
 vsz        0 B
 threads      0
 open fds     0

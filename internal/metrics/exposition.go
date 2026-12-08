@@ -236,7 +236,10 @@ func (e exposition) process(s Snapshot) {
 	e.series("mikyu_process_cpu_percent", "Process CPU over the last collector interval, percent of all GOMAXPROCS cores (0-100).", dto.MetricType_GAUGE, s.Process.CPUPercent)
 	e.series("mikyu_process_cpu_seconds_total", "CPU time consumed by the process.", dto.MetricType_COUNTER, s.Process.CPUSecondsUser, [2]string{"state", "user"})
 	e.series("mikyu_process_cpu_seconds_total", "CPU time consumed by the process.", dto.MetricType_COUNTER, s.Process.CPUSecondsSys, [2]string{"state", "sys"})
-	e.series("mikyu_process_rss_bytes", "Resident set size in bytes.", dto.MetricType_GAUGE, float64(s.Process.RSSBytes))
+	if s.Process.RSSBytes > 0 {
+		e.series("mikyu_process_rss_bytes", "Current resident set size in bytes.", dto.MetricType_GAUGE, float64(s.Process.RSSBytes))
+	}
+	e.series("mikyu_process_peak_rss_bytes", "Largest resident set size since the process started, in bytes.", dto.MetricType_GAUGE, float64(s.Process.PeakRSSBytes))
 	e.series("mikyu_process_vsz_bytes", "Virtual size in bytes.", dto.MetricType_GAUGE, float64(s.Process.VSZBytes))
 	e.series("mikyu_process_threads", "OS threads in the process.", dto.MetricType_GAUGE, float64(s.Process.Threads))
 	e.series("mikyu_process_open_fds", "Open file descriptors.", dto.MetricType_GAUGE, float64(s.Process.OpenFDs))
