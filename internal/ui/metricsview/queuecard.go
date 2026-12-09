@@ -163,6 +163,7 @@ func backpressureSection(q metrics.QueueView, t style.Theme, f human.Formatter, 
 			t.Gauge(frac, gaugeLaneWidth, false) + "  " + f.Percent(frac),
 		kv(t, "", [][2]string{
 			{"wal unflushed", f.Bytes(b.WALUnflushedBytes)},
+			{"wal writer", orDash(q.WALWriter)},
 		}, true, inner),
 	}
 	return strings.Join(nonEmpty(lines), "\n")

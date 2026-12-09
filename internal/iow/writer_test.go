@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 )
@@ -250,4 +251,14 @@ func TestParityEveryImplementation(t *testing.T) {
 		require.ErrorIs(t, w.Write(context.Background(), []Write{{F: f, Buf: []byte("late"), Off: 0}}, func(err error) { after = err }), ErrClosed)
 		require.ErrorIs(t, after, ErrClosed)
 	})
+}
+
+// TestKindNamesEveryImplementation: Kind reports which implementation a writer is, and nothing for a foreign one.
+func TestKindNamesEveryImplementation(t *testing.T) {
+	for _, f := range hostFactories(t) {
+		w := f.new(t, Options{Workers: 1})
+		assert.Equal(t, f.name, Kind(w))
+		require.NoError(t, w.Close())
+	}
+	assert.Empty(t, Kind(nil))
 }

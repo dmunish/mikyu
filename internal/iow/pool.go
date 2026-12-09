@@ -101,6 +101,8 @@ func (p *pool) Write(ctx context.Context, batch []Write, done func(error)) error
 }
 
 // Sync waits for the submitted prefix to drain, then fsyncs every owned file.
+func (p *pool) kind() string { return "pool" }
+
 func (p *pool) Sync() error {
 	p.mu.Lock()
 	err := p.err

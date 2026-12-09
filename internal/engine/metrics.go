@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"time"
 
+	"github.com/dmunish/mikyu/internal/iow"
 	"github.com/dmunish/mikyu/internal/metrics"
 )
 
@@ -146,6 +147,9 @@ func (q *Queue) queueViewLocked() metrics.QueueView {
 	}
 	if q.cfg.KeyedCompaction() {
 		qv.Gauges[GaugeKeyIndex] = int64(len(q.keyIndex))
+	}
+	if q.w != nil {
+		qv.WALWriter = iow.Kind(q.w.writer)
 	}
 	if q.offsets != nil {
 		qv.Groups = q.offsets.Groups(q.name)

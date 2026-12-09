@@ -105,6 +105,7 @@ func TestManagerCollectShape(t *testing.T) {
 		assert.EqualValues(t, 1, qv.Gauges[GaugeSegments])
 		assert.Positive(t, qv.Gauges[GaugeSizeBytes])
 		assert.EqualValues(t, 1, qv.Gauges[GaugeLastOffset])
+		assert.Contains(t, []string{"ring", "iocp", "pool"}, qv.WALWriter)
 	}
 	assert.Equal(t, 2, snap.Storage.Queues)
 	assert.EqualValues(t, 2, snap.Storage.Segments)

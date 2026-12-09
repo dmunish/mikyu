@@ -87,8 +87,8 @@ mikyu_queue_in_flight_appends{kind="log",queue="events"} 8
 mikyu_queue_in_flight_reads{kind="log",queue="events"} 4
 # HELP mikyu_queue_info Effective configuration of the queue.
 # TYPE mikyu_queue_info gauge
-mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="log",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="24h0m0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="events"} 1
-mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="task",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="jobs"} 1
+mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="log",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="24h0m0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="events",wal_writer="ring"} 1
+mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="task",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="jobs",wal_writer=""} 1
 # HELP mikyu_queue_last_offset Next offset the queue assigns.
 # TYPE mikyu_queue_last_offset gauge
 mikyu_queue_last_offset{kind="log",queue="events"} 10

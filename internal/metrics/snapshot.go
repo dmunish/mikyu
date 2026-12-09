@@ -180,6 +180,8 @@ type QueueView struct {
 	Gauges     map[string]int64         `json:"gauges,omitempty"`
 	Histograms map[string]HistogramView `json:"histograms,omitempty"`
 	Groups     []GroupView              `json:"groups,omitempty"`
+	// WALWriter names the write path the queue's WAL runs on: ring (io_uring), iocp, or pool.
+	WALWriter string `json:"wal_writer,omitempty"`
 	// Rates holds each counter's per-second increase over the collector's last tick.
 	Rates map[string]float64 `json:"rates,omitempty"`
 	// Recent holds each counter's increase over the health window, omitting counters that did not move.

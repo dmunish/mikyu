@@ -38,9 +38,10 @@ func goldenSnapshot() Snapshot {
 		Process: ProcessView{CPUCores: 1.25, RSSBytes: 4096},
 		Storage: StorageView{Queues: 2, SizeBytes: 3072},
 		Queues: []QueueView{{
-			Name:     "events",
-			Kind:     "log",
-			Counters: map[string]int64{"records_in": 10, "records_out": 4, "faults": 1, "wal_block_events": 3, "fetch_parks": 42},
+			Name:      "events",
+			Kind:      "log",
+			WALWriter: "ring",
+			Counters:  map[string]int64{"records_in": 10, "records_out": 4, "faults": 1, "wal_block_events": 3, "fetch_parks": 42},
 			Gauges: map[string]int64{
 				"size_bytes": 2048, "segments": 1, "last_offset": 10, "in_flight_appends": 8, "in_flight_reads": 4,
 				"wal_blocked_producers": 2, "parked_fetches": 2, "wal_slots_used": 1, "wal_slots": 256,
@@ -577,7 +578,7 @@ var labelAllowlist = map[string]bool{
 	"max_cache": true, "max_dead_letters": true, "max_flush_bytes": true,
 	"max_flush_wait": true, "max_in_flight": true, "max_payload": true,
 	"max_retention_age": true, "max_retention_bytes": true, "max_segment": true,
-	"max_segment_age": true, "os": true, "queue": true, "spec_version": true,
+	"max_segment_age": true, "os": true, "queue": true, "spec_version": true, "wal_writer": true,
 	// variable label dimensions
 	"group": true, "lock": true, "state": true, "quantile": true, "le": true,
 	// bounded by the wire protocol: one op per opcode, one code per wire error
@@ -648,7 +649,7 @@ var coveredFields = []string{
 	"Snapshot.Storage.CacheBytes", "Snapshot.Storage.CacheLimit", "Snapshot.Storage.CacheHits", "Snapshot.Storage.CacheMisses",
 	"Snapshot.Storage.WALBytes", "Snapshot.Storage.UnflushedBytes", "Snapshot.Storage.OffsetStoreBytes",
 	"Snapshot.Queues[].Name", "Snapshot.Queues[].Kind", "Snapshot.Queues[].Counters", "Snapshot.Queues[].Gauges",
-	"Snapshot.Queues[].Histograms",
+	"Snapshot.Queues[].Histograms", "Snapshot.Queues[].WALWriter",
 	"Snapshot.Queues[].Groups[].Name", "Snapshot.Queues[].Groups[].Committed",
 	"Snapshot.Queues[].Groups[].Lag", "Snapshot.Queues[].Groups[].TimeLag",
 }

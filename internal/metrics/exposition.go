@@ -449,6 +449,7 @@ func infoPairs(q QueueView) [][2]string {
 		"max_retention_bytes": formatInt64(derefInt64(s.Retention.MaxBytes)),
 		"max_segment":         formatInt64(derefInt64(s.Storage.MaxSegment)),
 		"max_segment_age":     s.Storage.MaxSegmentAge.String(),
+		"wal_writer":          q.WALWriter,
 	}
 	pairs := make([][2]string, 0, len(dials)+2)
 	pairs = append(pairs, queueLabels(q)...)

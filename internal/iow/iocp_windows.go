@@ -305,6 +305,8 @@ func (w *iocpWriter) Write(ctx context.Context, batch []Write, done func(error))
 }
 
 // Sync waits for outstanding batches, then flushes every owned file.
+func (w *iocpWriter) kind() string { return "iocp" }
+
 func (w *iocpWriter) Sync() error {
 	if err := w.currentError(); err != nil {
 		return err

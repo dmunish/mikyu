@@ -80,3 +80,11 @@ func New(files []*os.File, opts Options) (Writer, error) {
 	}
 	return newPool(files, opts), nil
 }
+
+// Kind names the implementation New chose: "ring", "iocp", or "pool"; empty for a writer from elsewhere.
+func Kind(w Writer) string {
+	if k, ok := w.(interface{ kind() string }); ok {
+		return k.kind()
+	}
+	return ""
+}
