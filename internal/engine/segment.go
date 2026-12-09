@@ -28,6 +28,32 @@ type segment struct {
 	idxMMap      mmap.MMap  // Memory-mapped index region for closed historical segment
 	sendMu       sync.Mutex // serializes position-based zero-copy sends over sendFile
 	sendFile     *os.File   // read-only handle for zero-copy payload sends, opened lazily
+	sealed       chan struct{} // closed when the background seal fsync returns; nil when none started
+	sealErr      error         // the seal fsync's outcome, readable once sealed is closed
+}
+
+// sealSync is the seal fsync; tests replace it to hold a seal open.
+var sealSync = syncData
+
+// sealAsync fsyncs the sealed log off the caller's lock, reporting a failure through onErr.
+func (s *segment) sealAsync(onErr func(error)) {
+	s.sealed = make(chan struct{})
+	go func() {
+		defer close(s.sealed)
+		if err := sealSync(s.logFile); err != nil {
+			s.sealErr = err
+			onErr(err)
+		}
+	}()
+}
+
+// waitSealed blocks until a background seal fsync has returned and reports its outcome.
+func (s *segment) waitSealed() error {
+	if s.sealed == nil {
+		return nil
+	}
+	<-s.sealed
+	return s.sealErr
 }
 
 // openSegment creates or opens the segment files for baseOff inside dir.
@@ -460,10 +486,12 @@ func (s *segment) destroy() (int64, error) {
 }
 
 func (s *segment) Close() error {
+	// The seal fsync still holds the log handle; let it finish before closing it.
+	firstErr := s.waitSealed()
+
 	// Unmap first: Windows refuses to truncate a file with a mapped section open.
 	mmapErr := s.unmap()
 
-	var firstErr error
 	// Trim unused pre-allocated capacity; a real shrink makes the directory entry worth syncing.
 	if s.logFile != nil && s.pos >= 0 {
 		if info, err := s.logFile.Stat(); err == nil && info.Size() != s.pos {

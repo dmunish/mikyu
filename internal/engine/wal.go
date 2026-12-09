@@ -528,16 +528,26 @@ func (w *wal) giveStagedLocked(s staged, maxBytes int64) {
 }
 
 func (w *wal) stop() error {
+	if err := w.drain(); err != nil {
+		return err
+	}
+	if err := syncData(w.files.log); err != nil {
+		w.setError(err)
+	}
+	return w.currentError()
+}
+
+// drain stops the flusher and waits for every submitted write, leaving the fsync to the caller.
+func (w *wal) drain() error {
 	w.stopOnce.Do(func() {
 		close(w.shutdown)
 		<-w.done
 		if w.writer != nil {
 			w.setError(w.writer.Close())
 		}
-		w.setError(syncData(w.files.log))
 		w.flushCancel()
 	})
-	return w.err
+	return w.currentError()
 }
 
 // wait blocks until every byte staged before seq is durable.
