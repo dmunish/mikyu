@@ -316,6 +316,7 @@ func (e exposition) server(s Snapshot, opts CollectOptions) {
 	e.row(ServerConnections, float64(v.Connections))
 	e.row(ServerConnectionsRejected, float64(v.ConnectionsRejected))
 	e.row(ServerAuthFailures, float64(v.AuthFailures))
+	e.row(ServerZeroCopyBytes, float64(v.ZeroCopyBytes))
 	for _, o := range v.Ops {
 		e.row(ServerOps, float64(o.Calls), [2]string{"op", o.Op})
 	}

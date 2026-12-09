@@ -145,6 +145,7 @@ const (
 	ServerConnections         = "connections"
 	ServerConnectionsRejected = "connections_rejected"
 	ServerAuthFailures        = "auth_failures"
+	ServerZeroCopyBytes       = "zero_copy_bytes"
 	ServerOps                 = "ops"
 	ServerOpErrors            = "op_errors"
 	ServerOpDuration          = "op_duration"
@@ -155,6 +156,7 @@ type ServerView struct {
 	Connections         int64    `json:"connections"`
 	ConnectionsRejected int64    `json:"connections_rejected"`
 	AuthFailures        int64    `json:"auth_failures"`
+	ZeroCopyBytes       int64    `json:"zero_copy_bytes"` // payload bytes sent from segment files by sendfile/TransmitFile
 	Ops                 []OpView `json:"ops,omitempty"`
 }
 

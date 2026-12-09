@@ -169,7 +169,7 @@ func TestExpositionInfoDials(t *testing.T) {
 func TestExpositionServerFamilies(t *testing.T) {
 	snap := Snapshot{
 		Queues: []QueueView{{Name: "events", Kind: "log"}},
-		Server: ServerView{Connections: 3, ConnectionsRejected: 1, AuthFailures: 2, Ops: []OpView{
+		Server: ServerView{Connections: 3, ConnectionsRejected: 1, AuthFailures: 2, ZeroCopyBytes: 65536, Ops: []OpView{
 			{Op: "append", Calls: 9, Errors: map[string]int64{"queue_not_found": 2}, Duration: lintHistogram},
 			{Op: "list_queues", Calls: 4},
 		}},
@@ -179,6 +179,7 @@ func TestExpositionServerFamilies(t *testing.T) {
 	assert.Contains(t, out, `mikyu_server_connections 3`)
 	assert.Contains(t, out, `mikyu_server_connections_rejected_total 1`)
 	assert.Contains(t, out, `mikyu_server_auth_failures_total 2`)
+	assert.Contains(t, out, `mikyu_server_zero_copy_bytes_total 65536`)
 	assert.Contains(t, out, `mikyu_server_ops_total{op="append"} 9`)
 	assert.Contains(t, out, `mikyu_server_ops_total{op="list_queues"} 4`)
 	assert.Contains(t, out, `mikyu_server_op_errors_total{code="queue_not_found",op="append"} 2`)
@@ -626,6 +627,7 @@ func TestExpositionTopNCap(t *testing.T) {
 // coveredFields lists every Snapshot leaf the exposition exports, as a series or a label.
 var coveredFields = []string{
 	"Snapshot.Server.Connections", "Snapshot.Server.ConnectionsRejected", "Snapshot.Server.AuthFailures",
+	"Snapshot.Server.ZeroCopyBytes",
 	"Snapshot.Server.Ops[].Op", "Snapshot.Server.Ops[].Calls", "Snapshot.Server.Ops[].Errors",
 	"Snapshot.Server.Ops[].Duration.Bounds", "Snapshot.Server.Ops[].Duration.Counts",
 	"Snapshot.Server.Ops[].Duration.Sum", "Snapshot.Server.Ops[].Duration.Total",

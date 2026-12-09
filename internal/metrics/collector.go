@@ -287,6 +287,7 @@ func serverView(counters, gauges map[string]int64, histograms map[string]Histogr
 		Connections:         gauges[ServerConnections],
 		ConnectionsRejected: counters[ServerConnectionsRejected],
 		AuthFailures:        counters[ServerAuthFailures],
+		ZeroCopyBytes:       counters[ServerZeroCopyBytes],
 	}
 	ops := make(map[string]*OpView)
 	op := func(name string) *OpView {

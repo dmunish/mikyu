@@ -163,6 +163,7 @@ var Table = []Def{
 	{Name: ServerConnections, Type: TypeGauge, Owner: OwnerServer, Help: "Open client connections."},
 	{Name: ServerConnectionsRejected, Type: TypeCounter, Owner: OwnerServer, Help: "Connections refused at the connection limit."},
 	{Name: ServerAuthFailures, Type: TypeCounter, Owner: OwnerServer, Help: "Connections refused for a missing or bad credential."},
+	{Name: ServerZeroCopyBytes, Type: TypeCounter, Unit: UnitBytes, Owner: OwnerServer, Help: "Payload bytes sent straight from segment files without a userland copy."},
 	{Name: ServerOps, Type: TypeCounter, Owner: OwnerServer, Labels: []string{"op"}, Help: "Operations dispatched."},
 	{Name: ServerOpErrors, Type: TypeCounter, Owner: OwnerServer, Labels: []string{"op", "code"}, Help: "Operations answered with a wire error."},
 	{Name: ServerOpDuration, Type: TypeHistogram, Unit: UnitSeconds, Owner: OwnerServer, Labels: []string{"op"}, Help: "Server-side latency of operations that never long-polled."},

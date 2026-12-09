@@ -55,6 +55,7 @@ type serverMetrics struct {
 	connections  *metrics.Gauge
 	rejected     *metrics.Counter
 	authFailures *metrics.Counter
+	zeroCopy     *metrics.Counter
 	ops          map[byte]opInstruments
 	unknown      opInstruments
 }
@@ -65,6 +66,7 @@ func newServerMetrics(scope *metrics.Scope) *serverMetrics {
 		connections:  scope.Gauge(metrics.ServerConnections),
 		rejected:     scope.Counter(metrics.ServerConnectionsRejected),
 		authFailures: scope.Counter(metrics.ServerAuthFailures),
+		zeroCopy:     scope.Counter(metrics.ServerZeroCopyBytes),
 		ops:          make(map[byte]opInstruments, len(opLabels)),
 		unknown:      newOpInstruments(scope, unknownOp),
 	}
