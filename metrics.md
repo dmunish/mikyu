@@ -4,7 +4,7 @@
 
 **Scope:** `internal/metrics`, `internal/engine` (metrics, WAL), `internal/queue/taskqueue`, `internal/queue/logqueue`, `internal/server`, `internal/node`, `internal/manager`, `internal/ui/metricsview`, and the bench's node-side readers.
 
-**Status:** in progress on `metrics`.
+**Status:** all four phases landed on `metrics` (§7 maps each item to its commit and lists what was left out).
 
 ---
 
@@ -128,3 +128,42 @@ Ranked by operator value:
 2. **`metrics.Table` + labels + deduplication** (renames land here).
 3. **Buckets + windowed views** (#7–#9).
 4. **Gap metrics,** starting with oldest-task age and group time lag.
+## 7. Outcome
+
+| Item | Landed as |
+|---|---|
+| #1 typed views never written | `89adced` — views are methods over `Counters`/`Gauges`, so they cannot drift |
+| #2 groups never populated | `385761f`, then `3cf677a` adds time lag and Burrow-style trends |
+| #3 shared `log/x`·`task/x` scope | `85e2d61` — scopes keyed `kind/name`, dropped on delete |
+| #4 wrong task-saturation numerator, #6 WAL byte fill | `331b88f` |
+| #5 sticky health, #9 rate windows | `41d5774` — `Recent` over a one-minute window, rates tick to tick |
+| #7 1 s bucket ceiling, bucket-bound max | `c1b7578` — `DurationBounds` 1 µs to 1 h, exact atomic max |
+| #8 lifetime percentiles | `66de132` — `HistogramView.Recent`; Prometheus keeps cumulative buckets |
+| #10 `messages`, #13 two queue counts, `TotalsView` | `12beea3` — removed |
+| #11 server ops and errors, #12 server exported as a queue | `4f4fd1f` — every opcode, `op_errors{op,code}`, `auth_failures`, `mikyu_server_*` |
+| §2 duplication, §5 one table | `12beea3` — `metrics.Table`; each reading exported once |
+| §3 runtime pruning | `432357a` |
+| Gap 1: oldest ready task | `9fa182a` (`ready`/`delayed`/`oldest_ready_age`), graded in `b7d5b7c` |
+| Gap 2: group time lag and trend | `3cf677a` — lag size grades only against retention (`RetentionShare`) |
+| Gap 3: hold time and lease use | `fa9d391` — `hold_duration`, warn at p99 ≥ 0.8 of the lease |
+| Gap 4: retention pinning | `9b9ed58` — `retention_pinned` |
+| Gap 5: errors and corruption | `4f4fd1f` (op errors, auth failures), `9225cd7` (`corrupt_reads`, critical) |
+| Gap 6: disk free space | `785b0ac` — `disk_free_bytes`/`disk_total_bytes`, warn at 90 % used, critical at 95 % |
+| Gap 7: retention and compaction work | `86b6570` |
+| Gap 8: WAL writer | `8a5c805` — `wal_writer` label on `mikyu_queue_info` |
+| Gap 9: recovery | `9225cd7` — `open_duration`, `torn_tails` |
+| Gap 10: zero-copy | `6deeee2` — `mikyu_server_zero_copy_bytes_total` |
+| fd limit | `f78cee6` — `max_fds`, graded at 0.8/0.95 |
+
+**Left out, deliberately:**
+
+- *Records replayed at recovery.* The task driver's checkpoint lag already says how much a restart would replay, and `open_duration` measures what it costs.
+- *Naming who pins retention.* `retention_pinned` says how much is held. The groups table and `oldest_ready_age` say which consumer holds it.
+- *A health reason label.* It is not done yet. Health is still one state per queue.
+- *TLS handshake failures.* They are not counted on their own.
+
+**Found along the way, not metrics bugs:**
+
+- `ReadBatch` stops silently at a corrupt record. It returns fewer records with no error, so a consumer reading in batches never learns why it stopped advancing. `corrupt_reads` makes this visible, but the read path should surface `ErrCorruptRecord`.
+- The retention coordinator keys targets by bare name. `log/x` and `task/x` overwrite each other's target, so one of them loses its retention policy.
+- The engine does not build on freebsd or openbsd (`unix.Fdatasync` is linux-only in x/sys). This was true before this branch.
