@@ -23,7 +23,6 @@ type Snapshot struct {
 	Storage   StorageView   `json:"storage"`
 	Server    ServerView    `json:"server,omitzero"`
 	Queues    []QueueView   `json:"queues"`
-	Totals    TotalsView    `json:"totals"`
 	// RecentSec is how many seconds each queue's Recent counts cover, at most HealthWindow.
 	RecentSec float64 `json:"recent_seconds,omitempty"`
 }
@@ -143,9 +142,8 @@ type StorageView struct {
 	CacheLimit       int64  `json:"cache_limit"`
 	CacheHits        int64  `json:"cache_hits"`
 	CacheMisses      int64  `json:"cache_misses"`
-	CommittedBytes   int64  `json:"committed_bytes"`
-	FlushedBytes     int64  `json:"flushed_bytes"`
-	PendingBytes     int64  `json:"pending_bytes"`
+	WALBytes         int64  `json:"wal_bytes"`           // accepted into every queue's WAL, cumulative
+	UnflushedBytes   int64  `json:"wal_unflushed_bytes"` // accepted and not yet durable
 	OffsetStoreBytes int64  `json:"offset_store_bytes"`
 }
 
@@ -178,40 +176,23 @@ type OpView struct {
 	Duration HistogramView `json:"duration,omitzero"`
 }
 
-// StorageQueueView is one queue's on-disk and cache state.
-type StorageQueueView struct {
-	Segments       int64 `json:"segments"`
-	SizeBytes      int64 `json:"size_bytes"`
-	CacheBytes     int64 `json:"cache_bytes"`
-	CacheLimit     int64 `json:"cache_limit"`
-	CacheHits      int64 `json:"cache_hits"`
-	CacheMisses    int64 `json:"cache_misses"`
-	CommittedBytes int64 `json:"committed_bytes"`
-	FlushedBytes   int64 `json:"flushed_bytes"`
-	PendingBytes   int64 `json:"pending_bytes"`
-}
-
-// QueueView is a queue's spec, instrument readings, and derived views.
+// QueueView is a queue's spec and instrument readings; its typed views are methods over the readings.
 type QueueView struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
 	// Spec is the queue's stored spec, sparse; Derived and Effective are derived
 	// from it over the session and built-in layers, never published as facts.
-	Spec      spec.Spec        `json:"spec,omitzero"`
-	Derived   spec.Spec        `json:"derived,omitzero"`
-	Effective spec.Spec        `json:"effective,omitzero"`
-	Counters  map[string]int64 `json:"counters,omitempty"`
-	Gauges    map[string]int64 `json:"gauges,omitempty"`
-	Rates     Rates            `json:"rates,omitzero"`
-	// Recent holds each counter's increase over the health window, omitting counters that did not move.
-	Recent     map[string]int64         `json:"recent,omitempty"`
+	Spec       spec.Spec                `json:"spec,omitzero"`
+	Derived    spec.Spec                `json:"derived,omitzero"`
+	Effective  spec.Spec                `json:"effective,omitzero"`
+	Counters   map[string]int64         `json:"counters,omitempty"`
+	Gauges     map[string]int64         `json:"gauges,omitempty"`
 	Histograms map[string]HistogramView `json:"histograms,omitempty"`
-
-	Producers    ProducerView     `json:"producers"`
-	Consumers    ConsumerView     `json:"consumers"`
-	Backpressure BackpressureView `json:"backpressure"`
-	Tasks        TaskView         `json:"tasks,omitzero"`
-	Groups       []GroupView      `json:"groups,omitempty"`
+	Groups     []GroupView              `json:"groups,omitempty"`
+	// Rates holds each counter's per-second increase over the collector's last tick.
+	Rates map[string]float64 `json:"rates,omitempty"`
+	// Recent holds each counter's increase over the health window, omitting counters that did not move.
+	Recent map[string]int64 `json:"recent,omitempty"`
 }
 
 // HistogramView is a histogram snapshot with derived quantiles.
@@ -230,41 +211,82 @@ type HistogramView struct {
 
 // ProducerView reports producer concurrency and WAL backpressure.
 type ProducerView struct {
-	InFlight     int64 `json:"in_flight"`
-	BlockedOnWAL int64 `json:"blocked_on_wal"`
-	BlockEvents  int64 `json:"block_events"`
+	InFlight     int64
+	BlockedOnWAL int64
+	BlockEvents  int64
 }
 
 // ConsumerView reports consumer concurrency and parked long-polls.
 type ConsumerView struct {
-	InFlight          int64 `json:"in_flight"`
-	ParkedFetch       int64 `json:"parked_fetch"`
-	ParkedDequeue     int64 `json:"parked_dequeue"`
-	FetchParkEvents   int64 `json:"fetch_park_events"`
-	DequeueParkEvents int64 `json:"dequeue_park_events"`
+	InFlight       int64
+	ParkedFetches  int64
+	ParkedDequeues int64
+	FetchParks     int64
+	DequeueParks   int64
 }
 
-// BackpressureView reports flow-control signals and their event counts.
+// BackpressureView reports the flow-control signals a queue raises when it cannot keep up.
 type BackpressureView struct {
-	WALChannelFill   float64 `json:"wal_channel_fill"`
-	WALByteFill      float64 `json:"wal_byte_fill"`
-	QueueFullEvents  int64   `json:"queue_full_events"`
-	ProducerBlocks   int64   `json:"producer_blocks"`
-	ConsumerParks    int64   `json:"consumer_parks"`
-	RetryBudgetDrops int64   `json:"retry_budget_drops"`
+	WALChannelFill     float64 // async WAL slots in use, as a fraction of the bound
+	WALUnflushedBytes  int64   // bytes accepted and not yet durable: the async loss window
+	EnqueueRejections  int64
+	DeadLettered       int64
+	DeadLettersDropped int64
 }
 
 // TaskView reports task-queue occupancy and checkpoint health.
 type TaskView struct {
-	Active         int64 `json:"active"`
-	InFlight       int64 `json:"in_flight"`
-	Scheduled      int64 `json:"scheduled"`
-	DeadLetters    int64 `json:"dead_letters"`
-	Uncheckpointed int64 `json:"uncheckpointed"`
-	ScheduleHeap   int64 `json:"schedule_heap"`
-	CheckpointLSN  int64 `json:"checkpoint_lsn"`
-	Dirty          int64 `json:"dirty"`
-	CheckpointLag  int64 `json:"checkpoint_lag"`
+	Active         int64
+	InFlight       int64
+	Scheduled      int64
+	DeadLetters    int64
+	CheckpointLag  int64
+	ScheduleHeap   int64
+	Uncheckpointed int64
+}
+
+// Producers reads the queue's producer-side readings.
+func (q QueueView) Producers() ProducerView {
+	return ProducerView{
+		InFlight:     q.Gauges["in_flight_appends"],
+		BlockedOnWAL: q.Gauges["wal_blocked_producers"],
+		BlockEvents:  q.Counters["wal_block_events"],
+	}
+}
+
+// Consumers reads the queue's consumer-side readings.
+func (q QueueView) Consumers() ConsumerView {
+	return ConsumerView{
+		InFlight:       q.Gauges["in_flight_reads"],
+		ParkedFetches:  q.Gauges["parked_fetches"],
+		ParkedDequeues: q.Gauges["parked_dequeues"],
+		FetchParks:     q.Counters["fetch_parks"],
+		DequeueParks:   q.Counters["dequeue_parks"],
+	}
+}
+
+// Backpressure reads the queue's flow-control signals.
+func (q QueueView) Backpressure() BackpressureView {
+	return BackpressureView{
+		WALChannelFill:     fraction(float64(q.Gauges["wal_slots_used"]), float64(q.Gauges["wal_slots"])),
+		WALUnflushedBytes:  q.Gauges["wal_unflushed_bytes"],
+		EnqueueRejections:  q.Counters["enqueue_rejections"],
+		DeadLettered:       q.Counters["dead_lettered"],
+		DeadLettersDropped: q.Counters["dead_letters_dropped"],
+	}
+}
+
+// Tasks reads a task queue's occupancy.
+func (q QueueView) Tasks() TaskView {
+	return TaskView{
+		Active:         q.Gauges["active"],
+		InFlight:       q.Gauges["in_flight"],
+		Scheduled:      q.Gauges["scheduled"],
+		DeadLetters:    q.Gauges["dead_letters"],
+		CheckpointLag:  q.Gauges["checkpoint_lag"],
+		ScheduleHeap:   q.Gauges["schedule_heap"],
+		Uncheckpointed: q.Gauges["uncheckpointed"],
+	}
 }
 
 // GroupView is a consumer group's committed position and how far it trails the log.
@@ -272,23 +294,6 @@ type GroupView struct {
 	Name      string `json:"name"`
 	Committed uint64 `json:"committed"` // the next offset the group will read
 	Lag       uint64 `json:"lag"`       // published records the group has not committed
-}
-
-// Rates holds per-queue derivatives computed by the collector.
-type Rates struct {
-	AppendsPerSec  float64 `json:"appends_per_sec"`
-	ReadsPerSec    float64 `json:"reads_per_sec"`
-	EnqueuesPerSec float64 `json:"enqueues_per_sec"`
-	DequeuesPerSec float64 `json:"dequeues_per_sec"`
-	BytesInPerSec  float64 `json:"bytes_in_per_sec"`
-	BytesOutPerSec float64 `json:"bytes_out_per_sec"`
-}
-
-// TotalsView aggregates every queue.
-type TotalsView struct {
-	Queues   int    `json:"queues"`
-	Messages uint64 `json:"messages"`
-	Bytes    int64  `json:"bytes"`
 }
 
 // IterQueues yields each queue view in name order, log before task on a shared name.

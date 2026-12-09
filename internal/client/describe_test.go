@@ -77,11 +77,11 @@ func TestRemoteMetricsRoundTrip(t *testing.T) {
 
 	snap, err := c.Metrics(ctx)
 	require.NoError(t, err)
-	assert.GreaterOrEqual(t, snap.Totals.Messages, uint64(1))
+	assert.GreaterOrEqual(t, snap.Storage.Queues, 1)
 	qv, ok := snap.Queue("q")
 	require.True(t, ok, "queue view missing from snapshot")
-	assert.Positive(t, qv.Counters["appends"])
-	assert.Equal(t, int64(1), qv.Gauges["messages"])
+	assert.Positive(t, qv.Counters["records_in"])
+	assert.Equal(t, int64(1), qv.Records())
 	assert.Zero(t, qv.Gauges["min_offset"])
 }
 

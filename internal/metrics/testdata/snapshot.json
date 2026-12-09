@@ -111,9 +111,8 @@
     "cache_limit": 33554432,
     "cache_hits": 1200000,
     "cache_misses": 2300,
-    "committed_bytes": 12300000,
-    "flushed_bytes": 12200000,
-    "pending_bytes": 65536,
+    "wal_bytes": 12300000,
+    "wal_unflushed_bytes": 65536,
     "offset_store_bytes": 4096
   },
   "queues": [
@@ -196,21 +195,15 @@
         }
       },
       "counters": {
-        "appends": 1200000,
-        "reads": 800000
+        "records_in": 1200000,
+        "records_out": 800000,
+        "wal_block_events": 3
       },
       "gauges": {
-        "messages": 1200000,
+        "in_flight_appends": 8,
+        "last_offset": 1200000,
         "segments": 10,
         "size_bytes": 209715200
-      },
-      "rates": {
-        "appends_per_sec": 1200,
-        "reads_per_sec": 800,
-        "enqueues_per_sec": 0,
-        "dequeues_per_sec": 0,
-        "bytes_in_per_sec": 12582912,
-        "bytes_out_per_sec": 8388608
       },
       "histograms": {
         "append_duration": {
@@ -235,26 +228,6 @@
           "max": 0.01
         }
       },
-      "producers": {
-        "in_flight": 8,
-        "blocked_on_wal": 0,
-        "block_events": 3
-      },
-      "consumers": {
-        "in_flight": 4,
-        "parked_fetch": 2,
-        "parked_dequeue": 0,
-        "fetch_park_events": 42,
-        "dequeue_park_events": 0
-      },
-      "backpressure": {
-        "wal_channel_fill": 0.003,
-        "wal_byte_fill": 0.0006,
-        "queue_full_events": 0,
-        "producer_blocks": 5,
-        "consumer_parks": 42,
-        "retry_budget_drops": 0
-      },
       "groups": [
         {
           "name": "analytics",
@@ -266,12 +239,13 @@
           "committed": 999950,
           "lag": 50
         }
-      ]
+      ],
+      "rates": {
+        "bytes_in": 12582912,
+        "bytes_out": 8388608,
+        "records_in": 1200,
+        "records_out": 800
+      }
     }
-  ],
-  "totals": {
-    "queues": 1,
-    "messages": 1200000,
-    "bytes": 209715200
-  }
+  ]
 }

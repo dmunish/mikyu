@@ -31,7 +31,7 @@ func (q *Queue) CommitOffset(ctx context.Context, group string, offset uint64) e
 	if err := q.offsets.Commit(q.name, group, offset); err != nil {
 		return err
 	}
-	q.m.groupCommits.Inc()
+	q.m.offsetCommits.Inc()
 	return nil
 }
 

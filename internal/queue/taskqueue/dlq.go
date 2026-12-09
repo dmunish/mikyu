@@ -56,6 +56,6 @@ func (q *queue) AckDeadLetter(ctx context.Context, ref Ref) error {
 	delete(q.dlq, ref.taskID())
 	delete(q.dlqUncheckpointed, ref.taskID())
 	q.dirty++
-	q.m.dlqAcks.Inc()
+	q.m.deadLetterAcks.Inc()
 	return nil
 }

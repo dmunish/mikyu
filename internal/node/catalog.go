@@ -113,7 +113,7 @@ func (n *Node) finishInstall(wake func()) {
 
 // recordFault counts a queue whose driver could not be built and logs why.
 func (n *Node) recordFault(kind manager.Kind, name string, err error) {
-	n.queueScope(kind, name).Counter("queue_faults").Inc()
+	n.queueScope(kind, name).Counter("faults").Inc()
 	slog.Warn("queue install failed; queue is faulted", "queue", name, "kind", kind, "err", err)
 }
 

@@ -221,7 +221,7 @@ func schedulerLine(lat metrics.LatencyView, t style.Theme, f human.Formatter) st
 		span("p99", lat.P99)
 }
 
-// storageBlock reports aggregate on-disk gauges plus the cache and WAL lanes.
+// storageBlock reports aggregate on-disk gauges plus the cache lane.
 func storageBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int) string {
 	s := snap.Storage
 	rows := [][2]string{
@@ -230,16 +230,12 @@ func storageBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"segments", f.Count(s.Segments)},
 		{"size", f.Bytes(s.SizeBytes)},
 		{"offset store", f.Bytes(s.OffsetStoreBytes)},
+		{"wal unflushed", f.Bytes(s.UnflushedBytes)},
 	}
 	labelWidth, _ := kvWidths(rows)
-	for _, label := range []string{"cache", "wal pending"} {
-		labelWidth = max(labelWidth, len(label))
-	}
+	labelWidth = max(labelWidth, len("cache"))
 	lines := []string{kv(t, "storage", rows, false, width)}
 	if line := cacheLane(s, t, f, labelWidth, width); line != "" {
-		lines = append(lines, line)
-	}
-	if line := walLane(s, t, f, labelWidth, width); line != "" {
 		lines = append(lines, line)
 	}
 	return strings.Join(nonEmpty(lines), "\n")
@@ -260,16 +256,6 @@ func cacheLane(s metrics.StorageView, t style.Theme, f human.Formatter, labelWid
 		note += " · " + f.Percent(hitRate) + " hit rate"
 	}
 	return gaugeLine("cache", frac, traffic > 0 && hitRate >= 0.9, note, t, f, labelWidth, width)
-}
-
-// walLane renders the WAL's unflushed share of the committed bytes.
-func walLane(s metrics.StorageView, t style.Theme, f human.Formatter, labelWidth, width int) string {
-	frac, note := 0.0, "no wal traffic"
-	if s.CommittedBytes > 0 {
-		frac = float64(s.PendingBytes) / float64(s.CommittedBytes)
-		note = f.Bytes(s.PendingBytes) + " pending of " + f.Bytes(s.CommittedBytes)
-	}
-	return gaugeLine("wal pending", frac, false, note, t, f, labelWidth, width)
 }
 
 // locksSection renders contention, and only when there is any (invariant I8).

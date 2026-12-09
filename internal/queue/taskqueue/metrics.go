@@ -13,58 +13,52 @@ var taskDurationBounds = []float64{
 
 // taskMetrics caches a task queue's instruments so hot paths avoid map lookups.
 type taskMetrics struct {
-	enqueues          *metrics.Counter
-	dequeues          *metrics.Counter
-	acks              *metrics.Counter
-	nacks             *metrics.Counter
-	extends           *metrics.Counter
-	dlqAcks           *metrics.Counter
-	dlqOverflow       *metrics.Counter
-	taskStalls        *metrics.Counter
-	dequeueParkEvents *metrics.Counter
-	queueFullEvents   *metrics.Counter
-	retryBudgetDrops  *metrics.Counter
-	enqueueDur        *metrics.Histogram
-	dequeueWait       *metrics.Histogram
-	inFlightEnq       *metrics.Gauge
-	parkedDeq         *metrics.Gauge
-	active            *metrics.Gauge
-	inFlight          *metrics.Gauge
-	scheduled         *metrics.Gauge
-	deadLetters       *metrics.Gauge
-	uncheckpointed    *metrics.Gauge
-	scheduleHeap      *metrics.Gauge
-	checkpointLSN     *metrics.Gauge
-	dirtyRecords      *metrics.Gauge
-	checkpointLag     *metrics.Gauge
+	enqueues           *metrics.Counter
+	dequeues           *metrics.Counter
+	acks               *metrics.Counter
+	nacks              *metrics.Counter
+	extends            *metrics.Counter
+	leaseExpirations   *metrics.Counter
+	enqueueRejections  *metrics.Counter
+	deadLettered       *metrics.Counter
+	deadLettersDropped *metrics.Counter
+	deadLetterAcks     *metrics.Counter
+	dequeueParks       *metrics.Counter
+	enqueueDur         *metrics.Histogram
+	deliveryDelay      *metrics.Histogram
+	parkedDequeues     *metrics.Gauge
+	active             *metrics.Gauge
+	inFlight           *metrics.Gauge
+	scheduled          *metrics.Gauge
+	deadLetters        *metrics.Gauge
+	checkpointLag      *metrics.Gauge
+	scheduleHeap       *metrics.Gauge
+	uncheckpointed     *metrics.Gauge
 }
 
 func newTaskMetrics(scope *metrics.Scope) *taskMetrics {
 	return &taskMetrics{
-		enqueues:          scope.Counter("enqueues"),
-		dequeues:          scope.Counter("dequeues"),
-		acks:              scope.Counter("acks"),
-		nacks:             scope.Counter("nacks"),
-		extends:           scope.Counter("extends"),
-		dlqAcks:           scope.Counter("dlq_acks"),
-		dlqOverflow:       scope.Counter("dlq_overflow"),
-		taskStalls:        scope.Counter("task_stalls"),
-		dequeueParkEvents: scope.Counter("dequeue_park_events"),
-		queueFullEvents:   scope.Counter("queue_full_events"),
-		retryBudgetDrops:  scope.Counter("retry_budget_drops"),
-		enqueueDur:        scope.Histogram("enqueue_duration", taskDurationBounds),
-		dequeueWait:       scope.Histogram("dequeue_wait", taskDurationBounds),
-		inFlightEnq:       scope.Gauge("in_flight_enqueue"),
-		parkedDeq:         scope.Gauge("parked_dequeue"),
-		active:            scope.Gauge("active"),
-		inFlight:          scope.Gauge("in_flight"),
-		scheduled:         scope.Gauge("scheduled"),
-		deadLetters:       scope.Gauge("dead_letters"),
-		uncheckpointed:    scope.Gauge("uncheckpointed"),
-		scheduleHeap:      scope.Gauge("schedule_heap"),
-		checkpointLSN:     scope.Gauge("checkpoint_lsn"),
-		dirtyRecords:      scope.Gauge("dirty"),
-		checkpointLag:     scope.Gauge("checkpoint_lag"),
+		enqueues:           scope.Counter("enqueues"),
+		dequeues:           scope.Counter("dequeues"),
+		acks:               scope.Counter("acks"),
+		nacks:              scope.Counter("nacks"),
+		extends:            scope.Counter("extends"),
+		leaseExpirations:   scope.Counter("lease_expirations"),
+		enqueueRejections:  scope.Counter("enqueue_rejections"),
+		deadLettered:       scope.Counter("dead_lettered"),
+		deadLettersDropped: scope.Counter("dead_letters_dropped"),
+		deadLetterAcks:     scope.Counter("dead_letter_acks"),
+		dequeueParks:       scope.Counter("dequeue_parks"),
+		enqueueDur:         scope.Histogram("enqueue_duration", taskDurationBounds),
+		deliveryDelay:      scope.Histogram("delivery_delay", taskDurationBounds),
+		parkedDequeues:     scope.Gauge("parked_dequeues"),
+		active:             scope.Gauge("active"),
+		inFlight:           scope.Gauge("in_flight"),
+		scheduled:          scope.Gauge("scheduled"),
+		deadLetters:        scope.Gauge("dead_letters"),
+		checkpointLag:      scope.Gauge("checkpoint_lag"),
+		scheduleHeap:       scope.Gauge("schedule_heap"),
+		uncheckpointed:     scope.Gauge("uncheckpointed"),
 	}
 }
 
@@ -74,11 +68,9 @@ func (m *taskMetrics) publish(v metrics.TaskView) {
 	m.inFlight.Set(v.InFlight)
 	m.scheduled.Set(v.Scheduled)
 	m.deadLetters.Set(v.DeadLetters)
-	m.uncheckpointed.Set(v.Uncheckpointed)
-	m.scheduleHeap.Set(v.ScheduleHeap)
-	m.checkpointLSN.Set(v.CheckpointLSN)
-	m.dirtyRecords.Set(v.Dirty)
 	m.checkpointLag.Set(v.CheckpointLag)
+	m.scheduleHeap.Set(v.ScheduleHeap)
+	m.uncheckpointed.Set(v.Uncheckpointed)
 }
 
 // viewLocked returns the queue's current occupancy. Callers hold q.mu.
@@ -95,8 +87,6 @@ func (q *queue) viewLocked() metrics.TaskView {
 		DeadLetters:    int64(len(q.dlq)),
 		Uncheckpointed: int64(len(q.dlqUncheckpointed)),
 		ScheduleHeap:   int64(len(q.schedule)),
-		CheckpointLSN:  int64(q.checkpointOffset),
-		Dirty:          int64(q.dirty),
 		CheckpointLag:  int64(q.scanNext - q.checkpointCovered),
 	}
 }
@@ -112,17 +102,13 @@ func (q *queue) recordEnqueue(start time.Time) {
 	q.m.enqueueDur.Observe(time.Since(start).Seconds())
 }
 
-// recordDequeue updates the dequeue counter and the wait before delivery.
+// recordDequeue updates the dequeue counter and how long the task waited past its due time.
 func (q *queue) recordDequeue(due time.Time) {
 	q.m.dequeues.Inc()
-	wait := time.Since(due).Seconds()
-	if wait < 0 {
-		wait = 0
-	}
-	q.m.dequeueWait.Observe(wait)
+	q.m.deliveryDelay.Observe(max(time.Since(due).Seconds(), 0))
 }
 
-// recordStall counts a lease reclaimed after its lease expired.
+// recordStall counts a lease that expired and redelivers its task.
 func (q *queue) recordStall() {
-	q.m.taskStalls.Inc()
+	q.m.leaseExpirations.Inc()
 }

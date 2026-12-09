@@ -131,10 +131,10 @@ func TestFaultedTaskQueueDoesNotFailOpen(t *testing.T) {
 	require.NoError(t, err)
 	faulted, ok := snap.Queue("jobs")
 	require.True(t, ok)
-	assert.EqualValues(t, 1, faulted.Counters["queue_faults"])
+	assert.EqualValues(t, 1, faulted.Counters["faults"])
 	healthy, ok := snap.Queue("logs")
 	require.True(t, ok)
-	assert.Zero(t, healthy.Counters["queue_faults"])
+	assert.Zero(t, healthy.Counters["faults"])
 }
 
 // TestUntouchedQueueRetention: retention runs for a queue no client ever opened.
@@ -222,13 +222,12 @@ func TestSweepCheckpointsDirtyQueues(t *testing.T) {
 		require.NoError(t, err)
 	}
 	for _, name := range names {
-		assert.Positive(t, n.gauge(name, "dirty"), name)
+		assert.Positive(t, n.gauge(name, "checkpoint_lag"), name)
 	}
 
 	n.sweepCheckpoints()
 	for _, name := range names {
-		assert.Zero(t, n.gauge(name, "dirty"), name)
-		assert.Positive(t, n.gauge(name, "checkpoint_lsn"), name)
+		assert.Zero(t, n.gauge(name, "checkpoint_lag"), name)
 	}
 }
 
@@ -244,12 +243,14 @@ func TestSweepSkipsCleanQueues(t *testing.T) {
 	_, err = tq.Enqueue(t.Context(), []byte("work"))
 	require.NoError(t, err)
 
+	storage, err := n.mgr.GetOf("jobs", manager.KindTask)
+	require.NoError(t, err)
 	n.sweepCheckpoints()
-	first := n.gauge("jobs", "checkpoint_lsn")
-	require.Positive(t, first)
+	first := storage.LastOffset()
+	require.Zero(t, n.gauge("jobs", "checkpoint_lag"))
 
 	n.sweepCheckpoints()
-	assert.Equal(t, first, n.gauge("jobs", "checkpoint_lsn"))
+	assert.Equal(t, first, storage.LastOffset(), "a clean queue appends no checkpoint records")
 }
 
 // TestSweepSkipsUninstalledQueues: an in-flight install is skipped, not awaited.

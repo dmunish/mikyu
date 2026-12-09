@@ -26,10 +26,8 @@ const (
 	kindInternal = "internal"
 )
 
-// Storage gauge names the engine publishes into QueueView.Gauges. Task occupancy
-// is routed to QueueView.Tasks instead, so none of these names collide with it.
+// Storage gauge names the engine publishes into QueueView.Gauges for every queue.
 const (
-	gaugeMessages   = "messages"
 	gaugeSegments   = "segments"
 	gaugeSizeBytes  = "size_bytes"
 	gaugeLastOffset = "last_offset"
@@ -44,11 +42,11 @@ const (
 //	Queue signals — worst one wins.
 //
 //	Signal                                   Warn      Critical
-//	backpressure.wal_channel_fill            >= 0.5    >= 0.9
-//	recent queue_full_events                 > 0
-//	recent retry_budget_drops                > 0
-//	recent dlq_overflow                                > 0
-//	producers.blocked_on_wal                 > 0
+//	wal_slots_used / wal_slots               >= 0.5    >= 0.9
+//	recent enqueue_rejections                > 0
+//	recent dead_lettered                     > 0
+//	recent dead_letters_dropped                        > 0
+//	wal_blocked_producers                    > 0
 //	log queue: group lag / retained range    > 0.5     > 0.9
 //	log queue: group committed < min_offset            any
 //	task queue: dead_letters                 > 0
@@ -107,8 +105,8 @@ func (q QueueView) IsTask() bool { return q.Kind == kindTask }
 // IsInternal reports whether the view is a non-queue instrument scope, not a queue.
 func (q QueueView) IsInternal() bool { return q.Kind == kindInternal }
 
-// Messages is the queue's published record count.
-func (q QueueView) Messages() int64 { return q.Gauges[gaugeMessages] }
+// Records is how many records the queue retains: the readable range, a task queue's bookkeeping records included.
+func (q QueueView) Records() int64 { return max(q.LastOffset()-q.MinOffset(), 0) }
 
 // SizeBytes is the queue's on-disk footprint.
 func (q QueueView) SizeBytes() int64 { return q.Gauges[gaugeSizeBytes] }
@@ -182,17 +180,18 @@ func GroupHealth(q QueueView, g GroupView) Health {
 
 // QueueHealth derives one queue's state from a single snapshot; the collector has already folded the history it needs into Recent.
 func QueueHealth(q QueueView) Health {
-	h := atOrAbove(q.Backpressure.WALChannelFill, walFillWarn, walFillCrit)
-	h = worst(h, present(q.Recent["queue_full_events"]))
-	h = worst(h, present(q.Recent["retry_budget_drops"]))
-	if q.Recent["dlq_overflow"] > 0 {
+	h := atOrAbove(q.Backpressure().WALChannelFill, walFillWarn, walFillCrit)
+	h = worst(h, present(q.Recent["enqueue_rejections"]))
+	h = worst(h, present(q.Recent["dead_lettered"]))
+	if q.Recent["dead_letters_dropped"] > 0 {
 		h = HealthCritical
 	}
-	h = worst(h, present(q.Producers.BlockedOnWAL))
+	h = worst(h, present(q.Producers().BlockedOnWAL))
 	if q.IsTask() {
-		h = worst(h, present(q.Tasks.DeadLetters))
+		tasks := q.Tasks()
+		h = worst(h, present(tasks.DeadLetters))
 		return worst(h, atOrAbove(
-			fraction(float64(q.Tasks.Active), float64(q.MaxInFlight())), activeWarn, activeCrit))
+			fraction(float64(tasks.Active), float64(q.MaxInFlight())), activeWarn, activeCrit))
 	}
 	for _, g := range q.Groups {
 		h = worst(h, GroupHealth(q, g))

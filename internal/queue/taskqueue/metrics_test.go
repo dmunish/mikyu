@@ -54,8 +54,6 @@ func publishedTaskView(scope *metrics.Scope) metrics.TaskView {
 		DeadLetters:    scope.Gauge("dead_letters").Load(),
 		Uncheckpointed: scope.Gauge("uncheckpointed").Load(),
 		ScheduleHeap:   scope.Gauge("schedule_heap").Load(),
-		CheckpointLSN:  scope.Gauge("checkpoint_lsn").Load(),
-		Dirty:          scope.Gauge("dirty").Load(),
 		CheckpointLag:  scope.Gauge("checkpoint_lag").Load(),
 	}
 }
@@ -98,7 +96,7 @@ func TestTaskQueueCounters(t *testing.T) {
 	assert.EqualValues(t, 1, scope.Counter("dequeues").Load())
 	assert.EqualValues(t, 1, scope.Counter("acks").Load())
 	assert.EqualValues(t, 2, scope.Histogram("enqueue_duration", nil).Snapshot().Total)
-	assert.EqualValues(t, 1, scope.Histogram("dequeue_wait", nil).Snapshot().Total)
+	assert.EqualValues(t, 1, scope.Histogram("delivery_delay", nil).Snapshot().Total)
 }
 
 func TestTaskGaugesAtRest(t *testing.T) {
@@ -166,8 +164,6 @@ func TestTaskGaugesCheckpointLag(t *testing.T) {
 	require.NoError(t, err)
 	scope := reg.Scope("tasks")
 	assert.Zero(t, publishedTaskView(scope).CheckpointLag)
-	assert.Positive(t, scope.Gauge("checkpoint_lsn").Load())
-	assert.Zero(t, scope.Gauge("dirty").Load())
 
 	_, err = q.Enqueue(ctx, []byte("t"))
 	require.NoError(t, err)
@@ -225,8 +221,8 @@ func TestDequeueParkEvents(t *testing.T) {
 	defer cancel()
 	_, err := q.Dequeue(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.EqualValues(t, 1, scope.Counter("dequeue_park_events").Load())
-	assert.Zero(t, scope.Gauge("parked_dequeue").Load())
+	assert.EqualValues(t, 1, scope.Counter("dequeue_parks").Load())
+	assert.Zero(t, scope.Gauge("parked_dequeues").Load())
 }
 
 func TestQueueFullEvent(t *testing.T) {
@@ -238,7 +234,7 @@ func TestQueueFullEvent(t *testing.T) {
 	require.NoError(t, err)
 	_, err = q.Enqueue(ctx, []byte("second"))
 	require.ErrorIs(t, err, ErrQueueFull)
-	assert.EqualValues(t, 1, reg.Scope("tasks").Counter("queue_full_events").Load())
+	assert.EqualValues(t, 1, reg.Scope("tasks").Counter("enqueue_rejections").Load())
 }
 
 func TestRetryBudgetDrop(t *testing.T) {
@@ -251,7 +247,7 @@ func TestRetryBudgetDrop(t *testing.T) {
 	task, err := q.Dequeue(ctx)
 	require.NoError(t, err)
 	require.NoError(t, q.Nack(ctx, task))
-	assert.EqualValues(t, 1, reg.Scope("tasks").Counter("retry_budget_drops").Load())
+	assert.EqualValues(t, 1, reg.Scope("tasks").Counter("dead_lettered").Load())
 }
 
 func TestTaskGaugesConcurrentWithDequeue(t *testing.T) {

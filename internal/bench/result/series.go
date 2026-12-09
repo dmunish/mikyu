@@ -27,7 +27,7 @@ const (
 	ColWALCommitRecords
 	ColWALCommitP99
 	ColWALBlockRate
-	ColWALPending
+	ColWALUnflushed
 	ColBrokerCPU
 	ColBrokerGCCPU
 	ColBrokerMem
@@ -84,7 +84,7 @@ var Columns = [numColumns]ColumnSpec{
 	ColWALCommitRecords:  {"wal_commit_records", UnitCount, "Records per WAL batch this second"},
 	ColWALCommitP99:      {"wal_commit_p99_ns", UnitNanos, "99th percentile write and sync time of a WAL batch this second"},
 	ColWALBlockRate:      {"wal_block_events_per_sec", UnitPerSec, "Times producers waited for a free async WAL slot this second"},
-	ColWALPending:        {"wal_pending_records", UnitCount, "Records staged but not yet written"},
+	ColWALUnflushed:      {"wal_unflushed_bytes", UnitBytes, "Bytes accepted into the WAL and not yet durable"},
 	ColBrokerCPU:         {"broker_cpu_cores", UnitCores, "CPU-seconds per second of the process running the engine; includes the load generator under embedded access"},
 	ColBrokerGCCPU:       {"broker_gc_cpu_cores", UnitCores, "Of the broker's CPU, the runtime's estimate spent on garbage collection; it advances as each GC cycle ends"},
 	ColBrokerMem:         {"broker_mem_bytes", UnitBytes, "Memory the broker's Go runtime holds from the OS; mapped segment pages are not counted"},

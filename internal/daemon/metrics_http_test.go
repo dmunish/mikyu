@@ -58,7 +58,7 @@ func TestMetricsHTTPPrometheus(t *testing.T) {
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "mikyu_runtime_uptime_seconds")
-	assert.Contains(t, string(body), "mikyu_totals_queues")
+	assert.Contains(t, string(body), "mikyu_storage_queues")
 }
 
 // The server is its own family, registered when it starts, so its op series

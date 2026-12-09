@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"cmp"
 	"maps"
 	"math"
 	"slices"
@@ -57,7 +58,6 @@ func (c *SnapshotCollector) Collect(ch chan<- prometheus.Metric) {
 	e.locks(snap)
 	e.storage(snap)
 	e.server(snap, c.opts)
-	e.totals(snap)
 	if c.opts.PerQueue {
 		e.queues(snap, c.opts)
 	}
@@ -304,9 +304,8 @@ func (e exposition) storage(s Snapshot) {
 	e.series("mikyu_storage_cache_limit_bytes", "Byte budget for all read caches.", dto.MetricType_GAUGE, float64(s.Storage.CacheLimit))
 	e.series("mikyu_storage_cache_hits_total", "Read cache hits.", dto.MetricType_COUNTER, float64(s.Storage.CacheHits))
 	e.series("mikyu_storage_cache_misses_total", "Read cache misses.", dto.MetricType_COUNTER, float64(s.Storage.CacheMisses))
-	e.series("mikyu_storage_committed_bytes_total", "Bytes acknowledged to producers.", dto.MetricType_COUNTER, float64(s.Storage.CommittedBytes))
-	e.series("mikyu_storage_flushed_bytes_total", "Bytes durable on disk.", dto.MetricType_COUNTER, float64(s.Storage.FlushedBytes))
-	e.series("mikyu_storage_pending_bytes", "Bytes acknowledged but not yet durable.", dto.MetricType_GAUGE, float64(s.Storage.PendingBytes))
+	e.series("mikyu_storage_wal_bytes_total", "Bytes accepted into every queue's WAL.", dto.MetricType_COUNTER, float64(s.Storage.WALBytes))
+	e.series("mikyu_storage_wal_unflushed_bytes", "Bytes accepted into a WAL and not yet durable.", dto.MetricType_GAUGE, float64(s.Storage.UnflushedBytes))
 	e.series("mikyu_storage_offset_store_bytes", "Bytes of consumer-group offset store.", dto.MetricType_GAUGE, float64(s.Storage.OffsetStoreBytes))
 }
 
@@ -317,188 +316,103 @@ func (e exposition) server(s Snapshot, opts CollectOptions) {
 	if len(v.Ops) == 0 && v.Connections == 0 && v.ConnectionsRejected == 0 && v.AuthFailures == 0 {
 		return
 	}
-	e.series("mikyu_server_connections", "Open client connections.", dto.MetricType_GAUGE, float64(v.Connections))
-	e.series("mikyu_server_connections_rejected_total", "Connections refused at the connection limit.", dto.MetricType_COUNTER, float64(v.ConnectionsRejected))
-	e.series("mikyu_server_auth_failures_total", "Connections refused for a missing or bad credential.", dto.MetricType_COUNTER, float64(v.AuthFailures))
+	e.row(ServerConnections, float64(v.Connections))
+	e.row(ServerConnectionsRejected, float64(v.ConnectionsRejected))
+	e.row(ServerAuthFailures, float64(v.AuthFailures))
 	for _, o := range v.Ops {
-		e.series("mikyu_server_ops_total", "Operations dispatched, by op.", dto.MetricType_COUNTER, float64(o.Calls), [2]string{"op", o.Op})
+		e.row(ServerOps, float64(o.Calls), [2]string{"op", o.Op})
 	}
 	for _, o := range v.Ops {
 		for _, code := range slices.Sorted(maps.Keys(o.Errors)) {
-			e.series("mikyu_server_op_errors_total", "Operations answered with a wire error, by op and error.",
-				dto.MetricType_COUNTER, float64(o.Errors[code]), [2]string{"op", o.Op}, [2]string{"code", code})
+			e.row(ServerOpErrors, float64(o.Errors[code]), [2]string{"op", o.Op}, [2]string{"code", code})
 		}
 	}
 	if !opts.Histograms {
 		return
 	}
+	d := mustLookup(ServerOpDuration)
 	for _, o := range v.Ops {
-		if o.Duration.Total > 0 || len(o.Duration.Bounds) > 0 {
-			e.histogram("mikyu_server_op_duration_seconds", "Server-side latency of operations that never long-polled.", o.Duration, [2]string{"op", o.Op})
+		if len(o.Duration.Bounds) > 0 {
+			e.histogram(d.PromName(), d.Help, o.Duration, [2]string{"op", o.Op})
 		}
 	}
 }
 
-// totals emits the node-wide rollup.
-func (e exposition) totals(s Snapshot) {
-	e.series("mikyu_totals_queues", "Queues in the snapshot.", dto.MetricType_GAUGE, float64(s.Totals.Queues))
-	e.series("mikyu_totals_messages", "Messages across queues.", dto.MetricType_GAUGE, float64(s.Totals.Messages))
-	e.series("mikyu_totals_bytes", "On-disk bytes across queues.", dto.MetricType_GAUGE, float64(s.Totals.Bytes))
-}
-
-// queues emits the per-queue families.
+// queues emits the per-queue families: identity, every table row, and groups.
 func (e exposition) queues(s Snapshot, opts CollectOptions) {
 	queues := selectQueues(s.Queues, opts.TopNQueues)
 	if len(queues) == 0 {
 		return
 	}
 	e.queueInfo(queues)
-	e.queueGauges(queues)
-	e.queueCounters(queues)
-	e.queueFaults(queues)
-	e.queueRates(queues)
-	e.queueViews(queues)
+	for _, d := range Table {
+		if d.Owner == OwnerServer || d.Debug || (d.Type == TypeHistogram && !opts.Histograms) {
+			continue
+		}
+		for _, q := range queues {
+			e.queueRow(d, q)
+		}
+	}
 	e.queueGroups(queues)
-	if opts.Histograms {
-		e.queueHistograms(queues)
+}
+
+// queueRow emits one table row's sample for a queue that carries and holds it.
+func (e exposition) queueRow(d Def, q QueueView) {
+	if !d.Owner.Has(q.Kind) {
+		return
+	}
+	switch d.Type {
+	case TypeCounter:
+		if v, ok := q.Counters[d.Name]; ok && (!d.Sparse || v > 0) {
+			e.series(d.PromName(), d.Help, dto.MetricType_COUNTER, float64(v), queueLabels(q)...)
+		}
+	case TypeGauge:
+		if v, ok := q.Gauges[d.Name]; ok && (!d.Sparse || v != 0) {
+			e.series(d.PromName(), d.Help, dto.MetricType_GAUGE, float64(v), queueLabels(q)...)
+		}
+	case TypeHistogram:
+		if h, ok := q.Histograms[d.Name]; ok {
+			e.histogram(d.PromName(), d.Help, h, queueLabels(q)...)
+		}
 	}
 }
 
-// queueInfo emits one info series per real queue, config collapsed into labels.
+// row emits one sample of a plain counter or gauge row under its table name and help.
+func (e exposition) row(name string, value float64, labels ...[2]string) {
+	d := mustLookup(name)
+	typ := dto.MetricType_GAUGE
+	if d.Type == TypeCounter {
+		typ = dto.MetricType_COUNTER
+	}
+	e.series(d.PromName(), d.Help, typ, value, labels...)
+}
+
+// mustLookup returns a row the exposition names directly; a missing row is a build-time bug.
+func mustLookup(name string) Def {
+	d, ok := Lookup(name)
+	if !ok {
+		panic("metrics: no table row named " + name)
+	}
+	return d
+}
+
+// queueInfo emits one info series per queue, config collapsed into labels.
 func (e exposition) queueInfo(queues []QueueView) {
 	for _, q := range queues {
-		if q.Kind == internalKind {
+		if q.Kind == kindInternal {
 			continue // a non-queue scope carries no configuration
 		}
 		e.series("mikyu_queue_info", "Effective configuration of the queue.", dto.MetricType_GAUGE, 1, infoPairs(q)...)
 	}
 }
 
-// queueGauges emits one family per gauge key, one sample per queue holding it.
-func (e exposition) queueGauges(queues []QueueView) {
-	for _, key := range sortedKeys(queues, func(q QueueView) map[string]int64 { return q.Gauges }) {
-		for _, q := range queues {
-			if v, ok := q.Gauges[key]; ok {
-				e.series(gaugeName(key), helpOr(gaugeHelp, key, "Queue gauge."), dto.MetricType_GAUGE, float64(v), queueLabels(q)...)
-			}
-		}
-	}
-}
-
-// queueCounters emits one family per counter key, one sample per queue holding it.
-func (e exposition) queueCounters(queues []QueueView) {
-	for _, key := range sortedKeys(queues, func(q QueueView) map[string]int64 { return q.Counters }) {
-		if key == faultsCounter {
-			continue // emitted by queueFaults, which suppresses zero values
-		}
-		for _, q := range queues {
-			if v, ok := q.Counters[key]; ok {
-				e.series(counterName(key), counterHelpFor(key), dto.MetricType_COUNTER, float64(v), queueLabels(q)...)
-			}
-		}
-	}
-}
-
-// queueRates emits the collector's per-second derivatives.
-func (e exposition) queueRates(queues []QueueView) {
-	for _, key := range sortedRateKeys() {
-		for _, q := range queues {
-			e.series("mikyu_queue_"+key, rateHelp[key], dto.MetricType_GAUGE, rateOf(q.Rates, key), queueLabels(q)...)
-		}
-	}
-}
-
-// queueFaults emits the install-fault counter, reporting only queues that faulted.
-func (e exposition) queueFaults(queues []QueueView) {
-	positive := false
-	for _, q := range queues {
-		if q.Counters[faultsCounter] > 0 {
-			positive = true
-			break
-		}
-	}
-	if !positive {
-		return
-	}
-	for _, q := range queues {
-		if n := q.Counters[faultsCounter]; n > 0 {
-			e.series(faultsMetric, faultsHelp, dto.MetricType_COUNTER, float64(n), queueLabels(q)...)
-		}
-	}
-}
-
-// queueViews emits the typed per-queue views; an all-zero view contributes nothing.
-func (e exposition) queueViews(queues []QueueView) {
-	gaugeVals := make(map[string]map[string]float64)
-	counterVals := make(map[string]map[string]float64)
-	put := func(dst map[string]map[string]float64, name, queue string, v float64) {
-		if dst[name] == nil {
-			dst[name] = make(map[string]float64, len(queues))
-		}
-		dst[name][queue] = v
-	}
-	for _, q := range queues {
-		for _, f := range queueViewFields(q) {
-			dst := gaugeVals
-			if f.counter {
-				dst = counterVals
-			}
-			put(dst, f.name, QueueScope(q.Kind, q.Name), f.value)
-		}
-	}
-	for _, field := range slices.Sorted(maps.Keys(gaugeVals)) {
-		e.viewFamily("mikyu_queue_"+field, viewHelp(field), dto.MetricType_GAUGE, gaugeVals[field], queues)
-	}
-	for _, field := range slices.Sorted(maps.Keys(counterVals)) {
-		e.viewFamily("mikyu_queue_"+field, viewHelp(field), dto.MetricType_COUNTER, counterVals[field], queues)
-	}
-}
-
-// viewFamily emits one typed-view family, one sample per queue holding it.
-func (e exposition) viewFamily(name, help string, typ dto.MetricType, values map[string]float64, queues []QueueView) {
-	for _, q := range queues {
-		if v, ok := values[QueueScope(q.Kind, q.Name)]; ok {
-			e.series(name, help, typ, v, queueLabels(q)...)
-		}
-	}
-}
-
 // queueGroups emits consumer-group positions; a group is one extra label dimension.
 func (e exposition) queueGroups(queues []QueueView) {
-	if !slices.ContainsFunc(queues, func(q QueueView) bool { return len(q.Groups) > 0 }) {
-		return
-	}
 	for _, q := range queues {
 		for _, g := range q.Groups {
 			labels := append(queueLabels(q), [2]string{"group", g.Name})
 			e.series("mikyu_queue_group_committed", "Next offset a consumer group will read.", dto.MetricType_GAUGE, float64(g.Committed), labels...)
 			e.series("mikyu_queue_group_lag", "Published records a consumer group has not committed.", dto.MetricType_GAUGE, float64(g.Lag), labels...)
-		}
-	}
-}
-
-// queueHistograms emits histogram and quantile-summary families per queue.
-func (e exposition) queueHistograms(queues []QueueView) {
-	for _, key := range sortedHistogramKeys(queues) {
-		name := histogramName(key)
-		help := helpOr(histogramHelp, key, "Queue latency distribution.")
-		for _, q := range queues {
-			if h, ok := q.Histograms[key]; ok {
-				e.histogram(name, help, h, queueLabels(q)...)
-			}
-		}
-		// The summary lives in its own family: a quantile sample cannot share a
-		// name with a histogram family.
-		summary := quantileName(key)
-		for _, q := range queues {
-			if h, ok := q.Histograms[key]; ok {
-				e.quantiles(summary, help, h.Total, h.Sum, [][2]float64{
-					{0.5, h.P50},
-					{0.9, h.P90},
-					{0.99, h.P99},
-					{math.Inf(1), h.Max},
-				}, queueLabels(q)...)
-			}
 		}
 	}
 }
@@ -513,58 +427,6 @@ func queueLabels(q QueueView) [][2]string {
 
 // millis converts a millisecond reading to seconds.
 func millis(ms float64) float64 { return ms / 1e3 }
-
-// viewField is one fixed-shape per-queue series.
-type viewField struct {
-	name    string
-	value   float64
-	counter bool
-}
-
-// queueViewFields returns the series a queue's typed views contribute; a zero view adds none.
-func queueViewFields(q QueueView) []viewField {
-	var out []viewField
-	if v := q.Producers; v != (ProducerView{}) {
-		out = append(out,
-			viewField{name: "producers_in_flight", value: float64(v.InFlight)},
-			viewField{name: "producers_blocked_on_wal", value: float64(v.BlockedOnWAL)},
-			viewField{name: "producers_block_events_total", value: float64(v.BlockEvents), counter: true},
-		)
-	}
-	if v := q.Consumers; v != (ConsumerView{}) {
-		out = append(out,
-			viewField{name: "consumers_in_flight", value: float64(v.InFlight)},
-			viewField{name: "consumers_parked_fetch", value: float64(v.ParkedFetch)},
-			viewField{name: "consumers_parked_dequeue", value: float64(v.ParkedDequeue)},
-			viewField{name: "consumers_fetch_park_events_total", value: float64(v.FetchParkEvents), counter: true},
-			viewField{name: "consumers_dequeue_park_events_total", value: float64(v.DequeueParkEvents), counter: true},
-		)
-	}
-	if v := q.Backpressure; v != (BackpressureView{}) {
-		out = append(out,
-			viewField{name: "backpressure_wal_channel_fill", value: v.WALChannelFill},
-			viewField{name: "backpressure_wal_byte_fill", value: v.WALByteFill},
-			viewField{name: "backpressure_queue_full_events_total", value: float64(v.QueueFullEvents), counter: true},
-			viewField{name: "backpressure_producer_blocks_total", value: float64(v.ProducerBlocks), counter: true},
-			viewField{name: "backpressure_consumer_parks_total", value: float64(v.ConsumerParks), counter: true},
-			viewField{name: "backpressure_retry_budget_drops_total", value: float64(v.RetryBudgetDrops), counter: true},
-		)
-	}
-	if v := q.Tasks; v != (TaskView{}) {
-		out = append(out,
-			viewField{name: "tasks_active", value: float64(v.Active)},
-			viewField{name: "tasks_in_flight", value: float64(v.InFlight)},
-			viewField{name: "tasks_scheduled", value: float64(v.Scheduled)},
-			viewField{name: "tasks_dead_letters", value: float64(v.DeadLetters)},
-			viewField{name: "tasks_uncheckpointed", value: float64(v.Uncheckpointed)},
-			viewField{name: "tasks_schedule_heap", value: float64(v.ScheduleHeap)},
-			viewField{name: "tasks_checkpoint_lsn", value: float64(v.CheckpointLSN)},
-			viewField{name: "tasks_dirty", value: float64(v.Dirty)},
-			viewField{name: "tasks_checkpoint_lag", value: float64(v.CheckpointLag)},
-		)
-	}
-	return out
-}
 
 // infoPairs returns a queue's identity and effective configuration as label pairs.
 func infoPairs(q QueueView) [][2]string {
@@ -612,261 +474,17 @@ func derefUint32(p *uint32) uint32 {
 	return *p
 }
 
+// selectQueues keeps the topN largest queues by on-disk size, all of them when topN is zero.
 func selectQueues(queues []QueueView, topN int) []QueueView {
 	out := slices.Clone(queues)
 	slices.SortFunc(out, func(a, b QueueView) int {
-		if d := cmpInt64(b.Gauges["size_bytes"], a.Gauges["size_bytes"]); d != 0 {
+		if d := cmp.Compare(b.Gauges["size_bytes"], a.Gauges["size_bytes"]); d != 0 {
 			return d
 		}
-		if d := cmpInt64(b.Gauges["messages"], a.Gauges["messages"]); d != 0 {
-			return d
-		}
-		return strings.Compare(a.Name, b.Name)
+		return compareQueues(a, b)
 	})
 	if topN > 0 && len(out) > topN {
 		out = out[:topN]
 	}
 	return out
-}
-
-func cmpInt64(a, b int64) int {
-	switch {
-	case a > b:
-		return 1
-	case a < b:
-		return -1
-	default:
-		return 0
-	}
-}
-
-// sortedKeys returns the union of the selected map's keys across queues.
-func sortedKeys(queues []QueueView, pick func(QueueView) map[string]int64) []string {
-	set := make(map[string]struct{})
-	for _, q := range queues {
-		for key := range pick(q) {
-			set[key] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
-func sortedHistogramKeys(queues []QueueView) []string {
-	set := make(map[string]struct{})
-	for _, q := range queues {
-		for key := range q.Histograms {
-			set[key] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
-func sortedRateKeys() []string {
-	return slices.Sorted(maps.Keys(rateHelp))
-}
-
-func rateOf(r Rates, key string) float64 {
-	switch key {
-	case "appends_per_second":
-		return r.AppendsPerSec
-	case "reads_per_second":
-		return r.ReadsPerSec
-	case "enqueues_per_second":
-		return r.EnqueuesPerSec
-	case "dequeues_per_second":
-		return r.DequeuesPerSec
-	case "bytes_in_per_second":
-		return r.BytesInPerSec
-	case "bytes_out_per_second":
-		return r.BytesOutPerSec
-	}
-	return 0
-}
-
-func gaugeName(key string) string {
-	if name, ok := gaugeNames[key]; ok {
-		return name
-	}
-	return "mikyu_queue_" + sanitize(key)
-}
-
-func counterName(key string) string {
-	if name, ok := counterNames[key]; ok {
-		return name
-	}
-	name := "mikyu_queue_" + sanitize(key)
-	if !strings.HasSuffix(name, "_total") {
-		name += "_total"
-	}
-	return name
-}
-
-func histogramName(key string) string {
-	if name, ok := histogramNames[key]; ok {
-		return name
-	}
-	return "mikyu_queue_" + sanitize(key) + "_seconds"
-}
-
-// quantileName is the summary family carrying a histogram's precomputed quantiles.
-func quantileName(key string) string {
-	return strings.Replace(histogramName(key), "_seconds", "_quantiles_seconds", 1)
-}
-
-func sanitize(name string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
-			return r
-		case r >= 'A' && r <= 'Z':
-			return r + ('a' - 'A')
-		default:
-			return '_'
-		}
-	}, name)
-}
-
-func helpOr(help map[string]string, key, fallback string) string {
-	if text, ok := help[key]; ok {
-		return text
-	}
-	return fallback
-}
-
-// counterHelpFor documents a queue counter.
-func counterHelpFor(key string) string {
-	return helpOr(counterHelp, key, "Queue counter.")
-}
-
-// The install-fault counter is emitted on its own so a healthy queue stays silent.
-const (
-	internalKind  = "internal"
-	faultsCounter = "queue_faults"
-	faultsMetric  = "mikyu_queue_faults_total"
-	faultsHelp    = "Queues whose driver failed to install."
-)
-
-// viewHelpPrefix maps a typed view series prefix to its help text.
-var viewHelpPrefix = map[string]string{
-	"producers_":    "Producer-side pressure on the queue.",
-	"consumers_":    "Consumer-side pressure on the queue.",
-	"backpressure_": "Backpressure signals for the queue.",
-	"tasks_":        "Task occupancy and checkpoint health for the queue.",
-}
-
-// viewHelp returns the help text for a typed view series.
-func viewHelp(name string) string {
-	for prefix, text := range viewHelpPrefix {
-		if strings.HasPrefix(name, prefix) {
-			return text
-		}
-	}
-	return "Queue series."
-}
-
-var gaugeNames = map[string]string{
-	"messages":              "mikyu_queue_messages",
-	"segments":              "mikyu_queue_segments",
-	"size_bytes":            "mikyu_queue_size_bytes",
-	"last_offset":           "mikyu_queue_last_offset",
-	"min_offset":            "mikyu_queue_min_offset",
-	"key_index":             "mikyu_queue_key_index",
-	"wal_pending":           "mikyu_queue_wal_pending",
-	"wal_blocked_producers": "mikyu_queue_wal_blocked_producers",
-	"in_flight_append":      "mikyu_queue_in_flight_appends",
-	"in_flight_read":        "mikyu_queue_in_flight_reads",
-	"parked_fetch":          "mikyu_queue_parked_fetch",
-	"in_flight_enqueue":     "mikyu_queue_in_flight_enqueue",
-	"parked_dequeue":        "mikyu_queue_parked_dequeue",
-}
-
-var gaugeHelp = map[string]string{
-	"messages":              "Messages stored in the queue.",
-	"segments":              "Segments in the queue.",
-	"size_bytes":            "On-disk bytes used by the queue.",
-	"last_offset":           "Next offset to be assigned.",
-	"min_offset":            "Lowest readable offset.",
-	"key_index":             "Live entries in the compaction key index.",
-	"wal_pending":           "WAL entries written but not yet flushed.",
-	"wal_blocked_producers": "Producers currently blocked on the WAL.",
-	"in_flight_append":      "Appends in flight.",
-	"in_flight_read":        "Reads in flight.",
-	"parked_fetch":          "Fetch calls parked waiting for data.",
-	"in_flight_enqueue":     "Enqueues in flight.",
-	"parked_dequeue":        "Dequeues parked waiting for a task.",
-}
-
-var counterNames = map[string]string{
-	"appends":             "mikyu_queue_appends_total",
-	"reads":               "mikyu_queue_reads_total",
-	"bytes_in":            "mikyu_queue_bytes_in_total",
-	"bytes_out":           "mikyu_queue_bytes_out_total",
-	"segment_rolls":       "mikyu_queue_segment_rolls_total",
-	"group_commits":       "mikyu_queue_group_commits_total",
-	"cache_hits":          "mikyu_queue_cache_hits_total",
-	"cache_misses":        "mikyu_queue_cache_misses_total",
-	"wal_flushes":         "mikyu_queue_wal_flushes_total",
-	"wal_block_events":    "mikyu_queue_wal_block_events_total",
-	"fetch_park_events":   "mikyu_queue_fetch_park_events_total",
-	"enqueues":            "mikyu_queue_enqueues_total",
-	"dequeues":            "mikyu_queue_dequeues_total",
-	"acks":                "mikyu_queue_acks_total",
-	"nacks":               "mikyu_queue_nacks_total",
-	"extends":             "mikyu_queue_extends_total",
-	"dlq_acks":            "mikyu_queue_dlq_acks_total",
-	"dlq_overflow":        "mikyu_queue_dlq_overflow_total",
-	"task_stalls":         "mikyu_queue_task_stalls_total",
-	"dequeue_park_events": "mikyu_queue_dequeue_park_events_total",
-	"queue_full_events":   "mikyu_queue_queue_full_events_total",
-	"retry_budget_drops":  "mikyu_queue_retry_budget_drops_total",
-}
-
-var counterHelp = map[string]string{
-	"appends":             "Log appends.",
-	"reads":               "Log reads.",
-	"bytes_in":            "Bytes appended.",
-	"bytes_out":           "Bytes read.",
-	"segment_rolls":       "Segment rolls.",
-	"group_commits":       "Consumer group commits.",
-	"cache_hits":          "Read cache hits.",
-	"cache_misses":        "Read cache misses.",
-	"wal_flushes":         "WAL flushes.",
-	"wal_block_events":    "Producers blocked on a full WAL.",
-	"fetch_park_events":   "Fetch calls that parked for data.",
-	"enqueues":            "Tasks enqueued.",
-	"dequeues":            "Tasks dequeued.",
-	"acks":                "Task acknowledgements.",
-	"nacks":               "Task negative acknowledgements.",
-	"extends":             "Task lease extensions.",
-	"dlq_acks":            "Dead-letter acknowledgements.",
-	"dlq_overflow":        "Dead letters dropped at the DLQ bound.",
-	"task_stalls":         "Leases reclaimed after expiry.",
-	"dequeue_park_events": "Dequeues that parked waiting for a task.",
-	"queue_full_events":   "Enqueues refused at the in-flight bound.",
-	"retry_budget_drops":  "Tasks dead-lettered by the attempt budget.",
-}
-
-var rateHelp = map[string]string{
-	"appends_per_second":   "Appends per second.",
-	"reads_per_second":     "Reads per second.",
-	"enqueues_per_second":  "Tasks enqueued per second.",
-	"dequeues_per_second":  "Tasks dequeued per second.",
-	"bytes_in_per_second":  "Bytes appended per second.",
-	"bytes_out_per_second": "Bytes read per second.",
-}
-
-var histogramNames = map[string]string{
-	"append_duration":    "mikyu_queue_append_duration_seconds",
-	"read_duration":      "mikyu_queue_read_duration_seconds",
-	"wal_flush_duration": "mikyu_queue_wal_flush_duration_seconds",
-	"enqueue_duration":   "mikyu_queue_enqueue_duration_seconds",
-	"dequeue_wait":       "mikyu_queue_dequeue_wait_seconds",
-}
-
-var histogramHelp = map[string]string{
-	"append_duration":    "Append latency in seconds.",
-	"read_duration":      "Read latency in seconds.",
-	"wal_flush_duration": "WAL flush latency in seconds.",
-	"enqueue_duration":   "Enqueue latency in seconds.",
-	"dequeue_wait":       "Dequeue wait in seconds.",
 }

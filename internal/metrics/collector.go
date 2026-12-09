@@ -228,7 +228,6 @@ func (c *Collector) build(ctx context.Context) Snapshot {
 	}
 	c.mergeScopes(&snap)
 	slices.SortFunc(snap.Queues, compareQueues)
-	snap.Totals = totalize(snap)
 	return snap
 }
 
@@ -262,15 +261,19 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 		qv := &snap.Queues[pos]
 		// Sources and scopes both contribute instruments to the same queue view,
 		// so merge rather than replace: a source's gauges must survive.
-		mergeInt64(&qv.Counters, counters)
-		mergeGauges(qv, gauges)
+		mergeOwned(&qv.Counters, counters, qv.Kind)
+		mergeOwned(&qv.Gauges, gauges, qv.Kind)
 		if c.cfg.Histograms {
-			mergeHistograms(&qv.Histograms, histograms)
+			mergeHistograms(&qv.Histograms, histograms, qv.Kind)
 		}
 	}
-	for i := range snap.Queues {
-		fillTaskViews(&snap.Queues[i])
-	}
+}
+
+// owns reports whether a queue of this kind carries the instrument; a key the
+// table does not know is kept, since only the exposition is limited to the table.
+func owns(key, kind string) bool {
+	d, ok := Lookup(key)
+	return !ok || d.Owner.Has(kind)
 }
 
 // serverView assembles the wire server's view from its scope's labeled instruments.
@@ -314,70 +317,33 @@ func serverView(counters, gauges map[string]int64, histograms map[string]Histogr
 	return v
 }
 
-// fillTaskViews copies the task driver's flow-control instruments into the typed
-// views, which the engine source alone cannot fill: it never sees a dequeue.
-func fillTaskViews(qv *QueueView) {
-	if !qv.IsTask() {
-		return
-	}
-	qv.Consumers.ParkedDequeue = qv.Gauges["parked_dequeue"]
-	qv.Consumers.DequeueParkEvents = qv.Counters["dequeue_park_events"]
-	qv.Backpressure.ConsumerParks += qv.Consumers.DequeueParkEvents
-	qv.Backpressure.QueueFullEvents = qv.Counters["queue_full_events"]
-	qv.Backpressure.RetryBudgetDrops = qv.Counters["retry_budget_drops"]
-}
-
-// taskGaugeFields names the task-scope gauges and the TaskView field each one
-// fills. A name routed here appears only in QueueView.Tasks, never in Gauges.
-var taskGaugeFields = map[string]func(*TaskView, int64){
-	"active":         func(v *TaskView, n int64) { v.Active = n },
-	"in_flight":      func(v *TaskView, n int64) { v.InFlight = n },
-	"scheduled":      func(v *TaskView, n int64) { v.Scheduled = n },
-	"dead_letters":   func(v *TaskView, n int64) { v.DeadLetters = n },
-	"uncheckpointed": func(v *TaskView, n int64) { v.Uncheckpointed = n },
-	"schedule_heap":  func(v *TaskView, n int64) { v.ScheduleHeap = n },
-	"checkpoint_lsn": func(v *TaskView, n int64) { v.CheckpointLSN = n },
-	"dirty":          func(v *TaskView, n int64) { v.Dirty = n },
-	"checkpoint_lag": func(v *TaskView, n int64) { v.CheckpointLag = n },
-}
-
-// mergeGauges folds scope gauges into the queue view, routing task occupancy
-// into Tasks so the snapshot carries one representation of each value.
-func mergeGauges(qv *QueueView, gauges map[string]int64) {
-	for name, value := range gauges {
-		if setter, ok := taskGaugeFields[name]; ok {
-			setter(&qv.Tasks, value)
+// mergeOwned folds src into dst, dropping instruments a queue of this kind does not carry:
+// the engine registers every instrument under both kinds.
+func mergeOwned(dst *map[string]int64, src map[string]int64, kind string) {
+	for key, v := range src {
+		if !owns(key, kind) {
 			continue
 		}
-		if qv.Gauges == nil {
-			qv.Gauges = make(map[string]int64, len(gauges))
+		if *dst == nil {
+			*dst = make(map[string]int64, len(src))
 		}
-		qv.Gauges[name] = value
+		(*dst)[key] = v
 	}
 }
 
-func mergeInt64(dst *map[string]int64, src map[string]int64) {
-	if len(src) == 0 {
-		return
-	}
-	if *dst == nil {
-		*dst = make(map[string]int64, len(src))
-	}
-	maps.Copy((*dst), src)
-}
-
-func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramSnapshot) {
-	if len(src) == 0 {
-		return
-	}
-	if *dst == nil {
-		*dst = make(map[string]HistogramView, len(src))
-	}
+func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramSnapshot, kind string) {
 	for name, snap := range src {
+		if !owns(name, kind) {
+			continue
+		}
+		if *dst == nil {
+			*dst = make(map[string]HistogramView, len(src))
+		}
 		(*dst)[name] = viewOf(snap)
 	}
 }
 
+// computeRates records each queue's per-second counter increases since prev, omitting counters that did not move.
 func computeRates(prev *Snapshot, next *Snapshot) {
 	elapsed := next.Timestamp.Sub(prev.Timestamp).Seconds()
 	if elapsed <= 0 {
@@ -393,13 +359,14 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 			continue
 		}
 		n := &next.Queues[i]
-		n.Rates = Rates{
-			AppendsPerSec:  rate(p.Counters["appends"], n.Counters["appends"], elapsed),
-			ReadsPerSec:    rate(p.Counters["reads"], n.Counters["reads"], elapsed),
-			EnqueuesPerSec: rate(p.Counters["enqueues"], n.Counters["enqueues"], elapsed),
-			DequeuesPerSec: rate(p.Counters["dequeues"], n.Counters["dequeues"], elapsed),
-			BytesInPerSec:  rate(p.Counters["bytes_in"], n.Counters["bytes_in"], elapsed),
-			BytesOutPerSec: rate(p.Counters["bytes_out"], n.Counters["bytes_out"], elapsed),
+		n.Rates = nil
+		for name, cur := range n.Counters {
+			if r := rate(p.Counters[name], cur, elapsed); r > 0 {
+				if n.Rates == nil {
+					n.Rates = make(map[string]float64)
+				}
+				n.Rates[name] = r
+			}
 		}
 	}
 }
@@ -450,15 +417,4 @@ func rate(prev, cur int64, elapsed float64) float64 {
 		return 0
 	}
 	return float64(cur-prev) / elapsed
-}
-
-func totalize(snap Snapshot) TotalsView {
-	t := TotalsView{Queues: len(snap.Queues)}
-	for _, q := range snap.Queues {
-		if v := q.Gauges["messages"]; v > 0 {
-			t.Messages += uint64(v)
-		}
-		t.Bytes += q.Gauges["size_bytes"]
-	}
-	return t
 }

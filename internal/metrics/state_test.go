@@ -16,7 +16,7 @@ func logQueue(mutate ...func(*QueueView)) QueueView {
 		Name: "events",
 		Kind: kindLog,
 		Gauges: map[string]int64{
-			gaugeMessages: 1000, gaugeSegments: 3, gaugeSizeBytes: 4096,
+			gaugeSegments: 3, gaugeSizeBytes: 4096,
 			gaugeLastOffset: 1000, gaugeMinOffset: 0,
 		},
 		Groups: []GroupView{{Name: "workers", Committed: 1000, Lag: 0}},
@@ -31,10 +31,11 @@ func logQueue(mutate ...func(*QueueView)) QueueView {
 func taskQueue(mutate ...func(*QueueView)) QueueView {
 	max := uint32(100)
 	q := QueueView{
-		Name:      "jobs",
-		Kind:      kindTask,
-		Gauges:    map[string]int64{gaugeMessages: 500, gaugeSegments: 2, gaugeSizeBytes: 2048},
-		Tasks:     TaskView{Active: 40, InFlight: 10, Scheduled: 30},
+		Name: "jobs",
+		Kind: kindTask,
+		Gauges: map[string]int64{
+			gaugeSegments: 2, gaugeSizeBytes: 2048, "active": 40, "in_flight": 10, "scheduled": 30,
+		},
 		Effective: spec.Spec{Task: spec.TaskSpec{MaxInFlight: &max}},
 	}
 	for _, m := range mutate {
@@ -49,23 +50,22 @@ func TestQueueHealthSignals(t *testing.T) {
 		queue QueueView
 		want  Health
 	}{
-		// wal_channel_fill and wal_byte_fill grade inclusively.
-		{"wal channel fill below warn", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.49 }), HealthOK},
-		{"wal channel fill at warn", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.5 }), HealthWarn},
-		{"wal channel fill between", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.89 }), HealthWarn},
-		{"wal channel fill at crit", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.9 }), HealthCritical},
-		{"wal channel fill above crit", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 1 }), HealthCritical},
-		{"a full group commit is not pressure", logQueue(func(q *QueueView) { q.Backpressure.WALByteFill = 1 }), HealthOK},
+		// The WAL slot fill grades inclusively.
+		{"wal channel fill below warn", logQueue(withSlots(49, 100)), HealthOK},
+		{"wal channel fill at warn", logQueue(withSlots(50, 100)), HealthWarn},
+		{"wal channel fill between", logQueue(withSlots(89, 100)), HealthWarn},
+		{"wal channel fill at crit", logQueue(withSlots(90, 100)), HealthCritical},
+		{"wal channel fill above crit", logQueue(withSlots(100, 100)), HealthCritical},
+		{"no slot bound is no signal", logQueue(withSlots(5, 0)), HealthOK},
 
 		// Event counters warn once, and stay warned.
-		{"queue full events clear", logQueue(func(q *QueueView) { q.Backpressure.QueueFullEvents = 0 }), HealthOK},
-		{"queue full within the window", logQueue(withRecent("queue_full_events", 1)), HealthWarn},
-		{"retry budget drop within the window", logQueue(withRecent("retry_budget_drops", 1)), HealthWarn},
-		{"dead letter dropped within the window", logQueue(withRecent("dlq_overflow", 1)), HealthCritical},
-		{"an old event no longer degrades", logQueue(func(q *QueueView) {
-			q.Backpressure.QueueFullEvents, q.Backpressure.RetryBudgetDrops = 9, 9
+		{"enqueue rejected within the window", taskQueue(withRecent("enqueue_rejections", 1)), HealthWarn},
+		{"dead lettered within the window", taskQueue(withRecent("dead_lettered", 1)), HealthWarn},
+		{"dead letter dropped within the window", taskQueue(withRecent("dead_letters_dropped", 1)), HealthCritical},
+		{"an old event no longer degrades", taskQueue(func(q *QueueView) {
+			q.Counters = map[string]int64{"enqueue_rejections": 9, "dead_lettered": 9, "dead_letters_dropped": 9}
 		}), HealthOK},
-		{"blocked producers", logQueue(func(q *QueueView) { q.Producers.BlockedOnWAL = 3 }), HealthWarn},
+		{"blocked producers", logQueue(func(q *QueueView) { q.Gauges["wal_blocked_producers"] = 3 }), HealthWarn},
 
 		// Group lag grades strictly against the retained range, so exactly half is still healthy.
 		{"lag at warn boundary stays ok", logQueue(withLag(500)), HealthOK},
@@ -86,17 +86,17 @@ func TestQueueHealthSignals(t *testing.T) {
 		), HealthCritical},
 
 		// Task-only signals.
-		{"task dead lettered", taskQueue(func(q *QueueView) { q.Tasks.DeadLetters = 1 }), HealthWarn},
+		{"task dead lettered", taskQueue(func(q *QueueView) { q.Gauges["dead_letters"] = 1 }), HealthWarn},
 		{"active below warn", taskQueue(withActive(79, 0)), HealthOK},
 		{"active at warn", taskQueue(withActive(80, 0)), HealthWarn},
 		{"active at crit", taskQueue(withActive(95, 0)), HealthCritical},
 		{"bound reached with nothing leased", taskQueue(withActive(100, 0)), HealthCritical},
 		{"leases alone never saturate", taskQueue(withActive(40, 40)), HealthOK},
 		{"task without bound ignores ratio", taskQueue(
-			func(q *QueueView) { q.Tasks.Active = 5000; q.Effective = spec.Spec{} },
+			func(q *QueueView) { q.Gauges["active"] = 5000; q.Effective = spec.Spec{} },
 		), HealthOK},
 		{"task dead letters beat in flight", taskQueue(
-			func(q *QueueView) { q.Tasks.DeadLetters = 4; q.Tasks.Active = 99 },
+			func(q *QueueView) { q.Gauges["dead_letters"] = 4; q.Gauges["active"] = 99 },
 		), HealthCritical},
 
 		// A zero value and a quiet snapshot are both healthy.
@@ -120,8 +120,13 @@ func withRecent(counter string, n int64) func(*QueueView) {
 // withActive sets a task queue's active tasks and how many of them are leased.
 func withActive(active, inFlight int64) func(*QueueView) {
 	return func(q *QueueView) {
-		q.Tasks.Active, q.Tasks.InFlight, q.Tasks.Scheduled = active, inFlight, active-inFlight
+		q.Gauges["active"], q.Gauges["in_flight"], q.Gauges["scheduled"] = active, inFlight, active-inFlight
 	}
+}
+
+// withSlots sets how many of the async WAL's slots are in use.
+func withSlots(used, total int64) func(*QueueView) {
+	return func(q *QueueView) { q.Gauges["wal_slots_used"], q.Gauges["wal_slots"] = used, total }
 }
 
 // withLag places the first consumer group lag records behind the head of a 1000-record queue.
@@ -155,7 +160,7 @@ func TestNodeHealthSignals(t *testing.T) {
 			s.GC.Pause.P99Ms = 60
 		}, HealthCritical},
 		{"degraded queue degrades node", func(s *Snapshot) {
-			s.Queues = []QueueView{logQueue(withRecent("queue_full_events", 1))}
+			s.Queues = []QueueView{logQueue(withSlots(60, 100))}
 		}, HealthWarn},
 		{"calm queues leave node calm", func(s *Snapshot) {
 			s.Queues = []QueueView{logQueue(), taskQueue()}
@@ -177,10 +182,6 @@ func TestNodeHealthSignals(t *testing.T) {
 
 // TestQueueHealthIgnoresNonFinite: a broken instrument reads as absent, not as an outage.
 func TestQueueHealthIgnoresNonFinite(t *testing.T) {
-	for _, fill := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		q := logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = fill })
-		assert.Equal(t, HealthOK, QueueHealth(q), "fill %v", fill)
-	}
 	snap := Snapshot{GC: GCView{Pause: PauseView{P99Ms: math.NaN()}}, Process: ProcessView{CPUCores: math.Inf(1)}, Runtime: RuntimeView{GOMAXPROCS: 4}}
 	assert.Equal(t, HealthOK, NodeHealth(snap))
 }
@@ -198,7 +199,8 @@ func TestQueueAccessors(t *testing.T) {
 	assert.False(t, q.IsTask())
 	assert.False(t, q.IsInternal())
 	assert.True(t, QueueView{Kind: kindInternal}.IsInternal())
-	assert.Equal(t, int64(1000), q.Messages())
+	assert.Equal(t, int64(1000), q.Records())
+	assert.Equal(t, int64(800), logQueue(func(q *QueueView) { q.Gauges[gaugeMinOffset] = 200 }).Records())
 	assert.Equal(t, int64(4096), q.SizeBytes())
 	assert.Equal(t, int64(3), q.Segments())
 	assert.Equal(t, int64(1000), q.LastOffset())

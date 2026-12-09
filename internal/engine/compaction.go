@@ -40,7 +40,6 @@ func (q *Queue) buildKeyIndex() error {
 
 // warnKeyIndexSizeLocked updates the key index gauge and warns past the target.
 func (q *Queue) warnKeyIndexSizeLocked() {
-	q.m.keyIndexSize.Set(int64(len(q.keyIndex)))
 	if len(q.keyIndex) > keyIndexWarnLimit {
 		slog.Warn("key index holds more groups than the warn limit; consider reducing keyed records",
 			"queue", q.name, "groups", len(q.keyIndex), "limit", keyIndexWarnLimit)

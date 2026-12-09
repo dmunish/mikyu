@@ -8,6 +8,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/manager"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -300,14 +301,14 @@ func TestNodeSnapshotIncludesQueueInstruments(t *testing.T) {
 	require.NoError(t, err)
 	qv, ok := snap.Queue("logs")
 	require.True(t, ok)
-	assert.Positive(t, qv.Gauges["messages"])
-	assert.Positive(t, qv.Counters["appends"])
+	assert.Positive(t, qv.Gauges["last_offset"])
+	assert.Positive(t, qv.Counters["records_in"])
 	assert.Contains(t, qv.Histograms, "append_duration")
 	tqv, ok := snap.Queue("tasks")
 	require.True(t, ok)
 	assert.Positive(t, tqv.Counters["enqueues"])
-	assert.EqualValues(t, 1, tqv.Tasks.Active)
-	assert.Zero(t, tqv.Tasks.InFlight)
+	assert.EqualValues(t, 1, tqv.Tasks().Active)
+	assert.Zero(t, tqv.Tasks().InFlight)
 }
 
 // TestSnapshotSeparatesKindsSharingAName proves log/x and task/x keep their own instruments.
@@ -337,10 +338,10 @@ func TestSnapshotSeparatesKindsSharingAName(t *testing.T) {
 	require.True(t, ok)
 	taskView, ok := snap.QueueOf("task", "shared")
 	require.True(t, ok)
-	assert.EqualValues(t, 3, logView.Counters["appends"], "the log view counts only log appends")
+	assert.EqualValues(t, 3, logView.Counters["records_in"], "the log view counts only log appends")
 	assert.Zero(t, logView.Counters["enqueues"])
 	assert.EqualValues(t, 1, taskView.Counters["enqueues"])
-	assert.EqualValues(t, 1, taskView.Tasks.Active)
+	assert.EqualValues(t, 1, taskView.Tasks().Active)
 	for _, q := range snap.Queues {
 		if q.Name != "server" {
 			assert.NotEqual(t, "internal", q.Kind, "no queue scope leaks out as an internal view: %s", q.Name)
@@ -581,4 +582,49 @@ func TestMoveQueueDirectoryFailsLoad(t *testing.T) {
 	_, err = n2.TaskQueue("events")
 	require.ErrorIs(t, err, engine.ErrCorruptRecord)
 	assert.Contains(t, err.Error(), "events")
+}
+
+// TestEveryInstrumentIsATableRow: a live node records nothing the metrics table does not document for that kind.
+func TestEveryInstrumentIsATableRow(t *testing.T) {
+	n, release, err := Acquire(t.TempDir(), spec.Spec{}, WithMetrics(MetricsConfig{Enabled: true, Interval: time.Hour, History: 4, Histograms: true}))
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+
+	ctx := t.Context()
+	createLog(t, n, "events", spec.Spec{})
+	createTask(t, n, "jobs", spec.Spec{})
+	lq, err := n.LogQueue("events")
+	require.NoError(t, err)
+	_, err = lq.Append(ctx, []byte("x"))
+	require.NoError(t, err)
+	_, err = lq.Read(ctx, 0)
+	require.NoError(t, err)
+	tq, err := n.TaskQueue("jobs")
+	require.NoError(t, err)
+	_, err = tq.Enqueue(ctx, []byte("y"))
+	require.NoError(t, err)
+	task, err := tq.TryDequeue(ctx)
+	require.NoError(t, err)
+	require.NoError(t, tq.Ack(ctx, task))
+
+	snap, err := n.Metrics(ctx)
+	require.NoError(t, err)
+	for _, q := range snap.Queues {
+		check := func(key string, want metrics.Type) {
+			d, ok := metrics.Lookup(key)
+			if assert.True(t, ok, "%s/%s records %s, which has no table row", q.Kind, q.Name, key) {
+				assert.Equal(t, want, d.Type, key)
+				assert.True(t, d.Owner.Has(q.Kind), "%s is not a %s row", key, q.Kind)
+			}
+		}
+		for key := range q.Counters {
+			check(key, metrics.TypeCounter)
+		}
+		for key := range q.Gauges {
+			check(key, metrics.TypeGauge)
+		}
+		for key := range q.Histograms {
+			check(key, metrics.TypeHistogram)
+		}
+	}
 }

@@ -29,7 +29,7 @@ func TestEngineAppendCounters(t *testing.T) {
 	}
 
 	scope := reg.Scope("q")
-	assert.EqualValues(t, 100, scope.Counter("appends").Load())
+	assert.EqualValues(t, 100, scope.Counter("records_in").Load())
 	assert.EqualValues(t, 700, scope.Counter("bytes_in").Load())
 	assert.EqualValues(t, 100, scope.Histogram("append_duration", nil).Snapshot().Total)
 }
@@ -53,7 +53,7 @@ func TestEngineReadCounters(t *testing.T) {
 	}
 
 	scope := reg.Scope("q")
-	assert.EqualValues(t, 100, scope.Counter("reads").Load())
+	assert.EqualValues(t, 100, scope.Counter("records_out").Load())
 	assert.EqualValues(t, 700, scope.Counter("bytes_out").Load())
 	assert.EqualValues(t, 100, scope.Histogram("read_duration", nil).Snapshot().Total)
 }
@@ -73,7 +73,7 @@ func TestWALFlushCounter(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Counter("wal_flushes").Load() > 0
+		return reg.Scope("q").Counter("wal_commits").Load() > 0
 	}, time.Second, time.Millisecond)
 }
 
@@ -98,7 +98,6 @@ func TestManagerCollectShape(t *testing.T) {
 	require.Len(t, snap.Queues, 2)
 	for _, qv := range snap.Queues {
 		assert.Equal(t, "internal", qv.Kind)
-		assert.EqualValues(t, 1, qv.Gauges[GaugeRecords])
 		assert.EqualValues(t, 1, qv.Gauges[GaugeSegments])
 		assert.Positive(t, qv.Gauges[GaugeSizeBytes])
 		assert.EqualValues(t, 1, qv.Gauges[GaugeLastOffset])
@@ -199,12 +198,6 @@ func TestInFlightAppends(t *testing.T) {
 		return q.m.inFlightApp.Load() == int64(n)
 	}, 2*time.Second, time.Millisecond)
 
-	var snap metrics.Snapshot
-	mgr.Collect(t.Context(), &snap)
-	qv, ok := snap.Queue("q")
-	require.True(t, ok)
-	require.EqualValues(t, n, qv.Producers.InFlight)
-
 	releaseAll()
 	wg.Wait()
 	require.Eventually(t, func() bool {
@@ -294,59 +287,62 @@ func TestWALBlockedCanceledContext(t *testing.T) {
 	require.Zero(t, scope.Counter("wal_block_events").Load())
 }
 
-func TestWALFillRatioBounded(t *testing.T) {
+// TestWALSlotAndByteGauges: both paths count accepted bytes as unflushed, and the async path reports its slots.
+func TestWALSlotAndByteGauges(t *testing.T) {
 	useBlockingWriter(t)
+	reg := metrics.NewRegistry(metrics.Config{})
+	scope := reg.Scope("w")
 	cfg := testConfig()
 	cfg.Durability = spec.DurabilityAsync
 	cfg.MaxFlushBytes = 8192
-	w := newWAL(&segment{}, cfg, 0, nil)
+	w := newWAL(&segment{}, cfg, 0, nil, scope)
+	require.EqualValues(t, cap(w.slots), scope.Gauge("wal_slots").Load())
 
 	_, _, err := w.pushBatch([][]byte{make([]byte, 512)}, []int64{0})
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, w.byteFill(), 0.0)
-	require.LessOrEqual(t, w.byteFill(), 1.0)
+	require.EqualValues(t, 512, scope.Gauge("wal_unflushed_bytes").Load())
 
 	fillSlots(t, w, &segment{})
-	require.GreaterOrEqual(t, w.channelFill(), 0.0)
-	require.LessOrEqual(t, w.channelFill(), 1.0)
-	require.Positive(t, w.channelFill(), "a full slot budget must report occupancy")
+	require.EqualValues(t, cap(w.slots), scope.Gauge("wal_slots_used").Load())
+	require.EqualValues(t, 512+cap(w.slots), scope.Gauge("wal_unflushed_bytes").Load())
+	require.EqualValues(t, 512+cap(w.slots), scope.Counter("wal_bytes").Load())
 }
 
+// TestStorageSnapshotShape: on either durability path every accepted WAL byte becomes durable, leaving nothing unflushed.
 func TestStorageSnapshotShape(t *testing.T) {
-	dir := t.TempDir()
-	cfg := testConfig()
-	cfg.MaxFlushWait = time.Millisecond
-	mgr, err := OpenManager(dir, cfg, nil)
-	require.NoError(t, err)
-	defer mgr.Close()
+	for _, durability := range []spec.Durability{spec.DurabilitySync, spec.DurabilityAsync} {
+		t.Run(string(durability), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Durability = durability
+			cfg.MaxFlushWait = time.Millisecond
+			mgr, err := OpenManager(t.TempDir(), cfg, nil, metrics.NewRegistry(metrics.Config{}))
+			require.NoError(t, err)
+			defer mgr.Close()
 
-	storage, err := mgr.Create("q")
-	require.NoError(t, err)
-	ctx := t.Context()
-	for range 10 {
-		_, err := storage.Append(ctx, []byte("payload"))
-		require.NoError(t, err)
+			storage, err := mgr.Create("q")
+			require.NoError(t, err)
+			ctx := t.Context()
+			for range 10 {
+				_, err := storage.Append(ctx, []byte("payload"))
+				require.NoError(t, err)
+			}
+			_, err = storage.Read(ctx, 0)
+			require.NoError(t, err)
+
+			var st metrics.StorageView
+			require.Eventually(t, func() bool {
+				var snap metrics.Snapshot
+				mgr.Collect(ctx, &snap)
+				st = snap.Storage
+				return st.UnflushedBytes == 0 && st.WALBytes > 0
+			}, time.Second, time.Millisecond)
+			require.Equal(t, 1, st.Queues)
+			require.Positive(t, st.Segments)
+			require.Positive(t, st.SizeBytes)
+			require.Positive(t, st.CacheLimit)
+			require.GreaterOrEqual(t, st.OffsetStoreBytes, int64(0))
+		})
 	}
-	_, err = storage.Read(ctx, 0)
-	require.NoError(t, err)
-
-	require.Eventually(t, func() bool {
-		var snap metrics.Snapshot
-		mgr.Collect(ctx, &snap)
-		return snap.Storage.PendingBytes == 0 && snap.Storage.FlushedBytes > 0
-	}, time.Second, time.Millisecond)
-
-	var snap metrics.Snapshot
-	mgr.Collect(ctx, &snap)
-	st := snap.Storage
-	require.Equal(t, 1, st.Queues)
-	require.Positive(t, st.Segments)
-	require.Positive(t, st.SizeBytes)
-	require.Positive(t, st.CacheLimit)
-	require.GreaterOrEqual(t, st.CommittedBytes, st.FlushedBytes)
-	require.GreaterOrEqual(t, st.FlushedBytes, st.PendingBytes)
-	require.Zero(t, st.PendingBytes)
-	require.GreaterOrEqual(t, st.OffsetStoreBytes, int64(0))
 }
 
 func TestFetchParkEvents(t *testing.T) {
@@ -367,13 +363,13 @@ func TestFetchParkEvents(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Counter("fetch_park_events").Load() == 1
+		return reg.Scope("q").Counter("fetch_parks").Load() == 1
 	}, time.Second, time.Millisecond)
-	require.EqualValues(t, 1, reg.Scope("q").Gauge("parked_fetch").Load())
+	require.EqualValues(t, 1, reg.Scope("q").Gauge("parked_fetches").Load())
 
 	require.ErrorIs(t, <-done, ErrNoData)
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Gauge("parked_fetch").Load() == 0
+		return reg.Scope("q").Gauge("parked_fetches").Load() == 0
 	}, time.Second, time.Millisecond)
 }
 

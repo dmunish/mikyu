@@ -26,10 +26,10 @@ func logQueueView(mutate ...func(*metrics.QueueView)) metrics.QueueView {
 		Name: "events",
 		Kind: "log",
 		Gauges: map[string]int64{
-			"messages": 1_234_567, "segments": 7, "size_bytes": 4096 << 20,
+			"segments": 7, "size_bytes": 4096 << 20,
 			"last_offset": 1_234_567, "min_offset": 0,
 		},
-		Rates:  metrics.Rates{AppendsPerSec: 42.4, ReadsPerSec: 12, BytesInPerSec: 1_572_864},
+		Rates:  map[string]float64{"records_in": 42.4, "records_out": 12, "bytes_in": 1_572_864},
 		Groups: []metrics.GroupView{{Name: "workers", Committed: 1_180_000, Lag: 54_567}},
 	}
 	return mutateQueue(q, mutate...)
@@ -42,10 +42,10 @@ func taskQueueView(mutate ...func(*metrics.QueueView)) metrics.QueueView {
 		Name: "jobs",
 		Kind: "task",
 		Gauges: map[string]int64{
-			"messages": 5000, "segments": 2, "size_bytes": 8192,
+			"segments": 2, "size_bytes": 8192, "last_offset": 5000,
+			"active": 120, "in_flight": 30, "scheduled": 90, "dead_letters": 2,
 		},
-		Rates: metrics.Rates{EnqueuesPerSec: 7, DequeuesPerSec: 6.6},
-		Tasks: metrics.TaskView{Active: 120, InFlight: 30, Scheduled: 90, DeadLetters: 2},
+		Rates: map[string]float64{"enqueues": 7, "dequeues": 6.6},
 		Spec:  spec.Spec{Task: spec.TaskSpec{MaxInFlight: &maxInFlight, MaxDeadLetters: &maxDead}},
 	}
 	return mutateQueue(q, mutate...)
@@ -64,10 +64,12 @@ func mutateQueue(q metrics.QueueView, mutate ...func(*metrics.QueueView)) metric
 func hot() metrics.QueueView {
 	return taskQueueView(func(q *metrics.QueueView) {
 		q.Name = "billing"
-		q.Gauges = map[string]int64{"messages": 91, "segments": 1, "size_bytes": 65536}
-		q.Rates = metrics.Rates{EnqueuesPerSec: 120, DequeuesPerSec: 118}
-		q.Tasks = metrics.TaskView{Active: 980, InFlight: 960, Scheduled: 20, DeadLetters: 17}
-		q.Backpressure.QueueFullEvents = 3
+		q.Gauges = map[string]int64{
+			"segments": 1, "size_bytes": 65536, "last_offset": 91,
+			"active": 980, "in_flight": 960, "scheduled": 20, "dead_letters": 17,
+		}
+		q.Rates = map[string]float64{"enqueues": 120, "dequeues": 118}
+		q.Counters = map[string]int64{"enqueue_rejections": 3}
 	})
 }
 
@@ -75,8 +77,8 @@ func hot() metrics.QueueView {
 func stale() metrics.QueueView {
 	return logQueueView(func(q *metrics.QueueView) {
 		q.Name = "audit"
-		q.Gauges = map[string]int64{"messages": 100, "segments": 1, "size_bytes": 1024, "last_offset": 100}
-		q.Rates = metrics.Rates{}
+		q.Gauges = map[string]int64{"segments": 1, "size_bytes": 1024, "last_offset": 100}
+		q.Rates = nil
 		q.Groups = []metrics.GroupView{{Name: "slow", Committed: 5, Lag: 95}}
 	})
 }
@@ -91,7 +93,6 @@ func fixtureSnapshot() metrics.Snapshot {
 			DataDir: "./data", Queues: 4, Segments: 11, SizeBytes: 4097 << 20, CacheLimit: 32 << 20,
 		},
 		Queues: []metrics.QueueView{logQueueView(), stale(), taskQueueView(), hot()},
-		Totals: metrics.TotalsView{Queues: 4, Messages: 1_239_571, Bytes: 4097 << 20},
 	}
 }
 
@@ -143,7 +144,7 @@ func colorOfLine(raw, substr string) string {
 
 // TestSummaryColumnContract is the invariant I5 test: a header change breaks it.
 func TestSummaryColumnContract(t *testing.T) {
-	assert.Equal(t, []string{"NAME", "MESSAGES", "SIZE", "APPENDS/s", "READS/s", "LAG", "STATE"}, logQueueHeaders)
+	assert.Equal(t, []string{"NAME", "RECORDS", "SIZE", "IN/s", "OUT/s", "LAG", "STATE"}, logQueueHeaders)
 	assert.Equal(t, []string{"NAME", "ACTIVE", "IN-FLIGHT", "SCHEDULED", "DEAD", "ENQ/s", "DEQ/s", "STATE"}, taskQueueHeaders)
 	assert.Equal(t, map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}, logQueueNumeric)
 	assert.Equal(t, map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}, taskQueueNumeric)
@@ -162,12 +163,12 @@ func TestSummaryGolden(t *testing.T) {
 		"○ mikyu",
 		"go1.27 · linux/amd64 · spec v1 · up 1h 23m",
 		"./data · 11 segments · 2026-09-26 12:00:00Z",
-		"   4      1.2M    4.0 GiB   ▲ 1.5 MiB/s ",
-		"QUEUES  MESSAGES  ON DISK  THROUGHPUT IN",
+		"   4      1.2M   4.0 GiB   ▲ 1.5 MiB/s ",
+		"QUEUES  RECORDS  ON DISK  THROUGHPUT IN",
 		"LOG QUEUES",
-		" NAME    MESSAGES  SIZE     APPENDS/s  READS/s  LAG     STATE ",
-		" audit        100  1.0 KiB          0        0  95.0 %  ○     ",
-		" events      1.2M  4.0 GiB         42       12   4.4 %  ●     ",
+		" NAME    RECORDS  SIZE     IN/s  OUT/s  LAG     STATE ",
+		" audit       100  1.0 KiB     0      0  95.0 %  ○     ",
+		" events     1.2M  4.0 GiB    42     12   4.4 %  ●     ",
 		"TASK QUEUES",
 		" NAME     ACTIVE  IN-FLIGHT  SCHEDULED  DEAD  ENQ/s  DEQ/s  STATE ",
 		" billing     980        960         20    17    120    118  ○     ",
@@ -207,7 +208,7 @@ func TestSummaryRichColorsState(t *testing.T) {
 	row := colorOfLine(raw, "4.4 %")
 	require.NotEmpty(t, row, "the healthy row must be present")
 	assert.Contains(t, row, "\x1b[")
-	assert.Equal(t, "│  events      1.2M  4.0 GiB         42       12   4.4 %  ●                  │",
+	assert.Equal(t, "│  events     1.2M  4.0 GiB    42     12   4.4 %  ●                          │",
 		ansi.Strip(row), "the rich row is the plain row inside a card")
 }
 
@@ -247,7 +248,7 @@ func TestSummaryDisabled(t *testing.T) {
 	out := render(t, snap, style.PlainTheme(), human.Formatter{})
 	assert.Equal(t, "○ mikyu · metrics are disabled on this node\n", out)
 	assert.NotContains(t, out, "LOG QUEUES")
-	assert.NotContains(t, out, "QUEUES  MESSAGES")
+	assert.NotContains(t, out, "QUEUES  RECORDS")
 }
 
 // TestSummaryNarrowWidth: a 60-column terminal is the narrow floor the layout

@@ -280,8 +280,8 @@ func TestParityMixedKinds(t *testing.T) {
 		jb, ok := snap.Queue("jobs")
 		require.True(t, ok, name+" Metrics jobs")
 		assert.Equal(t, "task", jb.Kind, name+" Metrics jobs")
-		assert.Contains(t, jb.Gauges, "parked_dequeue", name+" task queue keeps its own gauges")
-		assert.NotContains(t, jb.Gauges, "active", name+" task occupancy is a Tasks field, not a Gauges key")
+		assert.Contains(t, jb.Gauges, "parked_dequeues", name+" task queue keeps its own gauges")
+		assert.NotContains(t, jb.Gauges, "parked_fetches", name+" log gauges leak into a task queue")
 	}
 }
 

@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -73,8 +74,6 @@ func TestCollectorMergesScopes(t *testing.T) {
 	assert.EqualValues(t, 5, snap.Queues[0].Gauges["messages"])
 	assert.Equal(t, "b", snap.Queues[1].Name)
 	assert.EqualValues(t, 2, snap.Queues[1].Counters["appends"])
-	assert.Equal(t, 2, snap.Totals.Queues)
-	assert.EqualValues(t, 5, snap.Totals.Messages)
 }
 
 func TestCollectorRunsSources(t *testing.T) {
@@ -97,10 +96,10 @@ func TestCollectorRunsSources(t *testing.T) {
 func TestCollectorRatesSpanTicks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reg := NewRegistry(Config{})
-		scope := reg.Scope("q")
+		scope := reg.Scope(QueueScope("log", "q"))
 		c := New(reg, Config{Interval: time.Second, History: 10})
 
-		scope.Counter("appends").Add(10)
+		scope.Counter("records_in").Add(10)
 		c.Start(t.Context())
 		defer c.Stop()
 		synctest.Wait()
@@ -108,18 +107,18 @@ func TestCollectorRatesSpanTicks(t *testing.T) {
 		require.NoError(t, err)
 		firstQ, ok := first.Queue("q")
 		require.True(t, ok)
-		require.Zero(t, firstQ.Rates.AppendsPerSec, "the first tick has no baseline")
+		require.Empty(t, firstQ.Rates, "the first tick has no baseline")
 
-		scope.Counter("appends").Add(20)
+		scope.Counter("records_in").Add(20)
 		synctest.Sleep(time.Second)
 		synctest.Wait()
-		scope.Counter("appends").Add(500) // between ticks: must not show up as a rate yet
+		scope.Counter("records_in").Add(500) // between ticks: must not show up as a rate yet
 		polled, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
 		q, ok := polled.Queue("q")
 		require.True(t, ok)
-		assert.InDelta(t, 20, q.Rates.AppendsPerSec, 1e-9)
-		assert.EqualValues(t, 530, q.Counters["appends"], "counters are always current")
+		assert.InDelta(t, 20, q.Rates["records_in"], 1e-9)
+		assert.EqualValues(t, 530, q.Counters["records_in"], "counters are always current")
 	})
 }
 
@@ -128,19 +127,19 @@ func TestCollectorRatesSpanTicks(t *testing.T) {
 func TestCollectorRecentEventsAgeOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reg := NewRegistry(Config{})
-		scope := reg.Scope("q")
+		scope := reg.Scope(QueueScope("task", "q"))
 		c := New(reg, Config{Interval: time.Second, History: 300})
 		c.Start(t.Context())
 		defer c.Stop()
 		synctest.Wait()
 
-		scope.Counter("queue_full_events").Inc()
+		scope.Counter("enqueue_rejections").Inc()
 		synctest.Sleep(time.Second)
 		synctest.Wait()
 		snap, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
 		q, _ := snap.Queue("q")
-		assert.EqualValues(t, 1, q.Recent["queue_full_events"])
+		assert.EqualValues(t, 1, q.Recent["enqueue_rejections"])
 		assert.InDelta(t, 1, snap.RecentSec, 1e-9)
 
 		synctest.Sleep(HealthWindow + time.Second)
@@ -148,53 +147,54 @@ func TestCollectorRecentEventsAgeOut(t *testing.T) {
 		snap, err = c.Snapshot(t.Context())
 		require.NoError(t, err)
 		q, _ = snap.Queue("q")
-		assert.Zero(t, q.Recent["queue_full_events"], "an event older than the window has aged out")
-		assert.EqualValues(t, 1, q.Counters["queue_full_events"])
+		assert.Zero(t, q.Recent["enqueue_rejections"], "an event older than the window has aged out")
+		assert.EqualValues(t, 1, q.Counters["enqueue_rejections"])
 		assert.InDelta(t, HealthWindow.Seconds(), snap.RecentSec, 1e-9)
 	})
 }
 
+// TestMergeScopesTaskGauges: task occupancy lands in Gauges once, and the typed view reads it from there.
 func TestMergeScopesTaskGauges(t *testing.T) {
 	reg := NewRegistry(Config{})
-	scope := reg.Scope("jobs")
+	scope := reg.Scope(QueueScope("task", "jobs"))
 	scope.Gauge("active").Set(3)
 	scope.Gauge("in_flight").Set(1)
 	scope.Gauge("scheduled").Set(2)
 	scope.Gauge("dead_letters").Set(2)
-	scope.Gauge("parked_dequeue").Set(1)
 
 	c := New(reg, Config{Interval: time.Hour})
 	snap, err := c.Snapshot(t.Context())
 	require.NoError(t, err)
-	qv, ok := snap.Queue("jobs")
+	qv, ok := snap.QueueOf("task", "jobs")
 	require.True(t, ok)
-	assert.EqualValues(t, 3, qv.Tasks.Active)
-	assert.EqualValues(t, 1, qv.Tasks.InFlight)
-	assert.EqualValues(t, 2, qv.Tasks.Scheduled)
-	assert.EqualValues(t, 2, qv.Tasks.DeadLetters)
-	assert.EqualValues(t, 1, qv.Gauges["parked_dequeue"])
-	for _, name := range []string{"active", "in_flight", "scheduled", "dead_letters"} {
-		assert.NotContains(t, qv.Gauges, name)
-	}
-}
-
-func TestMergeScopesPartialTaskGauges(t *testing.T) {
-	reg := NewRegistry(Config{})
-	reg.Scope("jobs").Gauge("active").Set(4)
-
-	c := New(reg, Config{Interval: time.Hour})
-	snap, err := c.Snapshot(t.Context())
-	require.NoError(t, err)
-	qv, ok := snap.Queue("jobs")
-	require.True(t, ok)
-	assert.EqualValues(t, 4, qv.Tasks.Active)
-	assert.Zero(t, qv.Tasks.InFlight)
-	assert.Zero(t, qv.Tasks.CheckpointLag)
+	assert.Equal(t, TaskView{Active: 3, InFlight: 1, Scheduled: 2, DeadLetters: 2}, qv.Tasks())
+	assert.EqualValues(t, 3, qv.Gauges["active"])
 
 	data, err := json.Marshal(qv)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `"active":4`)
-	assert.NotContains(t, string(data), `"in_flight":4`)
+	assert.Equal(t, 1, strings.Count(string(data), `"active":3`), "one representation per reading")
+}
+
+// TestCollectorDropsRowsOfTheOtherKind: the engine registers every instrument under both kinds; a queue keeps only its own.
+func TestCollectorDropsRowsOfTheOtherKind(t *testing.T) {
+	reg := NewRegistry(Config{})
+	logScope := reg.Scope(QueueScope("log", "events"))
+	logScope.Counter("records_in").Add(5)
+	logScope.Gauge("parked_dequeues").Set(0)
+	logScope.Counter("experimental").Inc()
+	taskScope := reg.Scope(QueueScope("task", "jobs"))
+	taskScope.Gauge("parked_fetches").Set(0)
+	taskScope.Counter("enqueue_rejections").Add(2)
+
+	snap, err := New(reg, Config{Interval: time.Hour}).Snapshot(t.Context())
+	require.NoError(t, err)
+	events, _ := snap.QueueOf("log", "events")
+	jobs, _ := snap.QueueOf("task", "jobs")
+	assert.EqualValues(t, 5, events.Counters["records_in"])
+	assert.NotContains(t, events.Gauges, "parked_dequeues")
+	assert.EqualValues(t, 1, events.Counters["experimental"], "a key outside the table is kept for the snapshot")
+	assert.NotContains(t, jobs.Gauges, "parked_fetches")
+	assert.EqualValues(t, 2, jobs.Backpressure().EnqueueRejections)
 }
 
 // cpuSource reports a fixed GOMAXPROCS and a cumulative CPU time the test advances.
@@ -248,37 +248,12 @@ func TestCPUCores(t *testing.T) {
 	assert.Zero(t, cpuCores(&prev, snap(time.Second, 9)), "a counter that went back")
 }
 
-// TestCollectorFillsTaskFlowControlViews: the task driver's counters reach the typed
-// views that health and the UI read, not only the raw counter map.
-func TestCollectorFillsTaskFlowControlViews(t *testing.T) {
-	reg := NewRegistry(Config{})
-	scope := reg.Scope(QueueScope("task", "jobs"))
-	scope.Counter("queue_full_events").Add(2)
-	scope.Counter("retry_budget_drops").Add(3)
-	scope.Counter("dequeue_park_events").Add(4)
-	scope.Gauge("parked_dequeue").Set(1)
-	src := SourceFunc(func(_ context.Context, dst *Snapshot) {
-		dst.Queues = append(dst.Queues, QueueView{Name: "jobs", Kind: "task"})
-	})
-	c := New(reg, Config{Interval: time.Hour}, src)
-
-	snap, err := c.Snapshot(t.Context())
-	require.NoError(t, err)
-	q, ok := snap.QueueOf("task", "jobs")
-	require.True(t, ok)
-	assert.EqualValues(t, 2, q.Backpressure.QueueFullEvents)
-	assert.EqualValues(t, 3, q.Backpressure.RetryBudgetDrops)
-	assert.EqualValues(t, 4, q.Consumers.DequeueParkEvents)
-	assert.EqualValues(t, 4, q.Backpressure.ConsumerParks)
-	assert.EqualValues(t, 1, q.Consumers.ParkedDequeue)
-}
-
 // TestCollectorKeepsKindsApart: scopes match views by kind and name, never by name alone.
 func TestCollectorKeepsKindsApart(t *testing.T) {
 	reg := NewRegistry(Config{})
-	reg.Prefixed("log").Scope("x").Counter("appends").Add(7)
-	reg.Prefixed("task").Scope("x").Counter("appends").Add(2)
-	reg.Prefixed("task").Scope("orphan").Counter("queue_faults").Inc()
+	reg.Prefixed("log").Scope("x").Counter("records_in").Add(7)
+	reg.Prefixed("task").Scope("x").Counter("records_in").Add(2)
+	reg.Prefixed("task").Scope("orphan").Counter("faults").Inc()
 	src := SourceFunc(func(_ context.Context, dst *Snapshot) {
 		dst.Queues = append(dst.Queues, QueueView{Name: "x", Kind: "task"}, QueueView{Name: "x", Kind: "log"})
 	})
@@ -288,11 +263,11 @@ func TestCollectorKeepsKindsApart(t *testing.T) {
 	require.NoError(t, err)
 	logView, _ := snap.QueueOf("log", "x")
 	taskView, _ := snap.QueueOf("task", "x")
-	assert.EqualValues(t, 7, logView.Counters["appends"])
-	assert.EqualValues(t, 2, taskView.Counters["appends"])
+	assert.EqualValues(t, 7, logView.Counters["records_in"])
+	assert.EqualValues(t, 2, taskView.Counters["records_in"])
 	orphan, ok := snap.QueueOf("task", "orphan")
 	require.True(t, ok, "a scope with no source view still reports under its own kind")
-	assert.EqualValues(t, 1, orphan.Counters["queue_faults"])
+	assert.EqualValues(t, 1, orphan.Counters["faults"])
 	first, _ := snap.Queue("x")
 	assert.Equal(t, "log", first.Kind, "a shared name resolves log-first")
 }

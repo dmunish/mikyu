@@ -77,9 +77,8 @@ func fullSnapshot() Snapshot {
 			CacheLimit:       32 << 20,
 			CacheHits:        1_200_000,
 			CacheMisses:      2300,
-			CommittedBytes:   12_300_000,
-			FlushedBytes:     12_200_000,
-			PendingBytes:     64 << 10,
+			WALBytes:         12_300_000,
+			UnflushedBytes:   64 << 10,
 			OffsetStoreBytes: 4096,
 		},
 		Queues: []QueueView{{
@@ -88,9 +87,9 @@ func fullSnapshot() Snapshot {
 			Spec:      builtin,
 			Derived:   builtin,
 			Effective: builtin,
-			Counters:  map[string]int64{"appends": 1_200_000, "reads": 800_000},
-			Gauges:    map[string]int64{"messages": 1_200_000, "segments": 10, "size_bytes": 200 << 20},
-			Rates:     Rates{AppendsPerSec: 1200, ReadsPerSec: 800, BytesInPerSec: 12 << 20, BytesOutPerSec: 8 << 20},
+			Counters:  map[string]int64{"records_in": 1_200_000, "records_out": 800_000, "wal_block_events": 3},
+			Gauges:    map[string]int64{"last_offset": 1_200_000, "segments": 10, "size_bytes": 200 << 20, "in_flight_appends": 8},
+			Rates:     map[string]float64{"records_in": 1200, "records_out": 800, "bytes_in": 12 << 20, "bytes_out": 8 << 20},
 			Histograms: map[string]HistogramView{
 				"append_duration": {
 					Bounds: []float64{1e-4, 1e-3, 1e-2},
@@ -105,15 +104,11 @@ func fullSnapshot() Snapshot {
 					Max:    1e-2,
 				},
 			},
-			Producers:    ProducerView{InFlight: 8, BlockedOnWAL: 0, BlockEvents: 3},
-			Consumers:    ConsumerView{InFlight: 4, ParkedFetch: 2, FetchParkEvents: 42},
-			Backpressure: BackpressureView{WALChannelFill: 0.003, WALByteFill: 0.0006, ProducerBlocks: 5, ConsumerParks: 42},
 			Groups: []GroupView{
 				{Name: "analytics", Committed: 999_800, Lag: 200},
 				{Name: "alerts", Committed: 999_950, Lag: 50},
 			},
 		}},
-		Totals: TotalsView{Queues: 1, Messages: 1_200_000, Bytes: 200 << 20},
 	}
 }
 

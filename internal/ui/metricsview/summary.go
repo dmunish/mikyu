@@ -25,7 +25,7 @@ const (
 // Column headers are stable literal strings: scripts grep them, so changing one
 // is a visible break rather than a quiet reformat.
 var (
-	logQueueHeaders  = []string{"NAME", "MESSAGES", "SIZE", "APPENDS/s", "READS/s", "LAG", "STATE"}
+	logQueueHeaders  = []string{"NAME", "RECORDS", "SIZE", "IN/s", "OUT/s", "LAG", "STATE"}
 	taskQueueHeaders = []string{"NAME", "ACTIVE", "IN-FLIGHT", "SCHEDULED", "DEAD", "ENQ/s", "DEQ/s", "STATE"}
 )
 
@@ -68,18 +68,19 @@ func header(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int) 
 
 // statBand renders the four headline numbers for the whole node.
 func statBand(snap metrics.Snapshot, t style.Theme, f human.Formatter) string {
-	ingest := 0.0
+	ingest, records := 0.0, int64(0)
 	for _, q := range snap.Queues {
-		ingest += q.Rates.BytesInPerSec
+		ingest += q.Rates["bytes_in"]
+		records += q.Records()
 	}
 	flow := style.Stat{Value: f.Rate(ingest), Label: "throughput in"}
 	if ingest > 0 && !f.Raw {
 		flow.Value, flow.Color = "▲ "+flow.Value, t.Ok
 	}
 	return t.StatBand([]style.Stat{
-		{Value: f.Count(int64(snap.Totals.Queues)), Label: "queues"},
-		{Value: f.Count(int64(snap.Totals.Messages)), Label: "messages"},
-		{Value: f.Bytes(snap.Totals.Bytes), Label: "on disk"},
+		{Value: f.Count(int64(snap.Storage.Queues)), Label: "queues"},
+		{Value: f.Count(records), Label: "records"},
+		{Value: f.Bytes(snap.Storage.SizeBytes), Label: "on disk"},
 		flow,
 	})
 }
@@ -101,23 +102,24 @@ func summaryQueueCard(snap metrics.Snapshot, t style.Theme, f human.Formatter, w
 func queueRow(q metrics.QueueView, t style.Theme, f human.Formatter, kind queueKind) []string {
 	state := stateCell(t, metrics.QueueHealth(q))
 	if kind == kindTask {
+		tasks := q.Tasks()
 		return []string{
 			q.Name,
-			f.Count(q.Tasks.Active),
-			f.Count(q.Tasks.InFlight),
-			f.Count(q.Tasks.Scheduled),
-			f.Count(q.Tasks.DeadLetters),
-			rate(q.Rates.EnqueuesPerSec, f),
-			rate(q.Rates.DequeuesPerSec, f),
+			f.Count(tasks.Active),
+			f.Count(tasks.InFlight),
+			f.Count(tasks.Scheduled),
+			f.Count(tasks.DeadLetters),
+			rate(q.Rates["enqueues"], f),
+			rate(q.Rates["dequeues"], f),
 			state,
 		}
 	}
 	return []string{
 		q.Name,
-		f.Count(q.Messages()),
+		f.Count(q.Records()),
 		f.Bytes(q.SizeBytes()),
-		rate(q.Rates.AppendsPerSec, f),
-		rate(q.Rates.ReadsPerSec, f),
+		rate(q.Rates["records_in"], f),
+		rate(q.Rates["records_out"], f),
 		lagCell(q, f),
 		state,
 	}

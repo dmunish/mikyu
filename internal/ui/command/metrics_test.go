@@ -45,11 +45,10 @@ func fixedMetricsSnapshot() mikyu.Metrics {
 		Queues: []metrics.QueueView{{
 			Name:      "events",
 			Kind:      "log",
-			Gauges:    map[string]int64{"messages": 3, "segments": 1, "size_bytes": 1024},
-			Rates:     metrics.Rates{AppendsPerSec: 2},
+			Gauges:    map[string]int64{"last_offset": 3, "segments": 1, "size_bytes": 1024},
+			Rates:     map[string]float64{"records_in": 2},
 			Effective: spec.Spec{Storage: spec.StorageSpec{MaxSegment: &maxSegment}},
 		}},
-		Totals: metrics.TotalsView{Queues: 1, Messages: 3, Bytes: 1024},
 	}
 }
 
@@ -93,7 +92,7 @@ func TestMetricsJSONRoundTrip(t *testing.T) {
 
 	var got mikyu.Metrics
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
-	assert.GreaterOrEqual(t, got.Totals.Queues, 1)
+	assert.GreaterOrEqual(t, got.Storage.Queues, 1)
 	_, ok := got.Queue("events")
 	assert.True(t, ok)
 }
