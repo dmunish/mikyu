@@ -30,7 +30,7 @@ func logQueueView(mutate ...func(*metrics.QueueView)) metrics.QueueView {
 			"last_offset": 1_234_567, "min_offset": 0,
 		},
 		Rates:  map[string]float64{"records_in": 42.4, "records_out": 12, "bytes_in": 1_572_864},
-		Groups: []metrics.GroupView{{Name: "workers", Committed: 1_180_000, Lag: 54_567}},
+		Groups: []metrics.GroupView{{Name: "workers", Committed: 1_180_000, Lag: 54_567, TimeLag: 2 * time.Second}},
 	}
 	return mutateQueue(q, mutate...)
 }
@@ -73,13 +73,13 @@ func hot() metrics.QueueView {
 	})
 }
 
-// stale is a log queue whose only consumer is far behind.
+// stale is a log queue whose only consumer stopped committing hours ago.
 func stale() metrics.QueueView {
 	return logQueueView(func(q *metrics.QueueView) {
 		q.Name = "audit"
 		q.Gauges = map[string]int64{"segments": 1, "size_bytes": 1024, "last_offset": 100}
 		q.Rates = nil
-		q.Groups = []metrics.GroupView{{Name: "slow", Committed: 5, Lag: 95}}
+		q.Groups = []metrics.GroupView{{Name: "slow", Committed: 5, Lag: 95, TimeLag: 3 * time.Hour, Trend: metrics.TrendStalled}}
 	})
 }
 
@@ -166,9 +166,9 @@ func TestSummaryGolden(t *testing.T) {
 		"   4      1.2M   4.0 GiB   ▲ 1.5 MiB/s ",
 		"QUEUES  RECORDS  ON DISK  THROUGHPUT IN",
 		"LOG QUEUES",
-		" NAME    RECORDS  SIZE     IN/s  OUT/s  LAG     STATE ",
-		" audit       100  1.0 KiB     0      0  95.0 %  ○     ",
-		" events     1.2M  4.0 GiB    42     12   4.4 %  ●     ",
+		" NAME    RECORDS  SIZE     IN/s  OUT/s  LAG  STATE ",
+		" audit       100  1.0 KiB     0      0   3h  ◐     ",
+		" events     1.2M  4.0 GiB    42     12   2s  ●     ",
 		"TASK QUEUES",
 		" NAME     ACTIVE  IN-FLIGHT  READY  DEAD  ENQ/s  DEQ/s  STATE ",
 		" billing     980        960     20    17    120    118  ○     ",
@@ -180,8 +180,8 @@ func TestSummaryGolden(t *testing.T) {
 // TestSummaryStateGlyphsFollowHealth ties each STATE cell to its queue's health.
 func TestSummaryStateGlyphsFollowHealth(t *testing.T) {
 	out := render(t, fixtureSnapshot(), style.PlainTheme(), human.Formatter{})
-	assert.Contains(t, out, "95.0 %  ○", "95% of the retained range unread is critical")
-	assert.Contains(t, out, "4.4 %  ●", "4% lag on a quiet queue is healthy")
+	assert.Contains(t, out, "3h  ◐", "a stalled group degrades its queue")
+	assert.Contains(t, out, "2s  ●", "a group seconds behind is healthy")
 	assert.Contains(t, out, "17    120    118  ○", "dead letters plus a saturated bound is critical")
 	assert.Contains(t, out, "2      7      7  ◐", "dead letters alone is degraded")
 	assert.Contains(t, out, "○ mikyu", "the node takes its worst queue's state")
@@ -205,10 +205,10 @@ func TestSummaryRichColorsState(t *testing.T) {
 	raw := richRender(t, fixtureSnapshot(), human.Formatter{})
 	require.Contains(t, raw, "\x1b[", "a truecolor profile keeps the escapes")
 
-	row := colorOfLine(raw, "4.4 %")
+	row := colorOfLine(raw, "events")
 	require.NotEmpty(t, row, "the healthy row must be present")
 	assert.Contains(t, row, "\x1b[")
-	assert.Equal(t, "│  events     1.2M  4.0 GiB    42     12   4.4 %  ●                          │",
+	assert.Equal(t, "│  events     1.2M  4.0 GiB    42     12   2s  ●                             │",
 		ansi.Strip(row), "the rich row is the plain row inside a card")
 }
 
@@ -237,7 +237,7 @@ func TestSummaryRawModeIsGreppable(t *testing.T) {
 	assert.NotContains(t, out, "MiB", "byte counts are bare integers")
 	assert.NotContains(t, out, "▲", "the flow glyph is decoration and stays out of a pipe")
 	assert.Contains(t, out, "4294967296", "4 GiB as a plain integer")
-	assert.Contains(t, out, "54567", "lag is the absolute count, not a ratio")
+	assert.Contains(t, out, " 10800 ", "time lag is bare seconds")
 	assert.Contains(t, out, "up 4980", "uptime is seconds, not 1h 23m")
 }
 

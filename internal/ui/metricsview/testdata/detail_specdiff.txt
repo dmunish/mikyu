@@ -13,8 +13,8 @@ BACKPRESSURE
 wal slots  ▏··········  0.0 %
 wal unflushed 0 B
 CONSUMER GROUPS
- NAME     COMMITTED  LAG    
- workers       1.2M  54,567 
+ NAME     COMMITTED  LAG     TIME LAG  TREND 
+ workers       1.2M  54,567        2s  -     
 ◐ jobs · task · degraded
 THROUGHPUT
 enqueues/s 7    acks/s     0

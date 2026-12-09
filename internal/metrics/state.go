@@ -47,7 +47,8 @@ const (
 //	recent dead_lettered                     > 0
 //	recent dead_letters_dropped                        > 0
 //	wal_blocked_producers                    > 0
-//	log queue: group lag / retained range    > 0.5     > 0.9
+//	log queue: group stalled / falling behind any
+//	log queue: group retention share         > 0.5     > 0.9
 //	log queue: group committed < min_offset            any
 //	task queue: dead_letters                 > 0
 //	task queue: active / max_in_flight       >= 0.8    >= 0.95
@@ -60,6 +61,12 @@ const (
 //	gc.pause.p99_ms                       > 10     > 50
 //	process.cpu_cores / gomaxprocs        > 0.8    > 0.95
 //	process.open_fds / max_fds            >= 0.8   >= 0.95
+//
+// A group's lag grades on its trend over the health window, not its size, since
+// a healthy lag scales with throughput: a group with records waiting and no commit
+// in the window is stalled, and one whose lag grew in records and in time is
+// falling behind. Its size only matters against retention (RetentionShare), where
+// the group is about to lose records it has not read.
 //
 // Event counters grade on Recent, their increase over the last HealthWindow, so an
 // event degrades its queue for a minute rather than until the node restarts. A
@@ -149,40 +156,37 @@ func (q QueueView) Lease() time.Duration {
 	return q.Effective.Task.Lease.Duration()
 }
 
-// LagRatio is the worst consumer-group lag as a fraction of the records the queue retains.
-func (q QueueView) LagRatio() float64 {
-	worst := 0.0
+// RetentionShare is how near retention is to deleting a group's oldest unread record, by age or by size; 0 when unbounded.
+func (q QueueView) RetentionShare(g GroupView) float64 {
+	share := 0.0
+	if age := q.Effective.Retention.MaxAge; age != nil && age.Duration() > 0 {
+		share = fraction(g.TimeLag.Seconds(), age.Duration().Seconds())
+	}
+	if b := q.Effective.Retention.MaxBytes; b != nil && *b > 0 {
+		share = max(share, fraction(float64(g.Lag), float64(q.LastOffset()-q.MinOffset())))
+	}
+	return share
+}
+
+// MaxTimeLag is the age of the oldest record any consumer group has not committed.
+func (q QueueView) MaxTimeLag() time.Duration {
+	var worst time.Duration
 	for _, g := range q.Groups {
-		if r := q.groupLagRatio(g); r > worst {
-			worst = r
-		}
+		worst = max(worst, g.TimeLag)
 	}
 	return worst
 }
 
-// groupLagRatio is one group's unread share of the retained range; a share past
-// the whole range means retention already removed records the group never read.
-func (q QueueView) groupLagRatio(g GroupView) float64 {
-	return fraction(float64(g.Lag), float64(q.LastOffset()-q.MinOffset()))
-}
-
-// MaxLag is the largest absolute consumer-group lag across the queue's groups.
-func (q QueueView) MaxLag() uint64 {
-	var max uint64
-	for _, g := range q.Groups {
-		if g.Lag > max {
-			max = g.Lag
-		}
-	}
-	return max
-}
-
-// GroupHealth grades a group by its unread share of the retained range; a group retention already passed is critical.
+// GroupHealth grades a group by its trend and by how close retention is to deleting what it has not read.
 func GroupHealth(q QueueView, g GroupView) Health {
 	if g.Committed < uint64(q.MinOffset()) {
 		return HealthCritical
 	}
-	return above(q.groupLagRatio(g), lagWarn, lagCrit)
+	h := above(q.RetentionShare(g), lagWarn, lagCrit)
+	if g.Trend == TrendStalled || g.Trend == TrendFallingBehind {
+		h = worst(h, HealthWarn)
+	}
+	return h
 }
 
 // QueueHealth derives one queue's state from a single snapshot; the collector has already folded the history it needs into Recent.
@@ -213,7 +217,7 @@ func NodeHealth(s Snapshot) Health {
 	h = worst(h, above(s.GC.Pause.P99Ms, pauseWarnMs, pauseCritMs))
 	h = worst(h, above(fraction(s.Process.CPUCores, float64(s.Runtime.GOMAXPROCS)), cpuWarn, cpuCrit))
 	h = worst(h, atOrAbove(fraction(float64(s.Process.OpenFDs), float64(s.Process.MaxFDs)), fdWarn, fdCrit))
-	for _, q := range s.Queues {
+	for q := range s.ResolveQueues() {
 		h = worst(h, QueueHealth(q))
 	}
 	return h

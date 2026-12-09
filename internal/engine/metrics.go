@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"time"
 
 	"github.com/dmunish/mikyu/internal/metrics"
@@ -142,13 +143,36 @@ func (q *Queue) queueViewLocked() metrics.QueueView {
 	}
 	if q.offsets != nil {
 		qv.Groups = q.offsets.Groups(q.name)
+		now := time.Now()
 		for i := range qv.Groups {
-			if q.publishedOffset > qv.Groups[i].Committed {
-				qv.Groups[i].Lag = q.publishedOffset - qv.Groups[i].Committed
+			g := &qv.Groups[i]
+			if q.publishedOffset > g.Committed {
+				g.Lag = q.publishedOffset - g.Committed
+				g.TimeLag = q.timeLagLocked(g.Committed, now)
 			}
 		}
 	}
 	return qv
+}
+
+// timeLagLocked is the age of the oldest record a group has not committed: the
+// record at its committed offset, or the oldest retained one when retention has
+// passed it. It is 0 when that record cannot be read. The caller must hold q.mu.
+func (q *Queue) timeLagLocked(committed uint64, now time.Time) time.Duration {
+	off := max(committed, q.minOffset)
+	seg, err := q.locateSegmentLocked(off)
+	if err != nil {
+		return 0
+	}
+	pos, _, err := seg.readIndexEntry(off)
+	if err != nil {
+		return 0
+	}
+	var ts [8]byte
+	if !seg.readBytes(ts[:], pos+offTS) {
+		return 0
+	}
+	return max(0, now.Sub(time.Unix(0, int64(binary.BigEndian.Uint64(ts[:])))))
 }
 
 // onDiskSizeLocked sums the written bytes of every open segment. The caller

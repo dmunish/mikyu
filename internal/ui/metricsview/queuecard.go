@@ -170,8 +170,7 @@ func backpressureSection(q metrics.QueueView, t style.Theme, f human.Formatter, 
 	return strings.Join(nonEmpty(lines), "\n")
 }
 
-// groupsSection renders the consumer-group table, the lag cell colored by the
-// lag health thresholds.
+// groupsSection renders the consumer-group table, the time-lag cell colored by the group's health.
 func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string {
 	if len(q.Groups) == 0 {
 		return ""
@@ -181,14 +180,24 @@ func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string
 		rows = append(rows, []string{
 			g.Name,
 			f.Count(int64(g.Committed)),
-			t.Paint(HealthColor(t, metrics.GroupHealth(q, g))).Render(f.Count(int64(g.Lag))),
+			f.Count(int64(g.Lag)),
+			t.Paint(HealthColor(t, metrics.GroupHealth(q, g))).Render(f.Duration(g.TimeLag)),
+			trendLabel(g.Trend),
 		})
 	}
-	headers := []string{"NAME", "COMMITTED", "LAG"}
-	numeric := map[int]bool{1: true, 2: true}
+	headers := []string{"NAME", "COMMITTED", "LAG", "TIME LAG", "TREND"}
+	numeric := map[int]bool{1: true, 2: true, 3: true}
 	return strings.Join(nonEmpty([]string{
 		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric),
 	}), "\n")
+}
+
+// trendLabel renders a group trend in words; an unjudged trend is a dash.
+func trendLabel(trend metrics.GroupTrend) string {
+	if trend == "" {
+		return "-"
+	}
+	return strings.ReplaceAll(string(trend), "_", " ")
 }
 
 // leasesSection renders the task occupancy: live counts plus the scheduler heap.

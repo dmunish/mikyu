@@ -414,6 +414,7 @@ func (e exposition) queueGroups(queues []QueueView) {
 			labels := append(queueLabels(q), [2]string{"group", g.Name})
 			e.series("mikyu_queue_group_committed", "Next offset a consumer group will read.", dto.MetricType_GAUGE, float64(g.Committed), labels...)
 			e.series("mikyu_queue_group_lag", "Published records a consumer group has not committed.", dto.MetricType_GAUGE, float64(g.Lag), labels...)
+			e.series("mikyu_queue_group_time_lag_seconds", "Age of the oldest record a consumer group has not committed.", dto.MetricType_GAUGE, g.TimeLag.Seconds(), labels...)
 		}
 	}
 }

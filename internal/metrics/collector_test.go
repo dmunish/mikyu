@@ -271,3 +271,41 @@ func TestCollectorKeepsKindsApart(t *testing.T) {
 	first, _ := snap.Queue("x")
 	assert.Equal(t, "log", first.Kind, "a shared name resolves log-first")
 }
+
+// TestGroupTrends: a group is judged against its position at the start of the
+// window, and only once the window is long enough to judge.
+func TestGroupTrends(t *testing.T) {
+	at := time.Unix(1000, 0)
+	base := Snapshot{Timestamp: at, Queues: []QueueView{{Name: "q", Kind: "log", Groups: []GroupView{
+		{Name: "idle", Committed: 10, Lag: 0},
+		{Name: "stuck", Committed: 10, Lag: 5, TimeLag: time.Second},
+		{Name: "losing", Committed: 10, Lag: 5, TimeLag: time.Second},
+		{Name: "coping", Committed: 10, Lag: 5, TimeLag: time.Second},
+	}}}}
+	next := func(window time.Duration) Snapshot {
+		return Snapshot{Timestamp: at.Add(window), Queues: []QueueView{{Name: "q", Kind: "log", Groups: []GroupView{
+			{Name: "idle", Committed: 10, Lag: 0},
+			{Name: "stuck", Committed: 10, Lag: 7, TimeLag: time.Minute},
+			{Name: "losing", Committed: 20, Lag: 9, TimeLag: 2 * time.Second},
+			{Name: "coping", Committed: 20, Lag: 9, TimeLag: time.Second},
+			{Name: "new", Committed: 1, Lag: 1},
+		}}}}
+	}
+
+	snap := next(HealthWindow)
+	computeRecent(&base, &snap)
+	trends := map[string]GroupTrend{}
+	for _, g := range snap.Queues[0].Groups {
+		trends[g.Name] = g.Trend
+	}
+	assert.Equal(t, map[string]GroupTrend{
+		"idle": TrendKeepingUp, "stuck": TrendStalled, "losing": TrendFallingBehind,
+		"coping": TrendKeepingUp, "new": "",
+	}, trends)
+
+	short := next(time.Second)
+	computeRecent(&base, &short)
+	for _, g := range short.Queues[0].Groups {
+		assert.Empty(t, g.Trend, "a one-second window judges nothing")
+	}
+}

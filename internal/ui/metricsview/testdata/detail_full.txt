@@ -1,7 +1,7 @@
 ○ mikyu
 go1.27 · linux/amd64 · spec v1 · up 1h 23m
 ./data · 11 segments · 2026-09-26 12:00:00Z
-○ audit · log · critical
+◐ audit · log · degraded
 THROUGHPUT
 records in/s      0    bytes in      0 B/s
 records out/s     0    bytes out     0 B/s
@@ -13,8 +13,8 @@ BACKPRESSURE
 wal slots  ▏··········  0.0 %
 wal unflushed 0 B
 CONSUMER GROUPS
- NAME  COMMITTED  LAG 
- slow          5   95 
+ NAME  COMMITTED  LAG  TIME LAG  TREND   
+ slow          5   95        3h  stalled 
 ○ billing · task · critical
 THROUGHPUT
 enqueues/s 120    acks/s       0
@@ -43,8 +43,8 @@ BACKPRESSURE
 wal slots  ▏··········  0.0 %
 wal unflushed 0 B
 CONSUMER GROUPS
- NAME     COMMITTED  LAG    
- workers       1.2M  54,567 
+ NAME     COMMITTED  LAG     TIME LAG  TREND 
+ workers       1.2M  54,567        2s  -     
 ◐ jobs · task · degraded
 THROUGHPUT
 enqueues/s 7    acks/s     0

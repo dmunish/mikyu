@@ -292,10 +292,22 @@ func (q QueueView) Tasks() TaskView {
 
 // GroupView is a consumer group's committed position and how far it trails the log.
 type GroupView struct {
-	Name      string `json:"name"`
-	Committed uint64 `json:"committed"` // the next offset the group will read
-	Lag       uint64 `json:"lag"`       // published records the group has not committed
+	Name      string        `json:"name"`
+	Committed uint64        `json:"committed"`       // the next offset the group will read
+	Lag       uint64        `json:"lag"`             // published records the group has not committed
+	TimeLag   time.Duration `json:"time_lag"`        // age of the oldest record the group has not committed; 0 when caught up
+	Trend     GroupTrend    `json:"trend,omitempty"` // how the group moved over the health window
 }
+
+// GroupTrend classifies a consumer group's progress over the health window, the way Burrow does.
+type GroupTrend string
+
+// Group trends; an empty trend means the window is too short to judge.
+const (
+	TrendKeepingUp     GroupTrend = "keeping_up"     // caught up, or lag not growing
+	TrendFallingBehind GroupTrend = "falling_behind" // committing, but lag grew in records and in time
+	TrendStalled       GroupTrend = "stalled"        // records waiting and no commit in the window
+)
 
 // IterQueues yields each queue view in name order, log before task on a shared name.
 func (s Snapshot) IterQueues() iter.Seq[QueueView] {

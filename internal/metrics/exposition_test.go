@@ -366,11 +366,12 @@ func TestExpositionLockFamiliesOmittedWhenIdle(t *testing.T) {
 // TestExpositionGroupSeries: consumer groups carry queue and group labels.
 func TestExpositionGroupSeries(t *testing.T) {
 	snap := goldenSnapshot()
-	snap.Queues[0].Groups = []GroupView{{Name: "analytics", Committed: 900, Lag: 100}}
+	snap.Queues[0].Groups = []GroupView{{Name: "analytics", Committed: 900, Lag: 100, TimeLag: 2500 * time.Millisecond}}
 	out := renderCollector(t, snap, CollectOptions{PerQueue: true})
 
 	assert.Contains(t, out, `mikyu_queue_group_committed{group="analytics",kind="log",queue="events"} 900`)
 	assert.Contains(t, out, `mikyu_queue_group_lag{group="analytics",kind="log",queue="events"} 100`)
+	assert.Contains(t, out, `mikyu_queue_group_time_lag_seconds{group="analytics",kind="log",queue="events"} 2.5`)
 }
 
 // TestExpositionGroupFamiliesOmittedWhenNoGroups: no groups, no group families.
@@ -649,7 +650,7 @@ var coveredFields = []string{
 	"Snapshot.Queues[].Name", "Snapshot.Queues[].Kind", "Snapshot.Queues[].Counters", "Snapshot.Queues[].Gauges",
 	"Snapshot.Queues[].Histograms",
 	"Snapshot.Queues[].Groups[].Name", "Snapshot.Queues[].Groups[].Committed",
-	"Snapshot.Queues[].Groups[].Lag",
+	"Snapshot.Queues[].Groups[].Lag", "Snapshot.Queues[].Groups[].TimeLag",
 }
 
 // skipFields lists Snapshot paths the exposition deliberately does not export, with a reason.
@@ -657,6 +658,7 @@ var skipFields = map[string]string{
 	"Snapshot.Disabled":                           "not a measurement; the exporter emits nothing useful when metrics are off",
 	"Snapshot.Timestamp":                          "Prometheus timestamps its own scrapes",
 	"Snapshot.Session":                            "static session config; the JSON endpoint's job",
+	"Snapshot.Queues[].Groups[].Trend":            "windowed judgment; PromQL derives it from the committed and lag series",
 	"Snapshot.Queues[].Spec":                      "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Queues[].Derived":                   "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Queues[].Effective":                 "static config; collapsed into the mikyu_queue_info labels",

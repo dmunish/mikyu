@@ -226,12 +226,16 @@
         {
           "name": "analytics",
           "committed": 999800,
-          "lag": 200
+          "lag": 200,
+          "time_lag": 1500000000,
+          "trend": "keeping_up"
         },
         {
           "name": "alerts",
           "committed": 999950,
-          "lag": 50
+          "lag": 50,
+          "time_lag": 0,
+          "trend": "stalled"
         }
       ],
       "rates": {

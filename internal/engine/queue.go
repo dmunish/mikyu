@@ -136,7 +136,11 @@ func openQueue(parentDir, name string, cfg Config, store *OffsetStore, scopes ..
 func (q *Queue) locateSegment(offset uint64) (*segment, error) {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
+	return q.locateSegmentLocked(offset)
+}
 
+// locateSegmentLocked finds the segment holding offset. The caller must hold q.mu.
+func (q *Queue) locateSegmentLocked(offset uint64) (*segment, error) {
 	if offset < q.minOffset {
 		return nil, ErrOffsetTruncated
 	}

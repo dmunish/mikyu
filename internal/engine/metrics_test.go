@@ -402,3 +402,35 @@ func benchmarkQueueAppend(b *testing.B, withMetrics bool) {
 		}
 	}
 }
+
+// TestGroupTimeLag: a group's time lag is the age of the record at its committed offset, and 0 once caught up.
+func TestGroupTimeLag(t *testing.T) {
+	mgr, err := OpenManager(t.TempDir(), testConfig(), nil)
+	require.NoError(t, err)
+	defer mgr.Close()
+	storage, err := mgr.Create("q")
+	require.NoError(t, err)
+	ctx := t.Context()
+	for range 3 {
+		_, err := storage.Append(ctx, []byte("payload"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, storage.CommitOffset(ctx, "behind", 1))
+	require.NoError(t, storage.CommitOffset(ctx, "current", 3))
+	rec, err := storage.Read(ctx, 1)
+	require.NoError(t, err)
+
+	least := time.Since(rec.Timestamp)
+	var snap metrics.Snapshot
+	mgr.Collect(ctx, &snap)
+	most := time.Since(rec.Timestamp)
+
+	require.Len(t, snap.Queues, 1)
+	groups := snap.Queues[0].Groups
+	require.Len(t, groups, 2)
+	assert.Equal(t, "behind", groups[0].Name)
+	assert.EqualValues(t, 2, groups[0].Lag)
+	assert.GreaterOrEqual(t, groups[0].TimeLag, least)
+	assert.LessOrEqual(t, groups[0].TimeLag, most)
+	assert.Zero(t, groups[1].TimeLag, "a caught-up group has no time lag")
+}

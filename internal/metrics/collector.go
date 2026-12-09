@@ -201,6 +201,11 @@ func inheritTick(last *Snapshot, snap *Snapshot) {
 		q := &snap.Queues[i]
 		if prev, ok := index[QueueScope(q.Kind, q.Name)]; ok {
 			q.Rates, q.Recent = prev.Rates, prev.Recent
+			for j := range q.Groups {
+				if k := slices.IndexFunc(prev.Groups, func(g GroupView) bool { return g.Name == q.Groups[j].Name }); k >= 0 {
+					q.Groups[j].Trend = prev.Groups[k].Trend
+				}
+			}
 		}
 	}
 }
@@ -392,6 +397,32 @@ func computeRecent(base *Snapshot, next *Snapshot) {
 				}
 				n.Recent[name] = delta
 			}
+		}
+		if next.RecentSec >= trendWindow.Seconds() {
+			groupTrends(p.Groups, n.Groups)
+		}
+	}
+}
+
+// trendWindow is the shortest window a group trend is judged over, so a node that
+// just started does not call a group stalled for missing one tick's commit.
+const trendWindow = HealthWindow / 2
+
+// groupTrends classifies each group in next against its position at the start of the window.
+func groupTrends(base, next []GroupView) {
+	for i := range next {
+		g := &next[i]
+		j := slices.IndexFunc(base, func(b GroupView) bool { return b.Name == g.Name })
+		switch {
+		case j < 0:
+		case g.Lag == 0:
+			g.Trend = TrendKeepingUp
+		case g.Committed == base[j].Committed:
+			g.Trend = TrendStalled
+		case g.Lag > base[j].Lag && g.TimeLag > base[j].TimeLag:
+			g.Trend = TrendFallingBehind
+		default:
+			g.Trend = TrendKeepingUp
 		}
 	}
 }

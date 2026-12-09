@@ -67,11 +67,24 @@ func TestQueueHealthSignals(t *testing.T) {
 		}), HealthOK},
 		{"blocked producers", logQueue(func(q *QueueView) { q.Gauges["wal_blocked_producers"] = 3 }), HealthWarn},
 
-		// Group lag grades strictly against the retained range, so exactly half is still healthy.
-		{"lag at warn boundary stays ok", logQueue(withLag(500)), HealthOK},
-		{"lag just over warn", logQueue(withLag(501)), HealthWarn},
-		{"lag at crit boundary stays warn", logQueue(withLag(900)), HealthWarn},
-		{"lag just over crit", logQueue(withLag(901)), HealthCritical},
+		// A large lag alone is healthy: it scales with throughput.
+		{"unbounded retention ignores lag size", logQueue(withLag(999)), HealthOK},
+
+		// Under a byte bound, lag grades strictly against the retained range.
+		{"lag at warn boundary stays ok", logQueue(withRetentionBytes, withLag(500)), HealthOK},
+		{"lag just over warn", logQueue(withRetentionBytes, withLag(501)), HealthWarn},
+		{"lag at crit boundary stays warn", logQueue(withRetentionBytes, withLag(900)), HealthWarn},
+		{"lag just over crit", logQueue(withRetentionBytes, withLag(901)), HealthCritical},
+
+		// Under an age bound, time lag grades against it.
+		{"time lag under half the age bound", logQueue(withRetentionAge(time.Hour), withTimeLag(30*time.Minute)), HealthOK},
+		{"time lag past half the age bound", logQueue(withRetentionAge(time.Hour), withTimeLag(31*time.Minute)), HealthWarn},
+		{"time lag near the age bound", logQueue(withRetentionAge(time.Hour), withTimeLag(55*time.Minute)), HealthCritical},
+
+		// Trends over the health window.
+		{"stalled group", logQueue(withLag(10), withTrend(TrendStalled)), HealthWarn},
+		{"falling behind", logQueue(withLag(10), withTrend(TrendFallingBehind)), HealthWarn},
+		{"keeping up", logQueue(withLag(10), withTrend(TrendKeepingUp)), HealthOK},
 		{"retention passed the group", logQueue(func(q *QueueView) {
 			q.Gauges[gaugeMinOffset] = 200
 			q.Groups[0].Committed, q.Groups[0].Lag = 100, 900
@@ -81,6 +94,7 @@ func TestQueueHealthSignals(t *testing.T) {
 			q.Groups[0].Committed, q.Groups[0].Lag = 0, 0
 		}), HealthOK},
 		{"worst group wins", logQueue(
+			withRetentionBytes,
 			withLag(1),
 			func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Name: "slow", Committed: 50, Lag: 950}) },
 		), HealthCritical},
@@ -140,6 +154,30 @@ func withSlots(used, total int64) func(*QueueView) {
 // withLag places the first consumer group lag records behind the head of a 1000-record queue.
 func withLag(lag uint64) func(*QueueView) {
 	return func(q *QueueView) { q.Groups[0].Committed, q.Groups[0].Lag = 1000-lag, lag }
+}
+
+// withTimeLag sets the first group's time lag.
+func withTimeLag(d time.Duration) func(*QueueView) {
+	return func(q *QueueView) { q.Groups[0].TimeLag = d }
+}
+
+// withTrend sets the first group's trend over the health window.
+func withTrend(trend GroupTrend) func(*QueueView) {
+	return func(q *QueueView) { q.Groups[0].Trend = trend }
+}
+
+// withRetentionBytes bounds the queue's retention by size.
+func withRetentionBytes(q *QueueView) {
+	b := int64(1 << 30)
+	q.Effective.Retention.MaxBytes = &b
+}
+
+// withRetentionAge bounds the queue's retention by age.
+func withRetentionAge(age time.Duration) func(*QueueView) {
+	return func(q *QueueView) {
+		d := spec.Duration(age)
+		q.Effective.Retention.MaxAge = &d
+	}
 }
 
 func TestNodeHealthSignals(t *testing.T) {
@@ -234,20 +272,22 @@ func TestQueueAccessors(t *testing.T) {
 	assert.Equal(t, int64(100000), task.MaxDeadLetters())
 }
 
-func TestLagRatio(t *testing.T) {
-	require.Equal(t, 0.0, QueueView{}.LagRatio())
-	require.Equal(t, 0.0, logQueue().LagRatio())
-	assert.InDelta(t, 0.25, logQueue(withLag(250)).LagRatio(), 1e-9)
-	assert.InDelta(t, 0.9, logQueue(withLag(900)).LagRatio(), 1e-9)
-	assert.Zero(t, logQueue(withLag(10), func(q *QueueView) { q.Gauges[gaugeLastOffset] = 0 }).LagRatio(),
+func TestRetentionShare(t *testing.T) {
+	share := func(q QueueView) float64 { return q.RetentionShare(q.Groups[0]) }
+	require.Zero(t, share(logQueue(withLag(900))), "unbounded retention never fills")
+	assert.InDelta(t, 0.25, share(logQueue(withRetentionBytes, withLag(250))), 1e-9)
+	assert.InDelta(t, 0.5, share(logQueue(withRetentionAge(time.Hour), withTimeLag(30*time.Minute))), 1e-9)
+	assert.InDelta(t, 0.75, share(logQueue(
+		withRetentionBytes, withLag(250), withRetentionAge(time.Hour), withTimeLag(45*time.Minute),
+	)), 1e-9, "the nearer bound wins")
+	assert.Zero(t, share(logQueue(withRetentionBytes, withLag(10), func(q *QueueView) { q.Gauges[gaugeLastOffset] = 0 })),
 		"an empty retained range yields no ratio")
 }
 
-func TestMaxLag(t *testing.T) {
-	assert.Zero(t, QueueView{}.MaxLag())
-	assert.Equal(t, uint64(42), logQueue(withLag(42)).MaxLag())
-	assert.Equal(t, uint64(900), logQueue(
-		withLag(42),
-		func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Committed: 100, Lag: 900}) },
-	).MaxLag(), "the largest absolute lag wins, not the largest ratio")
+func TestMaxTimeLag(t *testing.T) {
+	assert.Zero(t, QueueView{}.MaxTimeLag())
+	assert.Equal(t, 9*time.Second, logQueue(
+		withTimeLag(2*time.Second),
+		func(q *QueueView) { q.Groups = append(q.Groups, GroupView{TimeLag: 9 * time.Second}) },
+	).MaxTimeLag())
 }

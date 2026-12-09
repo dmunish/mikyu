@@ -98,8 +98,8 @@ func fullSnapshot() Snapshot {
 				},
 			},
 			Groups: []GroupView{
-				{Name: "analytics", Committed: 999_800, Lag: 200},
-				{Name: "alerts", Committed: 999_950, Lag: 50},
+				{Name: "analytics", Committed: 999_800, Lag: 200, TimeLag: 1500 * time.Millisecond, Trend: TrendKeepingUp},
+				{Name: "alerts", Committed: 999_950, Lag: 50, Trend: TrendStalled},
 			},
 		}},
 	}

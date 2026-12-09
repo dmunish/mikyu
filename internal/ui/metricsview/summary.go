@@ -125,12 +125,9 @@ func queueRow(q metrics.QueueView, t style.Theme, f human.Formatter, kind queueK
 	}
 }
 
-// lagCell shows consumer lag as a ratio for a reader and as a count for a pipe.
+// lagCell shows how far behind the slowest consumer group is, in time: a size-free reading every queue shares.
 func lagCell(q metrics.QueueView, f human.Formatter) string {
-	if f.Raw {
-		return f.Count(int64(q.MaxLag()))
-	}
-	return f.Percent(q.LagRatio())
+	return f.Duration(q.MaxTimeLag())
 }
 
 // rate renders a per-second rate, rounded rather than truncated.
