@@ -51,15 +51,11 @@ func TestRuntimeSourceShape(t *testing.T) {
 		"heap.alloc":      snap.Runtime.Heap.Alloc,
 		"heap.sys":        snap.Runtime.Heap.Sys,
 		"heap.inuse":      snap.Runtime.Heap.Inuse,
-		"heap.idle":       snap.Runtime.Heap.Idle,
 		"heap.released":   snap.Runtime.Heap.Released,
 		"heap.objects":    snap.Runtime.Heap.Objects,
 		"heap.totalalloc": snap.Runtime.Heap.TotalAlloc,
-		"heap.totalfree":  snap.Runtime.Heap.TotalFree,
-		"stack.inuse":     snap.Runtime.Stack.Inuse,
-		"stack.sys":       snap.Runtime.Stack.Sys,
-		"metadata.inuse":  snap.Runtime.Metadata.Inuse,
-		"metadata.sys":    snap.Runtime.Metadata.Sys,
+		"stack":           snap.Runtime.StackBytes,
+		"metadata":        snap.Runtime.MetadataBytes,
 	} {
 		assert.GreaterOrEqual(t, v, int64(0), name)
 	}
@@ -68,7 +64,6 @@ func TestRuntimeSourceShape(t *testing.T) {
 	if snap.Process.RSSBytes > 0 {
 		require.GreaterOrEqual(t, snap.Process.PeakRSSBytes, snap.Process.RSSBytes, "the peak is never below the current")
 	}
-	require.GreaterOrEqual(t, snap.Process.VSZBytes, int64(0))
 	require.Positive(t, snap.Process.Threads)
 	require.GreaterOrEqual(t, snap.Process.OpenFDs, int64(0))
 	require.GreaterOrEqual(t, snap.GC.Cycles, int64(0))
@@ -170,15 +165,17 @@ func TestRuntimeSourceGoroutineStates(t *testing.T) {
 	require.GreaterOrEqual(t, snap.Runtime.GoroutineStates.Waiting, int64(10))
 }
 
-func TestRuntimeSourceMemoryClassesSum(t *testing.T) {
+// TestRuntimeSourceMemoryClassesFitTheTotal: the reported classes are disjoint parts of what the runtime holds.
+func TestRuntimeSourceMemoryClassesFitTheTotal(t *testing.T) {
 	src := newRuntimeSource()
 	var snap metrics.Snapshot
 	src.Collect(t.Context(), &snap)
 
-	heap := snap.Runtime.Heap
-	accounted := heap.Inuse + heap.Idle + heap.Released + snap.Runtime.Stack.Sys + snap.Runtime.Metadata.Sys
-	require.Positive(t, heap.Sys)
-	require.InDelta(t, float64(heap.Sys), float64(accounted), 0.10*float64(heap.Sys))
+	r := snap.Runtime
+	require.Positive(t, r.Heap.Sys)
+	require.Positive(t, r.StackBytes)
+	require.Positive(t, r.MetadataBytes)
+	require.LessOrEqual(t, r.Heap.Inuse+r.Heap.Released+r.StackBytes+r.MetadataBytes, r.Heap.Sys)
 }
 
 func TestRuntimeSourceNoAllocationSteadyState(t *testing.T) {

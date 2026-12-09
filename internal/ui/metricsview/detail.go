@@ -117,11 +117,10 @@ func runtimeBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"gomaxprocs", f.Count(int64(r.GOMAXPROCS))},
 		{"heap in-use", f.Bytes(r.Heap.Inuse)},
 		{"heap sys", f.Bytes(r.Heap.Sys)},
-		{"heap idle", f.Bytes(r.Heap.Idle)},
 		{"heap released", f.Bytes(r.Heap.Released)},
 		{"objects", f.Count(r.Heap.Objects)},
-		{"stack", f.Bytes(r.Stack.Inuse)},
-		{"metadata", f.Bytes(r.Metadata.Inuse)},
+		{"stack", f.Bytes(r.StackBytes)},
+		{"metadata", f.Bytes(r.MetadataBytes)},
 	}
 	block := kv(t, "runtime", rows, false, width)
 	if block == "" {
@@ -152,7 +151,6 @@ func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"cpu", cpuLoad(p.CPUCores, snap.Runtime.GOMAXPROCS, f)},
 		{"rss", currentRSS(p.RSSBytes, f)},
 		{"peak rss", f.Bytes(p.PeakRSSBytes)},
-		{"vsz", f.Bytes(p.VSZBytes)},
 		{"threads", f.Count(p.Threads)},
 		{"open fds", f.Count(p.OpenFDs)},
 	}
@@ -188,7 +186,6 @@ func gcBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int)
 		{"next gc", f.Bytes(g.NextGCBytes)},
 		{"mem limit", memLimit(g.MemLimitBytes, f)},
 		{"total alloc", f.Bytes(snap.Runtime.Heap.TotalAlloc)},
-		{"total free", f.Bytes(snap.Runtime.Heap.TotalFree)},
 	}
 	block := kv(t, "gc", rows, false, width)
 	if block == "" {

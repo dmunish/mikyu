@@ -18,20 +18,12 @@
       "alloc": 67108864,
       "sys": 134217728,
       "inuse": 73400320,
-      "idle": 60817408,
       "released": 16777216,
       "objects": 123456,
-      "total_alloc": 4294967296,
-      "total_free": 536870912
+      "total_alloc": 4294967296
     },
-    "stack": {
-      "inuse": 524288,
-      "sys": 1048576
-    },
-    "metadata": {
-      "inuse": 1179648,
-      "sys": 2097152
-    },
+    "stack_bytes": 524288,
+    "metadata_bytes": 1179648,
     "uptime_seconds": 5025.5
   },
   "process": {
@@ -40,7 +32,6 @@
     "cpu_seconds_sys": 30.25,
     "rss_bytes": 134217728,
     "peak_rss_bytes": 167772160,
-    "vsz_bytes": 2147483648,
     "threads": 12,
     "open_fds": 48
   },

@@ -319,7 +319,7 @@ func TestExpositionStorageAndProcess(t *testing.T) {
 		DataDir: `C:\data\mikyu`, Queues: 2, SizeBytes: 4096,
 		WALBytes: 1000, UnflushedBytes: 100, CacheHits: 30, CacheMisses: 2,
 	}
-	snap.Process = ProcessView{CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, PeakRSSBytes: 4096, VSZBytes: 8192, Threads: 9, OpenFDs: 21}
+	snap.Process = ProcessView{CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, PeakRSSBytes: 4096, Threads: 9, OpenFDs: 21}
 	out := renderCollector(t, snap, CollectOptions{})
 
 	assert.Contains(t, out, `data_dir="C:\\data\\mikyu"`)
@@ -329,7 +329,6 @@ func TestExpositionStorageAndProcess(t *testing.T) {
 	assert.Contains(t, out, "mikyu_storage_cache_misses_total 2")
 	assert.Contains(t, out, `mikyu_process_cpu_seconds_total{state="user"} 1.5`)
 	assert.Contains(t, out, `mikyu_process_cpu_seconds_total{state="sys"} 0.5`)
-	assert.Contains(t, out, "mikyu_process_vsz_bytes 8192")
 	assert.Contains(t, out, "mikyu_process_threads 9")
 	assert.Contains(t, out, "mikyu_process_open_fds 21")
 	assert.Contains(t, out, "mikyu_process_peak_rss_bytes 4096")
@@ -513,11 +512,11 @@ func fullSurfaceSnapshot() Snapshot {
 		Runtime: RuntimeView{
 			Goroutines: 7, GOMAXPROCS: 4, UptimeSec: 12.5,
 			GoroutineStates: GoroutineStates{Running: 1, Runnable: 2, Waiting: 4},
-			Heap:            HeapView{Alloc: 1, Sys: 2, Inuse: 3, Idle: 4, Released: 5, Objects: 6, TotalAlloc: 7, TotalFree: 8},
-			Stack:           MemoryClassView{Inuse: 1, Sys: 2},
-			Metadata:        MemoryClassView{Inuse: 3, Sys: 4},
+			Heap:            HeapView{Alloc: 1, Sys: 2, Inuse: 3, Released: 5, Objects: 6, TotalAlloc: 7},
+			StackBytes:      1,
+			MetadataBytes:   3,
 		},
-		Process: ProcessView{CPUCores: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, VSZBytes: 8192, Threads: 9, OpenFDs: 21},
+		Process: ProcessView{CPUCores: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, Threads: 9, OpenFDs: 21},
 		GC: GCView{
 			Cycles: 3, PauseTotalMs: 4, CPUSeconds: 0.75, NextGCBytes: 5, MemLimitBytes: 6,
 			Pause: PauseView{P50Ms: 0.1, P90Ms: 0.2, P99Ms: 0.3, MaxMs: 0.4},
@@ -634,12 +633,11 @@ var coveredFields = []string{
 	"Snapshot.Runtime.Goroutines", "Snapshot.Runtime.GOMAXPROCS", "Snapshot.Runtime.UptimeSec",
 	"Snapshot.Runtime.GoroutineStates.Running", "Snapshot.Runtime.GoroutineStates.Runnable", "Snapshot.Runtime.GoroutineStates.Waiting",
 	"Snapshot.Runtime.Heap.Alloc", "Snapshot.Runtime.Heap.Sys", "Snapshot.Runtime.Heap.Inuse",
-	"Snapshot.Runtime.Heap.Idle", "Snapshot.Runtime.Heap.Released", "Snapshot.Runtime.Heap.Objects",
-	"Snapshot.Runtime.Heap.TotalAlloc", "Snapshot.Runtime.Heap.TotalFree",
-	"Snapshot.Runtime.Stack.Inuse", "Snapshot.Runtime.Stack.Sys",
-	"Snapshot.Runtime.Metadata.Inuse", "Snapshot.Runtime.Metadata.Sys",
+	"Snapshot.Runtime.Heap.Released", "Snapshot.Runtime.Heap.Objects",
+	"Snapshot.Runtime.Heap.TotalAlloc",
+	"Snapshot.Runtime.StackBytes", "Snapshot.Runtime.MetadataBytes",
 	"Snapshot.Process.CPUSecondsUser", "Snapshot.Process.CPUSecondsSys",
-	"Snapshot.Process.RSSBytes", "Snapshot.Process.PeakRSSBytes", "Snapshot.Process.VSZBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
+	"Snapshot.Process.RSSBytes", "Snapshot.Process.PeakRSSBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
 	"Snapshot.GC.Cycles", "Snapshot.GC.PauseTotalMs", "Snapshot.GC.CPUSeconds", "Snapshot.GC.NextGCBytes", "Snapshot.GC.MemLimitBytes",
 	"Snapshot.GC.Pause.P50Ms", "Snapshot.GC.Pause.P90Ms", "Snapshot.GC.Pause.P99Ms", "Snapshot.GC.Pause.MaxMs",
 	"Snapshot.Scheduler.Latency.P50", "Snapshot.Scheduler.Latency.P90", "Snapshot.Scheduler.Latency.P99",

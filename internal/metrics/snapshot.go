@@ -44,8 +44,8 @@ type RuntimeView struct {
 	GOMAXPROCS      int             `json:"gomaxprocs"`
 	GoroutineStates GoroutineStates `json:"goroutine_states"`
 	Heap            HeapView        `json:"heap"`
-	Stack           MemoryClassView `json:"stack"`
-	Metadata        MemoryClassView `json:"metadata"`
+	StackBytes      int64           `json:"stack_bytes"`    // goroutine stacks in use
+	MetadataBytes   int64           `json:"metadata_bytes"` // allocator metadata in use
 	UptimeSec       float64         `json:"uptime_seconds"`
 }
 
@@ -61,17 +61,9 @@ type HeapView struct {
 	Alloc      int64 `json:"alloc"`
 	Sys        int64 `json:"sys"`
 	Inuse      int64 `json:"inuse"`
-	Idle       int64 `json:"idle"`
 	Released   int64 `json:"released"`
 	Objects    int64 `json:"objects"`
 	TotalAlloc int64 `json:"total_alloc"`
-	TotalFree  int64 `json:"total_free"`
-}
-
-// MemoryClassView reports one runtime memory class in bytes.
-type MemoryClassView struct {
-	Inuse int64 `json:"inuse"`
-	Sys   int64 `json:"sys"`
 }
 
 // ProcessView reports process-level resource gauges.
@@ -81,7 +73,6 @@ type ProcessView struct {
 	CPUSecondsSys  float64 `json:"cpu_seconds_sys"`
 	RSSBytes       int64   `json:"rss_bytes"`      // current; 0 where the platform cannot read it
 	PeakRSSBytes   int64   `json:"peak_rss_bytes"` // largest since the process started
-	VSZBytes       int64   `json:"vsz_bytes"`
 	Threads        int64   `json:"threads"`
 	OpenFDs        int64   `json:"open_fds"`
 }

@@ -26,22 +26,14 @@ var runtimeMetricNames = []string{
 	"/gc/heap/goal:bytes",
 	"/gc/gomemlimit:bytes",
 	"/gc/heap/allocs:bytes",
-	"/gc/heap/frees:bytes",
 	"/gc/heap/objects:objects",
 	"/memory/classes/total:bytes",
 	"/memory/classes/heap/objects:bytes",
 	"/memory/classes/heap/unused:bytes",
-	"/memory/classes/heap/free:bytes",
 	"/memory/classes/heap/released:bytes",
 	"/memory/classes/heap/stacks:bytes",
-	"/memory/classes/os-stacks:bytes",
 	"/memory/classes/metadata/mcache/inuse:bytes",
-	"/memory/classes/metadata/mcache/free:bytes",
 	"/memory/classes/metadata/mspan/inuse:bytes",
-	"/memory/classes/metadata/mspan/free:bytes",
-	"/memory/classes/metadata/other:bytes",
-	"/memory/classes/other:bytes",
-	"/memory/classes/profiling/buckets:bytes",
 	"/sync/mutex/wait/total:seconds",
 }
 
@@ -104,7 +96,7 @@ func (s *RuntimeSource) Collect(_ context.Context, dst *metrics.Snapshot) {
 
 // read folds each runtime/metrics sample into the destination's views.
 func (s *RuntimeSource) read(dst *metrics.Snapshot) {
-	var heapUnused, osStacks, mcacheInuse, mcacheFree, mspanInuse, mspanFree, metadataOther int64
+	var heapUnused, mcacheInuse, mspanInuse int64
 	for _, sample := range s.samples {
 		switch sample.Name {
 		case "/sched/goroutines:goroutines":
@@ -125,36 +117,22 @@ func (s *RuntimeSource) read(dst *metrics.Snapshot) {
 			dst.GC.MemLimitBytes = memLimitBytes(sampleUint(sample))
 		case "/gc/heap/allocs:bytes":
 			dst.Runtime.Heap.TotalAlloc = int64(sampleUint(sample))
-		case "/gc/heap/frees:bytes":
-			dst.Runtime.Heap.TotalFree = int64(sampleUint(sample))
 		case "/gc/heap/objects:objects":
 			dst.Runtime.Heap.Objects = int64(sampleUint(sample))
 		case "/memory/classes/total:bytes":
 			dst.Runtime.Heap.Sys = int64(sampleUint(sample))
 		case "/memory/classes/heap/objects:bytes":
 			dst.Runtime.Heap.Alloc = int64(sampleUint(sample))
-		case "/memory/classes/heap/free:bytes":
-			dst.Runtime.Heap.Idle = int64(sampleUint(sample))
 		case "/memory/classes/heap/released:bytes":
 			dst.Runtime.Heap.Released = int64(sampleUint(sample))
 		case "/memory/classes/heap/unused:bytes":
 			heapUnused = int64(sampleUint(sample))
 		case "/memory/classes/heap/stacks:bytes":
-			dst.Runtime.Stack.Inuse = int64(sampleUint(sample))
-		case "/memory/classes/os-stacks:bytes":
-			osStacks = int64(sampleUint(sample))
+			dst.Runtime.StackBytes = int64(sampleUint(sample))
 		case "/memory/classes/metadata/mcache/inuse:bytes":
 			mcacheInuse = int64(sampleUint(sample))
-		case "/memory/classes/metadata/mcache/free:bytes":
-			mcacheFree = int64(sampleUint(sample))
 		case "/memory/classes/metadata/mspan/inuse:bytes":
 			mspanInuse = int64(sampleUint(sample))
-		case "/memory/classes/metadata/mspan/free:bytes":
-			mspanFree = int64(sampleUint(sample))
-		case "/memory/classes/metadata/other:bytes":
-			metadataOther = int64(sampleUint(sample))
-		case "/memory/classes/other:bytes", "/memory/classes/profiling/buckets:bytes":
-			metadataOther += int64(sampleUint(sample))
 		case "/sync/mutex/wait/total:seconds":
 			dst.Locks.GlobalWaitSec = sampleFloat(sample)
 		case "/gc/pauses:seconds":
@@ -164,9 +142,7 @@ func (s *RuntimeSource) read(dst *metrics.Snapshot) {
 		}
 	}
 	dst.Runtime.Heap.Inuse = dst.Runtime.Heap.Alloc + heapUnused
-	dst.Runtime.Stack.Sys = dst.Runtime.Stack.Inuse + osStacks
-	dst.Runtime.Metadata.Inuse = mcacheInuse + mspanInuse
-	dst.Runtime.Metadata.Sys = mcacheInuse + mcacheFree + mspanInuse + mspanFree + metadataOther
+	dst.Runtime.MetadataBytes = mcacheInuse + mspanInuse
 	dst.GC.PauseTotalMs = s.pauses.Sum * 1000
 }
 
@@ -248,7 +224,6 @@ func histogramSum(h *runtime_metrics.Float64Histogram) float64 {
 func readProcess(dst *metrics.ProcessView) {
 	dst.RSSBytes = readProcessRSS()
 	dst.PeakRSSBytes = readProcessPeakRSS()
-	dst.VSZBytes = readProcessVSZ()
 	dst.Threads = readProcessThreads()
 	dst.OpenFDs = readProcessFDs()
 	dst.CPUSecondsUser = readProcessUserSeconds()

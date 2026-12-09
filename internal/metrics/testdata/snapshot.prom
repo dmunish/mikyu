@@ -45,9 +45,6 @@ mikyu_process_rss_bytes 4096
 # HELP mikyu_process_threads OS threads in the process.
 # TYPE mikyu_process_threads gauge
 mikyu_process_threads 0
-# HELP mikyu_process_vsz_bytes Virtual size in bytes.
-# TYPE mikyu_process_vsz_bytes gauge
-mikyu_process_vsz_bytes 0
 # HELP mikyu_queue_active Tasks not yet acknowledged, leased or waiting; max_in_flight bounds it.
 # TYPE mikyu_queue_active gauge
 mikyu_queue_active{kind="task",queue="jobs"} 42
@@ -142,9 +139,6 @@ mikyu_runtime_goroutines_waiting 0
 # HELP mikyu_runtime_heap_alloc_bytes Bytes of live heap objects.
 # TYPE mikyu_runtime_heap_alloc_bytes gauge
 mikyu_runtime_heap_alloc_bytes 1024
-# HELP mikyu_runtime_heap_idle_bytes Bytes in idle heap spans.
-# TYPE mikyu_runtime_heap_idle_bytes gauge
-mikyu_runtime_heap_idle_bytes 0
 # HELP mikyu_runtime_heap_inuse_bytes Bytes in in-use heap spans.
 # TYPE mikyu_runtime_heap_inuse_bytes gauge
 mikyu_runtime_heap_inuse_bytes 2048
@@ -160,21 +154,12 @@ mikyu_runtime_heap_sys_bytes 0
 # HELP mikyu_runtime_heap_total_alloc_bytes_total Bytes of heap objects allocated since start.
 # TYPE mikyu_runtime_heap_total_alloc_bytes_total counter
 mikyu_runtime_heap_total_alloc_bytes_total 0
-# HELP mikyu_runtime_heap_total_free_bytes_total Bytes of heap objects freed since start.
-# TYPE mikyu_runtime_heap_total_free_bytes_total counter
-mikyu_runtime_heap_total_free_bytes_total 0
-# HELP mikyu_runtime_metadata_inuse_bytes Bytes of allocator metadata in use.
-# TYPE mikyu_runtime_metadata_inuse_bytes gauge
-mikyu_runtime_metadata_inuse_bytes 0
-# HELP mikyu_runtime_metadata_sys_bytes Bytes of allocator metadata from the OS.
-# TYPE mikyu_runtime_metadata_sys_bytes gauge
-mikyu_runtime_metadata_sys_bytes 0
-# HELP mikyu_runtime_stack_inuse_bytes Bytes in in-use goroutine stacks.
-# TYPE mikyu_runtime_stack_inuse_bytes gauge
-mikyu_runtime_stack_inuse_bytes 0
-# HELP mikyu_runtime_stack_sys_bytes Bytes of stack obtained from the OS.
-# TYPE mikyu_runtime_stack_sys_bytes gauge
-mikyu_runtime_stack_sys_bytes 0
+# HELP mikyu_runtime_metadata_bytes Bytes of allocator metadata in use.
+# TYPE mikyu_runtime_metadata_bytes gauge
+mikyu_runtime_metadata_bytes 0
+# HELP mikyu_runtime_stack_bytes Bytes in goroutine stacks.
+# TYPE mikyu_runtime_stack_bytes gauge
+mikyu_runtime_stack_bytes 0
 # HELP mikyu_runtime_uptime_seconds Seconds since this node opened.
 # TYPE mikyu_runtime_uptime_seconds gauge
 mikyu_runtime_uptime_seconds 12.5

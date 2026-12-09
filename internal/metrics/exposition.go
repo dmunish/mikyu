@@ -221,15 +221,11 @@ func (e exposition) runtime(s Snapshot) {
 	e.series("mikyu_runtime_heap_alloc_bytes", "Bytes of live heap objects.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Alloc))
 	e.series("mikyu_runtime_heap_sys_bytes", "Bytes of heap obtained from the OS.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Sys))
 	e.series("mikyu_runtime_heap_inuse_bytes", "Bytes in in-use heap spans.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Inuse))
-	e.series("mikyu_runtime_heap_idle_bytes", "Bytes in idle heap spans.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Idle))
 	e.series("mikyu_runtime_heap_released_bytes", "Bytes of heap returned to the OS.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Released))
 	e.series("mikyu_runtime_heap_objects", "Live heap objects.", dto.MetricType_GAUGE, float64(s.Runtime.Heap.Objects))
 	e.series("mikyu_runtime_heap_total_alloc_bytes_total", "Bytes of heap objects allocated since start.", dto.MetricType_COUNTER, float64(s.Runtime.Heap.TotalAlloc))
-	e.series("mikyu_runtime_heap_total_free_bytes_total", "Bytes of heap objects freed since start.", dto.MetricType_COUNTER, float64(s.Runtime.Heap.TotalFree))
-	e.series("mikyu_runtime_stack_inuse_bytes", "Bytes in in-use goroutine stacks.", dto.MetricType_GAUGE, float64(s.Runtime.Stack.Inuse))
-	e.series("mikyu_runtime_stack_sys_bytes", "Bytes of stack obtained from the OS.", dto.MetricType_GAUGE, float64(s.Runtime.Stack.Sys))
-	e.series("mikyu_runtime_metadata_inuse_bytes", "Bytes of allocator metadata in use.", dto.MetricType_GAUGE, float64(s.Runtime.Metadata.Inuse))
-	e.series("mikyu_runtime_metadata_sys_bytes", "Bytes of allocator metadata from the OS.", dto.MetricType_GAUGE, float64(s.Runtime.Metadata.Sys))
+	e.series("mikyu_runtime_stack_bytes", "Bytes in goroutine stacks.", dto.MetricType_GAUGE, float64(s.Runtime.StackBytes))
+	e.series("mikyu_runtime_metadata_bytes", "Bytes of allocator metadata in use.", dto.MetricType_GAUGE, float64(s.Runtime.MetadataBytes))
 }
 
 // process emits process-level resource readings.
@@ -240,7 +236,6 @@ func (e exposition) process(s Snapshot) {
 		e.series("mikyu_process_rss_bytes", "Current resident set size in bytes.", dto.MetricType_GAUGE, float64(s.Process.RSSBytes))
 	}
 	e.series("mikyu_process_peak_rss_bytes", "Largest resident set size since the process started, in bytes.", dto.MetricType_GAUGE, float64(s.Process.PeakRSSBytes))
-	e.series("mikyu_process_vsz_bytes", "Virtual size in bytes.", dto.MetricType_GAUGE, float64(s.Process.VSZBytes))
 	e.series("mikyu_process_threads", "OS threads in the process.", dto.MetricType_GAUGE, float64(s.Process.Threads))
 	e.series("mikyu_process_open_fds", "Open file descriptors.", dto.MetricType_GAUGE, float64(s.Process.OpenFDs))
 	if s.Runtime.UptimeSec > 0 && !s.Timestamp.IsZero() {

@@ -63,7 +63,6 @@ goroutines      0
 gomaxprocs      0
 heap in-use   0 B
 heap sys      0 B
-heap idle     0 B
 heap released 0 B
 objects         0
 stack         0 B
@@ -73,7 +72,6 @@ PROCESS
 cpu      0.00 cores
 rss               -
 peak rss        0 B
-vsz             0 B
 threads           0
 open fds          0
 0.0 u · 0.0 s
@@ -85,7 +83,6 @@ pause p99     0s
 next gc      0 B
 mem limit   none
 total alloc  0 B
-total free   0 B
 STORAGE
 dir            ./data
 queues              4

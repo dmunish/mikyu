@@ -8,9 +8,6 @@ func readProcessRSS() int64 { return 0 }
 // readProcessPeakRSS is unavailable on this platform.
 func readProcessPeakRSS() int64 { return 0 }
 
-// readProcessVSZ is unavailable on this platform.
-func readProcessVSZ() int64 { return 0 }
-
 // readProcessThreads is unavailable on this platform.
 func readProcessThreads() int64 { return 0 }
 
