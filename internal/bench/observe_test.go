@@ -39,12 +39,12 @@ func walQueue(name string, appends, flushes, blocks, hits, misses int64, commitC
 	return metrics.QueueView{
 		Name: name,
 		Counters: map[string]int64{
-			"appends": appends, "wal_flushes": flushes, "wal_block_events": blocks,
+			"records_in": appends, "wal_commits": flushes, "wal_block_events": blocks,
 			"cache_hits": hits, "cache_misses": misses,
 		},
-		Gauges: map[string]int64{"size_bytes": 1000, "wal_pending": 7, "last_offset": appends},
+		Gauges: map[string]int64{"size_bytes": 1000, "wal_unflushed_bytes": 7, "last_offset": appends},
 		Histograms: map[string]metrics.HistogramView{
-			"wal_flush_duration": {Bounds: []float64{1e-3, 1e-2, 1e-1}, Counts: commitCounts, Total: total},
+			"wal_commit_duration": {Bounds: []float64{1e-3, 1e-2, 1e-1}, Counts: commitCounts, Total: total},
 		},
 		Spec: spec.Spec{Flush: spec.FlushSpec{MaxWait: new(spec.Duration(2 * time.Millisecond))}},
 	}
@@ -80,7 +80,7 @@ func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 	assert.Equal(t, 1.5, get(result.ColWALBlockRate))
 	assert.Equal(t, 1.0, get(result.ColCacheHitRatio), "30 hits and no misses this interval")
 	assert.Equal(t, 2000.0, get(result.ColStoredBytes))
-	assert.Equal(t, 14.0, get(result.ColWALPending))
+	assert.Equal(t, 14.0, get(result.ColWALUnflushed))
 	assert.Equal(t, float64(2*time.Millisecond), get(result.ColCfgMaxFlushWait), "the stored override, not the default")
 	assert.Equal(t, float64(*spec.Builtin().Flush.MaxBytes), get(result.ColCfgMaxFlushBytes))
 	p99 := get(result.ColWALCommitP99)

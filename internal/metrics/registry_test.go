@@ -56,3 +56,30 @@ func TestRegistryScopesOrdered(t *testing.T) {
 	}
 	assert.Equal(t, []string{"alpha", "beta", "gamma"}, names)
 }
+
+func TestPrefixedRegistrySharesScopes(t *testing.T) {
+	reg := NewRegistry(Config{})
+	logs, tasks := reg.Prefixed("log"), reg.Prefixed("task")
+	logs.Scope("x").Counter("appends").Inc()
+	tasks.Scope("x").Counter("appends").Add(5)
+
+	assert.Same(t, logs.Scope("x"), reg.Scope(QueueScope("log", "x")))
+	assert.EqualValues(t, 1, reg.Scope("log/x").Counter("appends").Load())
+	assert.EqualValues(t, 5, reg.Scope("task/x").Counter("appends").Load())
+
+	logs.Drop("x")
+	var names []string
+	for s := range reg.Scopes() {
+		names = append(names, s.Name())
+	}
+	assert.Equal(t, []string{"task/x"}, names)
+}
+
+func TestSplitQueueScope(t *testing.T) {
+	kind, name, ok := SplitQueueScope("task/a/b")
+	assert.True(t, ok)
+	assert.Equal(t, "task", kind)
+	assert.Equal(t, "a/b", name)
+	_, _, ok = SplitQueueScope("server")
+	assert.False(t, ok)
+}

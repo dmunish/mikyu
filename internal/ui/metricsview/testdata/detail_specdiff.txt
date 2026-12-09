@@ -3,31 +3,29 @@ go1.27 · linux/amd64 · spec v1 · up 1h 23m
 ./data · 11 segments · 2026-09-26 12:00:00Z
 ● events · log · healthy
 THROUGHPUT
-appends/s        42    bytes in  1.5 MiB/s
-reads/s          12    bytes out     0 B/s
+records in/s         42    bytes in      1.5 MiB/s
+records out/s        12    bytes out         0 B/s
 PRODUCERS / CONSUMERS
 in flight        0    in flight (cons) 0
-blocked on wal   0    parked fetch     0
-block events     0    park events      0
+blocked on wal   0    parked fetches   0
+block events     0    fetch parks      0
 BACKPRESSURE
-wal channel fill  ▏··········  0.0 %
-wal byte fill     ▏··········  0.0 %
-queue full      0    consumer parks  0
-producer blocks 0    retry drops     0
+wal slots  ▏··········  0.0 %
+wal unflushed 0 B    wal writer      -
 CONSUMER GROUPS
- NAME     COMMITTED  HIGH WATER  LAG    
- workers       1.2M        1.2M  54,567 
+ NAME     COMMITTED  LAG     TIME LAG  TREND 
+ workers       1.2M  54,567        2s  -     
 ◐ jobs · task · degraded
 THROUGHPUT
-enqueues/s 7    dequeues/s 7
+enqueues/s 7    acks/s     0
+dequeues/s 7                
 LEASES
-active        120    scheduled      90
-in flight      30    schedule heap   0
+active           120    delayed           10
+in flight         30    oldest ready    2.5s
+ready             80    parked dequeues    0
 DEAD LETTERS
 dead letters  ▏··········  0.0 %  2 / 100,000
 CHECKPOINT
-checkpoint lsn 0
-dirty records  0
 checkpoint lag 0
 POLICY
 lease                30s    max in flight    100,000
@@ -37,7 +35,6 @@ goroutines      0
 gomaxprocs      0
 heap in-use   0 B
 heap sys      0 B
-heap idle     0 B
 heap released 0 B
 objects         0
 stack         0 B
@@ -47,7 +44,6 @@ PROCESS
 cpu      0.00 cores
 rss               -
 peak rss        0 B
-vsz             0 B
 threads           0
 open fds          0
 0.0 u · 0.0 s
@@ -59,15 +55,14 @@ pause p99     0s
 next gc      0 B
 mem limit   none
 total alloc  0 B
-total free   0 B
 STORAGE
-dir           ./data
-queues             4
-segments          11
-size         4.0 GiB
-offset store     0 B
-cache         ▏··········  0.0 %  0 B / 32.0 MiB
-wal pending   ▏··········  0.0 %  no wal traffic
+dir            ./data
+queues              4
+segments           11
+size          4.0 GiB
+offset store      0 B
+wal unflushed     0 B
+cache          ▏··········  0.0 %  0 B / 32.0 MiB
 EFFECTIVE SPEC
 STORAGE
 durability     sync

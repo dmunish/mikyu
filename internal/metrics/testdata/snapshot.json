@@ -18,20 +18,12 @@
       "alloc": 67108864,
       "sys": 134217728,
       "inuse": 73400320,
-      "idle": 60817408,
       "released": 16777216,
       "objects": 123456,
-      "total_alloc": 4294967296,
-      "total_free": 536870912
+      "total_alloc": 4294967296
     },
-    "stack": {
-      "inuse": 524288,
-      "sys": 1048576
-    },
-    "metadata": {
-      "inuse": 1179648,
-      "sys": 2097152
-    },
+    "stack_bytes": 524288,
+    "metadata_bytes": 1179648,
     "uptime_seconds": 5025.5
   },
   "process": {
@@ -40,9 +32,9 @@
     "cpu_seconds_sys": 30.25,
     "rss_bytes": 134217728,
     "peak_rss_bytes": 167772160,
-    "vsz_bytes": 2147483648,
     "threads": 12,
-    "open_fds": 48
+    "open_fds": 48,
+    "max_fds": 1024
   },
   "gc": {
     "cycles": 42,
@@ -72,7 +64,6 @@
         "waits": 17,
         "total_wait_ms": 3.5,
         "max_wait_ms": 1.2,
-        "p50_wait_ms": 0.1,
         "p99_wait_ms": 1.1
       }
     ]
@@ -111,9 +102,8 @@
     "cache_limit": 33554432,
     "cache_hits": 1200000,
     "cache_misses": 2300,
-    "committed_bytes": 12300000,
-    "flushed_bytes": 12200000,
-    "pending_bytes": 65536,
+    "wal_bytes": 12300000,
+    "wal_unflushed_bytes": 65536,
     "offset_store_bytes": 4096
   },
   "queues": [
@@ -196,21 +186,15 @@
         }
       },
       "counters": {
-        "appends": 1200000,
-        "reads": 800000
+        "records_in": 1200000,
+        "records_out": 800000,
+        "wal_block_events": 3
       },
       "gauges": {
-        "messages": 1200000,
+        "in_flight_appends": 8,
+        "last_offset": 1200000,
         "segments": 10,
         "size_bytes": 209715200
-      },
-      "rates": {
-        "appends_per_sec": 1200,
-        "reads_per_sec": 800,
-        "enqueues_per_sec": 0,
-        "dequeues_per_sec": 0,
-        "bytes_in_per_sec": 12582912,
-        "bytes_out_per_sec": 8388608
       },
       "histograms": {
         "append_duration": {
@@ -227,53 +211,39 @@
           ],
           "sum": 1.5,
           "total": 100,
-          "p50": 0.0005,
-          "p90": 0.005,
-          "p95": 0.007,
-          "p99": 0.009,
-          "p999": 0.0099,
-          "max": 0.01
+          "max": 0.01,
+          "recent": {
+            "count": 40,
+            "p50": 0.0005,
+            "p90": 0.005,
+            "p99": 0.009,
+            "p999": 0.0099,
+            "max": 0.01
+          }
         }
-      },
-      "producers": {
-        "in_flight": 8,
-        "blocked_on_wal": 0,
-        "block_events": 3
-      },
-      "consumers": {
-        "in_flight": 4,
-        "parked_fetch": 2,
-        "parked_dequeue": 0,
-        "fetch_park_events": 42,
-        "dequeue_park_events": 0
-      },
-      "backpressure": {
-        "wal_channel_fill": 0.003,
-        "wal_byte_fill": 0.0006,
-        "queue_full_events": 0,
-        "producer_blocks": 5,
-        "consumer_parks": 42,
-        "retry_budget_drops": 0
       },
       "groups": [
         {
           "name": "analytics",
           "committed": 999800,
-          "high_water": 1000000,
-          "lag": 200
+          "lag": 200,
+          "time_lag": 1500000000,
+          "trend": "keeping_up"
         },
         {
           "name": "alerts",
           "committed": 999950,
-          "high_water": 1000000,
-          "lag": 50
+          "lag": 50,
+          "time_lag": 0,
+          "trend": "stalled"
         }
-      ]
+      ],
+      "rates": {
+        "bytes_in": 12582912,
+        "bytes_out": 8388608,
+        "records_in": 1200,
+        "records_out": 800
+      }
     }
-  ],
-  "totals": {
-    "queues": 1,
-    "messages": 1200000,
-    "bytes": 209715200
-  }
+  ]
 }

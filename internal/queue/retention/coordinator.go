@@ -48,6 +48,7 @@ type Target struct {
 	Storage engine.Storage
 	Driver  FloorProvider
 	Policy  Policy
+	Pinned  *metrics.Gauge // records the policy would delete that the driver still holds; nil to skip
 	mu      sync.Mutex
 }
 
@@ -139,6 +140,7 @@ func (c *Coordinator) ReconcileAt(ctx context.Context, name string, requested ui
 	if err != nil {
 		return 0, err
 	}
+	target.Pinned.Set(0)
 	if policyFloor == 0 {
 		return 0, nil
 	}
@@ -150,6 +152,7 @@ func (c *Coordinator) ReconcileAt(ctx context.Context, name string, requested ui
 			return 0, err
 		}
 		if has && floor < policyFloor {
+			target.Pinned.Set(int64(policyFloor - floor))
 			policyFloor = floor
 		}
 	}

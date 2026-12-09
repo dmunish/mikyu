@@ -20,6 +20,7 @@ func (q *queue) Ack(ctx context.Context, ref Ref) error {
 	if err != nil {
 		return err
 	}
+	q.recordSettle(state)
 	q.removeActiveLocked(state.task.ID)
 	q.dirty++
 	q.broadcastLocked()

@@ -12,7 +12,7 @@ import (
 // already wrote its own response frame (the zero-copy read path).
 func (s *Server) dispatch(ctx context.Context, conn net.Conn, op byte, body []byte) (respOp byte, respBody []byte, shouldShutdown bool, streamed bool) {
 	start := time.Now()
-	defer func() { s.recordOp(op, start) }()
+	defer func() { s.recordOp(op, start, respOp, respBody, longPolls(op, body)) }()
 
 	switch op {
 	case protocol.OpCreate:
@@ -71,9 +71,9 @@ func (s *Server) dispatch(ctx context.Context, conn net.Conn, op byte, body []by
 		respOp, respBody = s.handleArchive(ctx, body)
 
 	case protocol.OpShutdown:
-		return protocol.OpShutdown, nil, true, false
+		respOp, shouldShutdown = protocol.OpShutdown, true
 	default:
 		respOp, respBody = opErr(protocol.ErrCodeUnknown, "unknown opcode")
 	}
-	return respOp, respBody, false, streamed
+	return respOp, respBody, shouldShutdown, streamed
 }

@@ -38,7 +38,7 @@ func TestSyncAppendWakeDrivesFlushCadence(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, offs, len(payloads))
 	require.Less(t, time.Since(start), 30*time.Second, "the wake token must drive the flush")
-	require.Positive(t, q.w.m.flushes.Load())
+	require.Positive(t, q.w.m.commits.Load())
 
 	record, err := q.Read(t.Context(), offs[0])
 	require.NoError(t, err)

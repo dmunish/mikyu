@@ -159,7 +159,7 @@ func (r *runner) sampleBacklog(row *result.SeriesRow, snapshot mikyu.Metrics) {
 	if !r.isLog() {
 		var active int64
 		for _, q := range queues {
-			active += q.Tasks.Active
+			active += q.Tasks().Active
 		}
 		row.Set(result.ColQueueBacklog, float64(active))
 		return
@@ -190,12 +190,12 @@ type storageTotals struct {
 func totalsOf(snapshot mikyu.Metrics, names []string) storageTotals {
 	t := storageTotals{valid: true}
 	for _, q := range runQueues(snapshot, names) {
-		t.appends += q.Counters["appends"]
-		t.commits += q.Counters["wal_flushes"]
+		t.appends += q.Counters["records_in"]
+		t.commits += q.Counters["wal_commits"]
 		t.blocks += q.Counters["wal_block_events"]
 		t.hits += q.Counters["cache_hits"]
 		t.misses += q.Counters["cache_misses"]
-		if h, ok := q.Histograms["wal_flush_duration"]; ok && len(h.Counts) > 0 {
+		if h, ok := q.Histograms["wal_commit_duration"]; ok && len(h.Counts) > 0 {
 			t.commit = mergeCounts(t.commit, h)
 		}
 	}
@@ -223,11 +223,11 @@ func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string
 	var stored, pending int64
 	for _, q := range queues {
 		stored += q.SizeBytes()
-		pending += q.Gauges["wal_pending"]
+		pending += q.Gauges["wal_unflushed_bytes"]
 	}
 	if len(queues) > 0 {
 		row.Set(result.ColStoredBytes, float64(stored))
-		row.Set(result.ColWALPending, float64(pending))
+		row.Set(result.ColWALUnflushed, float64(pending))
 		eff := queues[0].EffectiveSpec(snapshot.Session)
 		if v := eff.Flush.MaxWait; v != nil {
 			row.Set(result.ColCfgMaxFlushWait, float64(v.Duration()))

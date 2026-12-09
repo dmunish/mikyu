@@ -55,7 +55,7 @@ func taskBody(q metrics.QueueView, t style.Theme, f human.Formatter, inner int) 
 		latencySection(t, f, taskLatencies(q)),
 		leasesSection(q, t, f, inner),
 		deadLettersSection(q, t, f, inner),
-		kv(t, "checkpoint", checkpointRows(q, f), false, inner),
+		kv(t, "checkpoint", [][2]string{{"checkpoint lag", f.Count(q.Tasks().CheckpointLag)}}, false, inner),
 		kv(t, "policy", policyRows(q, f), true, inner),
 		countersLine(t, taskCounterCells(q, f)),
 	}
@@ -67,15 +67,16 @@ func throughputSection(q metrics.QueueView, t style.Theme, f human.Formatter, in
 	var rows [][2]string
 	if q.IsTask() {
 		rows = [][2]string{
-			{"enqueues/s", rate(q.Rates.EnqueuesPerSec, f)},
-			{"dequeues/s", rate(q.Rates.DequeuesPerSec, f)},
+			{"enqueues/s", rate(q.Rates["enqueues"], f)},
+			{"dequeues/s", rate(q.Rates["dequeues"], f)},
+			{"acks/s", rate(q.Rates["acks"], f)},
 		}
 	} else {
 		rows = [][2]string{
-			{"appends/s", rate(q.Rates.AppendsPerSec, f)},
-			{"reads/s", rate(q.Rates.ReadsPerSec, f)},
-			{"bytes in", f.Rate(q.Rates.BytesInPerSec)},
-			{"bytes out", f.Rate(q.Rates.BytesOutPerSec)},
+			{"records in/s", rate(q.Rates["records_in"], f)},
+			{"records out/s", rate(q.Rates["records_out"], f)},
+			{"bytes in", f.Rate(q.Rates["bytes_in"])},
+			{"bytes out", f.Rate(q.Rates["bytes_out"])},
 		}
 	}
 	return kv(t, "throughput", rows, true, inner)
@@ -89,24 +90,22 @@ type latencyPair struct {
 
 // logLatencies collects the log queue's latency histograms in render order.
 func logLatencies(q metrics.QueueView) []latencyPair {
-	return namedLatencies(q, "append_duration", "read_duration", "append", "read")
+	return namedLatencies(q, [2]string{"append_duration", "append"}, [2]string{"read_duration", "read"})
 }
 
 // taskLatencies collects the task queue's latency histograms in render order.
 func taskLatencies(q metrics.QueueView) []latencyPair {
-	return namedLatencies(q, "enqueue_duration", "dequeue_wait", "enqueue", "dequeue wait")
+	return namedLatencies(q,
+		[2]string{"enqueue_duration", "enqueue"}, [2]string{"delivery_delay", "delivery delay"}, [2]string{"hold_duration", "hold"})
 }
 
-// namedLatencies pairs the named histograms with their labels, dropping the
-// ones with no observations (invariant I8: empty sections don't render).
-func namedLatencies(q metrics.QueueView, first, second, firstLabel, secondLabel string) []latencyPair {
+// namedLatencies pairs the named histograms with their labels, dropping the ones
+// with no recent observations (invariant I8: empty sections don't render).
+func namedLatencies(q metrics.QueueView, names ...[2]string) []latencyPair {
 	var out []latencyPair
-	for _, pair := range []struct{ name, label string }{
-		{first, firstLabel},
-		{second, secondLabel},
-	} {
-		if h, ok := q.Histograms[pair.name]; ok && h.Total > 0 {
-			out = append(out, latencyPair{label: pair.label, view: h})
+	for _, pair := range names {
+		if h, ok := q.Histograms[pair[0]]; ok && h.Recent.Count > 0 {
+			out = append(out, latencyPair{label: pair[1], view: h})
 		}
 	}
 	return out
@@ -125,58 +124,52 @@ func latencySection(t style.Theme, f human.Formatter, pairs []latencyPair) strin
 	return strings.Join(lines, "\n")
 }
 
-// latencyLine renders one histogram's p50/p90/p99/max as labeled spans.
+// latencyLine renders one histogram's recent p50/p90/p99/max as labeled spans.
 func latencyLine(pair latencyPair, t style.Theme, f human.Formatter) string {
 	dim := t.Paint(t.Label)
 	span := func(stat string, seconds float64) string {
 		return dim.Render(stat+" ") + f.Duration(secondsDuration(seconds))
 	}
 	return dim.Render(pair.label+"  ") +
-		span("p50", pair.view.P50) + "  " +
-		span("p90", pair.view.P90) + "  " +
-		span("p99", pair.view.P99) + "  " +
-		span("max", pair.view.Max)
+		span("p50", pair.view.Recent.P50) + "  " +
+		span("p90", pair.view.Recent.P90) + "  " +
+		span("p99", pair.view.Recent.P99) + "  " +
+		span("max", pair.view.Recent.Max)
 }
 
 // ioSection renders the producers/consumers concurrency section, six pairs in
 // two columns: producers on the left, consumers on the right.
 func ioSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner int) string {
+	p, c := q.Producers(), q.Consumers()
 	rows := [][2]string{
-		{"in flight", f.Count(q.Producers.InFlight)},
-		{"blocked on wal", f.Count(q.Producers.BlockedOnWAL)},
-		{"block events", f.Count(q.Producers.BlockEvents)},
-		{"in flight (cons)", f.Count(q.Consumers.InFlight)},
-		{"parked fetch", f.Count(q.Consumers.ParkedFetch)},
-		{"park events", f.Count(q.Consumers.FetchParkEvents)},
+		{"in flight", f.Count(p.InFlight)},
+		{"blocked on wal", f.Count(p.BlockedOnWAL)},
+		{"block events", f.Count(p.BlockEvents)},
+		{"in flight (cons)", f.Count(c.InFlight)},
+		{"parked fetches", f.Count(c.ParkedFetches)},
+		{"fetch parks", f.Count(c.FetchParks)},
 	}
 	return kv(t, "producers / consumers", rows, true, inner)
 }
 
-// backpressureSection renders the two backpressure lanes: the fill gauges,
-// then the event counters as a key-value pair block.
+// backpressureSection renders the WAL slot fill as a gauge, then the bytes the WAL has not yet made durable.
 func backpressureSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner int) string {
-	labelWidth := lipgloss.Width("wal channel fill")
-	gaugeRow := func(label string, frac float64) string {
-		frac = unit(frac)
-		return t.Paint(t.Label).Width(labelWidth).Render(label) + "  " +
-			t.Gauge(frac, gaugeLaneWidth, false) + "  " + f.Percent(frac)
-	}
+	b := q.Backpressure()
+	labelWidth := lipgloss.Width("wal slots")
+	frac := unit(b.WALChannelFill)
 	lines := []string{
 		t.SectionTitle("backpressure"),
-		gaugeRow("wal channel fill", q.Backpressure.WALChannelFill),
-		gaugeRow("wal byte fill", q.Backpressure.WALByteFill),
+		t.Paint(t.Label).Width(labelWidth).Render("wal slots") + "  " +
+			t.Gauge(frac, gaugeLaneWidth, false) + "  " + f.Percent(frac),
 		kv(t, "", [][2]string{
-			{"queue full", f.Count(q.Backpressure.QueueFullEvents)},
-			{"producer blocks", f.Count(q.Backpressure.ProducerBlocks)},
-			{"consumer parks", f.Count(q.Backpressure.ConsumerParks)},
-			{"retry drops", f.Count(q.Backpressure.RetryBudgetDrops)},
+			{"wal unflushed", f.Bytes(b.WALUnflushedBytes)},
+			{"wal writer", orDash(q.WALWriter)},
 		}, true, inner),
 	}
 	return strings.Join(nonEmpty(lines), "\n")
 }
 
-// groupsSection renders the consumer-group table, the lag cell colored by the
-// lag health thresholds.
+// groupsSection renders the consumer-group table, the time-lag cell colored by the group's health.
 func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string {
 	if len(q.Groups) == 0 {
 		return ""
@@ -186,24 +179,51 @@ func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string
 		rows = append(rows, []string{
 			g.Name,
 			f.Count(int64(g.Committed)),
-			f.Count(int64(g.HighWater)),
-			t.Paint(HealthColor(t, metrics.GroupHealth(g))).Render(f.Count(int64(g.Lag))),
+			f.Count(int64(g.Lag)),
+			t.Paint(HealthColor(t, metrics.GroupHealth(q, g))).Render(f.Duration(g.TimeLag)),
+			trendLabel(g.Trend),
 		})
 	}
-	headers := []string{"NAME", "COMMITTED", "HIGH WATER", "LAG"}
+	headers := []string{"NAME", "COMMITTED", "LAG", "TIME LAG", "TREND"}
 	numeric := map[int]bool{1: true, 2: true, 3: true}
 	return strings.Join(nonEmpty([]string{
-		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric),
+		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric), pinnedLine(q, t, f),
 	}), "\n")
+}
+
+// pinnedLine names the records retention would delete that a consumer still holds; empty when none.
+func pinnedLine(q metrics.QueueView, t style.Theme, f human.Formatter) string {
+	n := q.Gauges["retention_pinned"]
+	if n <= 0 {
+		return ""
+	}
+	return t.Paint(t.Label).Render("retention pinned ") + f.Count(n) + t.Paint(t.Label).Render(" records past the policy")
+}
+
+// trendLabel renders a group trend in words; an unjudged trend is a dash.
+func trendLabel(trend metrics.GroupTrend) string {
+	if trend == "" {
+		return "-"
+	}
+	return strings.ReplaceAll(string(trend), "_", " ")
 }
 
 // leasesSection renders the task occupancy: live counts plus the scheduler heap.
 func leasesSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner int) string {
+	tasks := q.Tasks()
 	rows := [][2]string{
-		{"active", f.Count(q.Tasks.Active)},
-		{"in flight", f.Count(q.Tasks.InFlight)},
-		{"scheduled", f.Count(q.Tasks.Scheduled)},
-		{"schedule heap", f.Count(q.Tasks.ScheduleHeap)},
+		{"active", f.Count(tasks.Active)},
+		{"in flight", f.Count(tasks.InFlight)},
+		{"ready", f.Count(tasks.Ready)},
+		{"delayed", f.Count(tasks.Delayed)},
+		{"oldest ready", f.Duration(tasks.OldestReady)},
+		{"parked dequeues", f.Count(q.Consumers().ParkedDequeues)},
+	}
+	if n := q.Gauges["retention_pinned"]; n > 0 {
+		rows = append(rows, [2]string{"retention pinned", f.Count(n)})
+	}
+	if q.Histograms["hold_duration"].Recent.Count > 0 && q.Lease() > 0 {
+		rows = append(rows, [2]string{"lease use p99", f.Percent(q.LeaseUse())})
 	}
 	return kv(t, "leases", rows, true, inner)
 }
@@ -211,22 +231,20 @@ func leasesSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner 
 // deadLettersSection renders the dead-letter count against its capacity, the
 // bar calm when the queue is otherwise healthy: dead letters are by design.
 func deadLettersSection(q metrics.QueueView, t style.Theme, f human.Formatter, width int) string {
-	if q.Tasks.DeadLetters == 0 && q.Tasks.Uncheckpointed == 0 {
+	tasks := q.Tasks()
+	if tasks.DeadLetters == 0 {
 		return ""
 	}
 	calm := metrics.QueueHealth(q) == metrics.HealthOK
 	labelWidth := lipgloss.Width("dead letters")
 	head := t.SectionTitle("dead letters")
 	if bound := q.MaxDeadLetters(); bound > 0 {
-		frac := unit(float64(q.Tasks.DeadLetters) / float64(bound))
-		note := f.Count(q.Tasks.DeadLetters) + " / " + f.Count(bound)
-		if q.Tasks.Uncheckpointed > 0 {
-			note += " · " + f.Count(q.Tasks.Uncheckpointed) + " uncheckpointed"
-		}
+		frac := unit(float64(tasks.DeadLetters) / float64(bound))
+		note := f.Count(tasks.DeadLetters) + " / " + f.Count(bound)
 		return head + "\n" + gaugeLine("dead letters", frac, calm, note, t, f, labelWidth, width)
 	}
 	return head + "\n" + t.Paint(t.Label).Width(labelWidth).Render("dead letters") +
-		"  " + f.Count(q.Tasks.DeadLetters)
+		"  " + f.Count(tasks.DeadLetters)
 }
 
 // gaugeLine renders one label + bar + percentage + note row in fixed lanes,
@@ -243,15 +261,6 @@ func gaugeLine(label string, frac float64, ok bool, note string, t style.Theme, 
 		}
 	}
 	return line
-}
-
-// checkpointRows reads the task queue's checkpoint health for its section.
-func checkpointRows(q metrics.QueueView, f human.Formatter) [][2]string {
-	return [][2]string{
-		{"checkpoint lsn", f.Count(q.Tasks.CheckpointLSN)},
-		{"dirty records", f.Count(q.Tasks.Dirty)},
-		{"checkpoint lag", f.Count(q.Tasks.CheckpointLag)},
-	}
 }
 
 // policyRows reads the task queue's resolved bounds for the policy section.
@@ -275,9 +284,11 @@ func countersLine(t style.Theme, cells []string) string {
 // logCounterCells picks the log queue's counters that have no section of their own.
 func logCounterCells(q metrics.QueueView, f human.Formatter) []string {
 	return counterCells(q, f, [][2]string{
-		{"total appends", "appends"}, {"total reads", "reads"},
+		{"records in", "records_in"}, {"records out", "records_out"},
 		{"cache hits", "cache_hits"}, {"cache misses", "cache_misses"},
-		{"segment rolls", "segment_rolls"}, {"group commits", "group_commits"},
+		{"segment rolls", "segment_rolls"}, {"offset commits", "offset_commits"},
+		{"segments deleted", "segments_deleted"}, {"compacted records", "compacted_records"},
+		{"corrupt reads", "corrupt_reads"}, {"torn tails", "torn_tails"},
 	})
 }
 
@@ -286,8 +297,10 @@ func taskCounterCells(q metrics.QueueView, f human.Formatter) []string {
 	return counterCells(q, f, [][2]string{
 		{"total enqueues", "enqueues"}, {"total dequeues", "dequeues"},
 		{"acks", "acks"}, {"nacks", "nacks"}, {"extends", "extends"},
-		{"dlq acks", "dlq_acks"}, {"stalls", "task_stalls"},
-		{"queue full", "queue_full_events"}, {"retry drops", "retry_budget_drops"},
+		{"dead letter acks", "dead_letter_acks"}, {"lease expirations", "lease_expirations"},
+		{"enqueue rejections", "enqueue_rejections"}, {"dead lettered", "dead_lettered"},
+		{"dead letters dropped", "dead_letters_dropped"}, {"segments deleted", "segments_deleted"},
+		{"corrupt reads", "corrupt_reads"}, {"torn tails", "torn_tails"},
 	})
 }
 

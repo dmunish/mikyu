@@ -25,8 +25,9 @@ func TestSegmentWriteAndRecover(t *testing.T) {
 	_ = seg.writeIndex(0, int64(len(rec1)))
 	_ = seg.writeIndex(int64(len(rec1)), int64(len(rec2)))
 
-	entries, err := seg.recover()
+	entries, torn, err := seg.recover()
 	require.NoError(t, err)
+	assert.False(t, torn)
 	assert.Len(t, entries, 2)
 	assert.Equal(t, int64(0), entries[0].pos)
 	assert.Equal(t, int64(len(rec1)), entries[1].pos)
@@ -43,8 +44,9 @@ func TestSegmentRebuildOnCorruptIndex(t *testing.T) {
 	seg.pos = int64(len(rec))
 	_, _ = seg.idxFile.Write([]byte{0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04})
 
-	entries, err := seg.recover()
+	entries, torn, err := seg.recover()
 	require.NoError(t, err)
+	assert.False(t, torn, "a rebuild that reaches unwritten space cut nothing off")
 	assert.Len(t, entries, 1)
 	assert.Equal(t, int64(0), entries[0].pos)
 	assert.Equal(t, int64(len(rec)), entries[0].len)
@@ -58,11 +60,12 @@ func TestSegmentTornWriteRecovery(t *testing.T) {
 	rec := encodeRecord(nil, newRecordID(), time.Now(), []byte("payload"), nil)
 	// Write full record, then a partial second record
 	_, _ = seg.logFile.WriteAt(rec, 0)
-	torn := encodeRecord(nil, newRecordID(), time.Now(), []byte("partial"), nil)
-	_, _ = seg.logFile.WriteAt(torn[:len(torn)-2], int64(len(rec))) // truncated write
+	partial := encodeRecord(nil, newRecordID(), time.Now(), []byte("partial"), nil)
+	_, _ = seg.logFile.WriteAt(partial[:len(partial)-2], int64(len(rec))) // truncated write
 
-	entries, err := seg.recover()
+	entries, torn, err := seg.recover()
 	require.NoError(t, err)
+	assert.True(t, torn, "the partial record is cut off")
 	assert.Len(t, entries, 1) // only first record recovered
 }
 

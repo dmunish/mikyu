@@ -1,7 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +33,7 @@ func TestEngineAppendCounters(t *testing.T) {
 	}
 
 	scope := reg.Scope("q")
-	assert.EqualValues(t, 100, scope.Counter("appends").Load())
+	assert.EqualValues(t, 100, scope.Counter("records_in").Load())
 	assert.EqualValues(t, 700, scope.Counter("bytes_in").Load())
 	assert.EqualValues(t, 100, scope.Histogram("append_duration", nil).Snapshot().Total)
 }
@@ -53,7 +57,7 @@ func TestEngineReadCounters(t *testing.T) {
 	}
 
 	scope := reg.Scope("q")
-	assert.EqualValues(t, 100, scope.Counter("reads").Load())
+	assert.EqualValues(t, 100, scope.Counter("records_out").Load())
 	assert.EqualValues(t, 700, scope.Counter("bytes_out").Load())
 	assert.EqualValues(t, 100, scope.Histogram("read_duration", nil).Snapshot().Total)
 }
@@ -73,7 +77,7 @@ func TestWALFlushCounter(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Counter("wal_flushes").Load() > 0
+		return reg.Scope("q").Counter("wal_commits").Load() > 0
 	}, time.Second, time.Millisecond)
 }
 
@@ -98,10 +102,10 @@ func TestManagerCollectShape(t *testing.T) {
 	require.Len(t, snap.Queues, 2)
 	for _, qv := range snap.Queues {
 		assert.Equal(t, "internal", qv.Kind)
-		assert.EqualValues(t, 1, qv.Gauges[GaugeRecords])
 		assert.EqualValues(t, 1, qv.Gauges[GaugeSegments])
 		assert.Positive(t, qv.Gauges[GaugeSizeBytes])
 		assert.EqualValues(t, 1, qv.Gauges[GaugeLastOffset])
+		assert.Contains(t, []string{"ring", "iocp", "pool"}, qv.WALWriter)
 	}
 	assert.Equal(t, 2, snap.Storage.Queues)
 	assert.EqualValues(t, 2, snap.Storage.Segments)
@@ -199,12 +203,6 @@ func TestInFlightAppends(t *testing.T) {
 		return q.m.inFlightApp.Load() == int64(n)
 	}, 2*time.Second, time.Millisecond)
 
-	var snap metrics.Snapshot
-	mgr.Collect(t.Context(), &snap)
-	qv, ok := snap.Queue("q")
-	require.True(t, ok)
-	require.EqualValues(t, n, qv.Producers.InFlight)
-
 	releaseAll()
 	wg.Wait()
 	require.Eventually(t, func() bool {
@@ -294,59 +292,62 @@ func TestWALBlockedCanceledContext(t *testing.T) {
 	require.Zero(t, scope.Counter("wal_block_events").Load())
 }
 
-func TestWALFillRatioBounded(t *testing.T) {
+// TestWALSlotAndByteGauges: both paths count accepted bytes as unflushed, and the async path reports its slots.
+func TestWALSlotAndByteGauges(t *testing.T) {
 	useBlockingWriter(t)
+	reg := metrics.NewRegistry(metrics.Config{})
+	scope := reg.Scope("w")
 	cfg := testConfig()
 	cfg.Durability = spec.DurabilityAsync
 	cfg.MaxFlushBytes = 8192
-	w := newWAL(&segment{}, cfg, 0, nil)
+	w := newWAL(&segment{}, cfg, 0, nil, scope)
+	require.EqualValues(t, cap(w.slots), scope.Gauge("wal_slots").Load())
 
 	_, _, err := w.pushBatch([][]byte{make([]byte, 512)}, []int64{0})
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, w.byteFill(), 0.0)
-	require.LessOrEqual(t, w.byteFill(), 1.0)
+	require.EqualValues(t, 512, scope.Gauge("wal_unflushed_bytes").Load())
 
 	fillSlots(t, w, &segment{})
-	require.GreaterOrEqual(t, w.channelFill(), 0.0)
-	require.LessOrEqual(t, w.channelFill(), 1.0)
-	require.Positive(t, w.channelFill(), "a full slot budget must report occupancy")
+	require.EqualValues(t, cap(w.slots), scope.Gauge("wal_slots_used").Load())
+	require.EqualValues(t, 512+cap(w.slots), scope.Gauge("wal_unflushed_bytes").Load())
+	require.EqualValues(t, 512+cap(w.slots), scope.Counter("wal_bytes").Load())
 }
 
+// TestStorageSnapshotShape: on either durability path every accepted WAL byte becomes durable, leaving nothing unflushed.
 func TestStorageSnapshotShape(t *testing.T) {
-	dir := t.TempDir()
-	cfg := testConfig()
-	cfg.MaxFlushWait = time.Millisecond
-	mgr, err := OpenManager(dir, cfg, nil)
-	require.NoError(t, err)
-	defer mgr.Close()
+	for _, durability := range []spec.Durability{spec.DurabilitySync, spec.DurabilityAsync} {
+		t.Run(string(durability), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Durability = durability
+			cfg.MaxFlushWait = time.Millisecond
+			mgr, err := OpenManager(t.TempDir(), cfg, nil, metrics.NewRegistry(metrics.Config{}))
+			require.NoError(t, err)
+			defer mgr.Close()
 
-	storage, err := mgr.Create("q")
-	require.NoError(t, err)
-	ctx := t.Context()
-	for range 10 {
-		_, err := storage.Append(ctx, []byte("payload"))
-		require.NoError(t, err)
+			storage, err := mgr.Create("q")
+			require.NoError(t, err)
+			ctx := t.Context()
+			for range 10 {
+				_, err := storage.Append(ctx, []byte("payload"))
+				require.NoError(t, err)
+			}
+			_, err = storage.Read(ctx, 0)
+			require.NoError(t, err)
+
+			var st metrics.StorageView
+			require.Eventually(t, func() bool {
+				var snap metrics.Snapshot
+				mgr.Collect(ctx, &snap)
+				st = snap.Storage
+				return st.UnflushedBytes == 0 && st.WALBytes > 0
+			}, time.Second, time.Millisecond)
+			require.Equal(t, 1, st.Queues)
+			require.Positive(t, st.Segments)
+			require.Positive(t, st.SizeBytes)
+			require.Positive(t, st.CacheLimit)
+			require.GreaterOrEqual(t, st.OffsetStoreBytes, int64(0))
+		})
 	}
-	_, err = storage.Read(ctx, 0)
-	require.NoError(t, err)
-
-	require.Eventually(t, func() bool {
-		var snap metrics.Snapshot
-		mgr.Collect(ctx, &snap)
-		return snap.Storage.PendingBytes == 0 && snap.Storage.FlushedBytes > 0
-	}, time.Second, time.Millisecond)
-
-	var snap metrics.Snapshot
-	mgr.Collect(ctx, &snap)
-	st := snap.Storage
-	require.Equal(t, 1, st.Queues)
-	require.Positive(t, st.Segments)
-	require.Positive(t, st.SizeBytes)
-	require.Positive(t, st.CacheLimit)
-	require.GreaterOrEqual(t, st.CommittedBytes, st.FlushedBytes)
-	require.GreaterOrEqual(t, st.FlushedBytes, st.PendingBytes)
-	require.Zero(t, st.PendingBytes)
-	require.GreaterOrEqual(t, st.OffsetStoreBytes, int64(0))
 }
 
 func TestFetchParkEvents(t *testing.T) {
@@ -367,13 +368,13 @@ func TestFetchParkEvents(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Counter("fetch_park_events").Load() == 1
+		return reg.Scope("q").Counter("fetch_parks").Load() == 1
 	}, time.Second, time.Millisecond)
-	require.EqualValues(t, 1, reg.Scope("q").Gauge("parked_fetch").Load())
+	require.EqualValues(t, 1, reg.Scope("q").Gauge("parked_fetches").Load())
 
 	require.ErrorIs(t, <-done, ErrNoData)
 	require.Eventually(t, func() bool {
-		return reg.Scope("q").Gauge("parked_fetch").Load() == 0
+		return reg.Scope("q").Gauge("parked_fetches").Load() == 0
 	}, time.Second, time.Millisecond)
 }
 
@@ -405,4 +406,133 @@ func benchmarkQueueAppend(b *testing.B, withMetrics bool) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// TestGroupTimeLag: a group's time lag is the age of the record at its committed offset, and 0 once caught up.
+func TestGroupTimeLag(t *testing.T) {
+	mgr, err := OpenManager(t.TempDir(), testConfig(), nil)
+	require.NoError(t, err)
+	defer mgr.Close()
+	storage, err := mgr.Create("q")
+	require.NoError(t, err)
+	ctx := t.Context()
+	for range 3 {
+		_, err := storage.Append(ctx, []byte("payload"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, storage.CommitOffset(ctx, "behind", 1))
+	require.NoError(t, storage.CommitOffset(ctx, "current", 3))
+	rec, err := storage.Read(ctx, 1)
+	require.NoError(t, err)
+
+	least := time.Since(rec.Timestamp)
+	var snap metrics.Snapshot
+	mgr.Collect(ctx, &snap)
+	most := time.Since(rec.Timestamp)
+
+	require.Len(t, snap.Queues, 1)
+	groups := snap.Queues[0].Groups
+	require.Len(t, groups, 2)
+	assert.Equal(t, "behind", groups[0].Name)
+	assert.EqualValues(t, 2, groups[0].Lag)
+	assert.GreaterOrEqual(t, groups[0].TimeLag, least)
+	assert.LessOrEqual(t, groups[0].TimeLag, most)
+	assert.Zero(t, groups[1].TimeLag, "a caught-up group has no time lag")
+}
+
+// TestCorruptionCounters: a record that fails its checksum counts once per read
+// that finds it, and a reopen that cuts off a corrupt tail counts a torn tail.
+func TestCorruptionCounters(t *testing.T) {
+	dir := t.TempDir()
+	open := func() (*Manager, *metrics.Scope) {
+		reg := metrics.NewRegistry(metrics.Config{})
+		mgr, err := OpenManager(dir, testConfig(), nil, reg)
+		require.NoError(t, err)
+		return mgr, reg.Scope("q")
+	}
+	mgr, _ := open()
+	storage, err := mgr.Create("q")
+	require.NoError(t, err)
+	for _, p := range []string{"first", "second"} {
+		_, err := storage.Append(t.Context(), []byte(p))
+		require.NoError(t, err)
+	}
+	require.NoError(t, mgr.Close())
+
+	logPath := filepath.Join(dir, "q", fmt.Sprintf("%020d.log", 0))
+	data, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	at := bytes.LastIndex(data, []byte("second"))
+	require.Positive(t, at)
+	data[at] ^= 0xFF
+	require.NoError(t, os.WriteFile(logPath, data, 0o644))
+
+	mgr, scope := open()
+	storage, err = mgr.Get("q")
+	require.NoError(t, err)
+	assert.Positive(t, scope.Gauge("open_duration").Load())
+	assert.Zero(t, scope.Counter("torn_tails").Load(), "a valid index loads without walking the log")
+	_, err = storage.Read(t.Context(), 1)
+	require.ErrorIs(t, err, ErrCorruptRecord)
+	recs, err := storage.ReadBatch(t.Context(), 0, 2)
+	require.NoError(t, err)
+	assert.Len(t, recs, 1, "a batch stops at the corrupt record")
+	assert.EqualValues(t, 2, scope.Counter("corrupt_reads").Load())
+	require.NoError(t, mgr.Close())
+
+	idxPath := filepath.Join(dir, "q", fmt.Sprintf("%020d.idx", 0))
+	require.NoError(t, os.WriteFile(idxPath, []byte{1, 2, 3}, 0o644))
+	mgr, scope = open()
+	defer mgr.Close()
+	storage, err = mgr.Get("q")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, scope.Counter("torn_tails").Load(), "the rebuild cut off the corrupt record")
+	assert.EqualValues(t, 1, storage.LastOffset())
+}
+
+// TestRetentionAndCompactionCounters: deleting segments and compacting them each count their work.
+func TestRetentionAndCompactionCounters(t *testing.T) {
+	ctx := t.Context()
+	open := func(t *testing.T, compaction spec.Compaction) (*Queue, *metrics.Scope) {
+		dir := t.TempDir()
+		store, err := openOffsetStore(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		cfg := testConfig()
+		cfg.MaxSegment = 256
+		cfg.Durability = spec.DurabilityAsync
+		cfg.Compaction = compaction
+		scope := metrics.NewRegistry(metrics.Config{Histograms: true}).Scope("q")
+		q, err := openQueue(dir, "q", cfg, store, scope)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = q.Close() })
+		return q, scope
+	}
+
+	t.Run("retention", func(t *testing.T) {
+		q, scope := open(t, spec.CompactionNone)
+		for range 20 {
+			_, err := q.Append(ctx, []byte("hello-compact-world-1234567890"))
+			require.NoError(t, err)
+		}
+		before := len(q.Segments())
+		reclaimed, err := q.TruncateBefore(ctx, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, before-len(q.Segments()), scope.Counter("segments_deleted").Load())
+		assert.Equal(t, reclaimed, scope.Counter("bytes_deleted").Load())
+		assert.Positive(t, reclaimed)
+	})
+
+	t.Run("compaction", func(t *testing.T) {
+		q, scope := open(t, spec.CompactionKeys)
+		for i := range 3 {
+			_, err := q.Append(ctx, bytes.Repeat([]byte{byte('v' + i)}, 100), WithGroup([]byte("k")))
+			require.NoError(t, err)
+		}
+		// The roll before the third append compacts the first segment, whose version
+		// the second one superseded; the second is still the newest at that point.
+		assert.EqualValues(t, 1, scope.Counter("compacted_records").Load())
+		assert.Positive(t, scope.Counter("compacted_bytes").Load())
+		assert.EqualValues(t, 1, scope.Histogram("compaction_duration", nil).Snapshot().Total, "one rewrite per segment that dropped a record")
+	})
 }

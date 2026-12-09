@@ -3,11 +3,12 @@ package taskqueue
 import "time"
 
 type taskState struct {
-	task              Task
-	nextAt            time.Time
-	lease time.Duration
-	inFlight          bool
-	version           uint64
+	task        Task
+	nextAt      time.Time
+	lease       time.Duration
+	deliveredAt time.Time // when the current delivery began; zero while scheduled
+	inFlight    bool
+	version     uint64
 }
 
 type scheduleItem struct {

@@ -24,6 +24,7 @@ func (q *queue) Nack(ctx context.Context, ref Ref, opts ...NackOption) error {
 		return err
 	}
 	delay := ResolveNackOptions(state.task, opts...)
+	q.recordSettle(state)
 	if state.task.Attempts >= state.task.MaxAttempts {
 		if q.maxDeadLetters > 0 && uint32(len(q.dlq)) >= q.maxDeadLetters {
 			// Drop the oldest DLQ entry by offset.
@@ -38,7 +39,7 @@ func (q *queue) Nack(ctx context.Context, ref Ref, opts ...NackOption) error {
 			if oldestID != "" {
 				delete(q.dlq, oldestID)
 				delete(q.dlqUncheckpointed, oldestID)
-				q.m.dlqOverflow.Inc()
+				q.m.deadLettersDropped.Inc()
 			}
 		}
 		if _, err := q.storage.Append(ctx, encodeDeadLetterRecord(state.task)); err != nil {
@@ -48,7 +49,7 @@ func (q *queue) Nack(ctx context.Context, ref Ref, opts ...NackOption) error {
 		q.dlqUncheckpointed[state.task.ID] = struct{}{}
 		q.removeActiveLocked(state.task.ID)
 		q.dirty++
-		q.m.retryBudgetDrops.Inc()
+		q.m.deadLettered.Inc()
 		q.broadcastLocked()
 		q.pruneScheduleLocked()
 		q.m.nacks.Inc()

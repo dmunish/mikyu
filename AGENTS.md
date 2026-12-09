@@ -811,7 +811,7 @@ func (q *Queue) Fetch(ctx, offset uint64, maxCount int, maxWait time.Duration) (
 - `maxCount ≤ 0` → `nil, nil`; `offset < minOffset` → `ErrOffsetTruncated`.
 - `offset < publishedOffset` → `ReadBatch`; if the window held only compacted records, advance past it; else `ErrNoData`.
 - `maxWait ≤ 0` → `ErrNoData` immediately.
-- Otherwise parks on `ctx.Done()`, `notify`, or `timer.C`; `broadcastLocked()` swaps `q.notify` and closes the old one. `fetch_park_events` and `parked_fetch` are updated around the park.
+- Otherwise parks on `ctx.Done()`, `notify`, or `timer.C`; `broadcastLocked()` swaps `q.notify` and closes the old one. `fetch_parks` and `parked_fetches` are updated around the park.
 
 ### 6.10 Segment Rolling & Preallocation
 
@@ -1172,7 +1172,7 @@ func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 - **Ack** — `resolveLeaseLocked`, delete from `active`, `dirty++`, broadcast, prune, `acks++`.
 - **Nack** — `resolveLeaseLocked`; on `Attempts ≥ MaxAttempts` → dead-letter (with DLQ overflow drop of the oldest when `MaxDLQ` exceeded); else reset `inFlight`, clear `DeliveryID`, `nextAt = now + retryAfter`, bump version, re-push.
 - **Extend** — extends `Lease` forward only; never increments `Attempts`.
-- **DeadLetters** — offset-sorted snapshot; **AckDeadLetter** verifies `Offset`/`Attempts` in strict mode, appends `recordDLQAck`, deletes, `dlq_acks++`.
+- **DeadLetters** — offset-sorted snapshot; **AckDeadLetter** verifies `Offset`/`Attempts` in strict mode, appends `recordDLQAck`, deletes, `dead_letter_acks++`.
 - **Archive** — resolves against `active` first (strict), then `dlq`. Encodes an `archiveEnvelope`, appends to `<queue>-archive` (created lazily via `ArchiveLogFor`), removes from source. On failure task stays put; returns `ErrArchiveFailed`.
 
 **Scheduler** (`scheduler.go`): binary min-heap ordered by `(due, seq)`. `pushScheduleLocked` bumps `q.sequence`; `pruneScheduleLocked` rebuilds when `len(schedule) > len(active)*3 + 1024`.
@@ -1192,7 +1192,7 @@ func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 
 **Archive envelope** (`archive.go`): `ArchivePrefix = "-archive"`. Fields: `sourceQueue(string) + key(string) + taskPayload(bytes) + attempts(u32) + stalled(u32) + deliveryID(string) + offset(u64) + archivedFrom(string) + timestamp(u64)`.
 
-**Task metrics** (`metrics.go`): `enqueues, dequeues, acks, nacks, extends, dlq_acks, dlq_overflow, task_stalls, dequeue_park_events, queue_full_events, retry_budget_drops, enqueue_duration, dequeue_wait, in_flight_enqueue, parked_dequeue, active, in_flight, scheduled, dead_letters, uncheckpointed, schedule_heap, checkpoint_lsn, dirty, checkpoint_lag`. `publishLocked()` mirrors `viewLocked()` into the scope.
+**Task metrics** (`metrics.go`): counters `enqueues, dequeues, acks, nacks, extends, lease_expirations, enqueue_rejections, dead_lettered, dead_letters_dropped, dead_letter_acks, dequeue_parks`; gauges `parked_dequeues, active, in_flight, ready, delayed, oldest_ready_age, dead_letters, checkpoint_lag` (plus debug-only `schedule_heap, uncheckpointed`); histograms `enqueue_duration, delivery_delay, hold_duration` (delivery to ack or nack, from `taskState.deliveredAt`). `publishLocked()` mirrors `viewLocked()` into the scope; `publishDue(now)` refreshes `ready`/`delayed`/`oldest_ready_age` each collector tick by walking only the schedule heap's due prefix.
 
 **Truncate floor** (`compaction.go`): `TruncateFloor` reports the highest offset this task queue allows `Storage.TruncateBefore` to reach: the checkpoint, lowered by every in-flight task and every uncheckpointed dead letter that still anchors its record.
 
@@ -1414,7 +1414,7 @@ type Node struct {
 }
 ```
 
-**Catalog** (`catalog.go`): `logEntry{ready chan struct{}; q logqueue.Log; err error}` and `taskEntry{ready chan struct{}; q taskqueue.Queue; err error}`. Install builds the driver **outside** `n.mu` and `close(e.ready)` when done. `logEntryFor`/`taskEntryFor` wait on `ready`. Faults are recorded via `recordFault(name, err)`, incrementing `queue_faults` and logging — one bad queue does not fail the node.
+**Catalog** (`catalog.go`): `logEntry{ready chan struct{}; q logqueue.Log; err error}` and `taskEntry{ready chan struct{}; q taskqueue.Queue; err error}`. Install builds the driver **outside** `n.mu` and `close(e.ready)` when done. `logEntryFor`/`taskEntryFor` wait on `ready`. Faults are recorded via `recordFault(name, err)`, incrementing the queue's `faults` counter and logging — one bad queue does not fail the node.
 
 **Lifecycle** (`openNode`):
 
@@ -1472,7 +1472,7 @@ func newCollector(reg *metrics.Registry, mc MetricsConfig, sources ...metrics.So
 
 **Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats, cumulative GC CPU seconds (`/cpu/classes/gc/total:cpu-seconds`, a runtime estimate advanced at the end of each cycle), cumulative process CPU seconds, and current and peak RSS. It keeps no rate baseline: the collector derives `CPUCores` per tick (§14). Platform readers:
 
-- Unix: `getrusage(RUSAGE_SELF)` for CPU time and peak RSS; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin.
+- Unix: `getrusage(RUSAGE_SELF)` for CPU time and peak RSS; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin. `getrlimit(RLIMIT_NOFILE)` gives the soft descriptor limit (`MaxFDs`; 0 when unlimited); Windows has no per-process handle limit and reports 0.
 - Linux: current RSS from `/proc/self/statm` on every read; `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s. Darwin and the BSDs cannot read the current RSS without cgo and report 0 (unavailable).
 - Darwin: `/dev/fd` cached 5 s.
 - Windows: `GetProcessMemoryInfo` (`WorkingSetSize` current, `PeakWorkingSetSize` peak), `GetProcessTimes`, `GetProcessHandleCount`, toolhelp thread snapshot cached 5 s.
@@ -1564,139 +1564,196 @@ type clientConn struct{ conn net.Conn; r *bufio.Reader }
 
 ## 14. Metrics — `internal/metrics`
 
+### One Table
+
+`metrics.Table` is the single instrument list, the telemetry twin of `spec.Table`: one `Def` per instrument drives registration names, snapshot routing, Prometheus family names and help, and UI labels.
+
+```go
+type Def struct {
+    Name   string
+    Type   Type     // TypeCounter | TypeGauge | TypeHistogram
+    Unit   Unit     // UnitCount | UnitBytes | UnitSeconds | UnitOffset | UnitNanos (a duration gauge, exported in seconds)
+    Owner  Owner    // OwnerQueue | OwnerLog | OwnerTask | OwnerServer: which scopes carry the row
+    Labels []string // label names of a Labeled instrument
+    Help   string
+    Sparse bool     // exported only while non-zero, so a healthy node stays silent
+    Debug  bool     // kept in the snapshot for diagnosis, never exported
+}
+func (d Def) PromName() string   // mikyu_queue_<name>[_total|_seconds] or mikyu_server_<name>…
+```
+
+`TestTableIsConsistent` keeps names and family names unique and every row documented, and `TestExpositionOnlyTableRows` keeps the exposition to table rows. Notable rows beyond the per-op basics:
+
+| Row | Owner | Meaning |
+|---|---|---|
+| `corrupt_reads` (sparse) | queue | Reads that found a record failing its checksum or decryption. `ReadBatch` stops silently at such a record, so this counter is the only trace. |
+| `torn_tails` (sparse) | queue | Segments whose recovery cut off a partial or corrupt tail at open. |
+| `open_duration` | queue | Time to open and recover the queue's segments. |
+| `segments_deleted`, `bytes_deleted` | queue | Retention and truncation work. |
+| `retention_pinned` (sparse) | queue | Records the retention policy would delete that a group or unsettled task still holds (set by the coordinator on each reconcile). |
+| `compacted_records`, `compacted_bytes`, `compaction_duration` | log | Keyed-compaction work, one duration sample per segment rewrite. |
+| `ready`, `delayed`, `oldest_ready_age` | task | Waiting tasks split by due time, and how long the oldest due one has waited (SQS's age-of-oldest-message). |
+| `hold_duration` | task | Delivery to ack/nack: how long workers hold a lease. |
+| `delivery_delay` | task | Due time to delivery. |
+| `zero_copy_bytes` | server | Payload bytes sent from segment files by sendfile/TransmitFile. |
+
 ### Instruments
 
 ```go
-type Counter struct{ v atomic.Int64 }         // nil-safe; Add, Inc, Load
-type Gauge   struct{ v atomic.Int64 }         // nil-safe; Set, Add, Load
-type Histogram struct{ bounds []float64; counts []atomic.Uint64; sum, total atomic.Uint64 }
+type Counter struct{ v atomic.Int64 }   // nil-safe; Add, Inc, Load
+type Gauge   struct{ v atomic.Int64 }   // nil-safe; Set, Add, Load
+type Histogram struct { bounds []float64; counts []atomic.Uint64; sum, total, max, half atomic.Uint64; mu sync.Mutex; window Window; prevMax float64 }
+var DurationBounds []float64             // 1-2-5 series, 1 µs … 3600 s (30 bounds), shared by every duration histogram
 func NewHistogram(bounds []float64) *Histogram
-func (h *Histogram) Observe(v float64)
+func (h *Histogram) Observe(v float64)   // also raises an exact atomic max
 func (h *Histogram) Snapshot() HistogramSnapshot
+func (h *Histogram) View(now time.Time) HistogramView
+
+type HistogramSnapshot struct { Bounds []float64; Counts []uint64; Sum float64; Total uint64; Max float64 }
+func (h HistogramSnapshot) Percentile(p float64) float64   // interpolates in-bucket; clamps the top bucket to Max
 ```
 
-`HistogramSnapshot` has `Bounds, Counts, Sum, Total` and `Percentile(p)`, `Max()`. `viewOf(s)` derives a `HistogramView` with `P50/P90/P95/P99/P999/Max`.
+Engine, task, and server histograms share `DurationBounds`; lock observers keep finer `lockWaitBounds` (100 ns … 100 ms).
+
+### Windows: cumulative for Prometheus, recent for people
+
+```go
+type HistogramView struct {
+    Bounds []float64; Counts []uint64; Sum float64; Total uint64; Max float64   // cumulative, exported
+    Recent RecentView                                                            // the last 30–60 s
+}
+type RecentView struct { Count uint64; P50, P90, P99, P999, Max float64 }
+type Window struct { /* two checkpoints of cumulative counts, rotated every HealthWindow/2 */ }
+func (w *Window) Recent(now time.Time, cumulative HistogramSnapshot) HistogramSnapshot
+const HealthWindow = time.Minute
+```
+
+Every snapshot percentile and max is windowed, so a spike ages out instead of pinning p99 forever; Prometheus gets raw cumulative buckets and does its own windowing. `Histogram.View` keeps a per-half max under `h.mu`; buckets-only sources (runtime GC pauses, scheduler latency) use a bare `Window`. The first read counts as a rotation, so recent counts and the recent max start together.
 
 ### Registry and Scopes
 
 ```go
-type Scope struct{ name string; mu sync.Mutex; counters, gauges, histograms map[string]*... }
-type Registry struct{ mu sync.RWMutex; cfg Config; scopes map[string]*Scope }
 func NewRegistry(cfg Config) *Registry
+func QueueScope(kind, name string) string        // "log/events", "task/events": the two kinds never share a scope
+func Labeled(name string, values ...string) string
 func (r *Registry) Scope(name string) *Scope
-func (r *Registry) Scopes() iter.Seq[*Scope]
-func (s *Scope) Counter/Gauge/Histogram(name string, ...) *...
+func (s *Scope) Counter/Gauge(name string) / Histogram(name string, bounds []float64)
 ```
 
-Scopes are named for the queue they instrument (`q.name`), plus two reserved names: `"server"` for wire-server per-op counters and `"internal"` for engine queues merged without a source-supplied kind.
+Queue scopes are keyed `kind/name`; `"server"` holds the wire server's instruments, per-op ones `Labeled` by op (and error code).
 
 ### Lock Observers (`lock.go`)
 
 ```go
 type LockViewSource interface { Name() string; LockViews() []LockView }
-type LockObserver   struct { name string; mu sync.Mutex; waits atomic.Int64; maxBits atomic.Uint64; hist *Histogram }
-type RWLockObserver struct { /* write + read halves */ }
 func NewLockObserver(name string, bounds []float64) *LockObserver
 func NewRWLockObserver(name string, bounds []float64) *RWLockObserver
 func RegisterLockObserver(src LockViewSource)
-func SnapshotLockObservers() []LockView
+type LockView struct { Name string; Waits int64; TotalWaitMs, MaxWaitMs, P99WaitMs float64 }
 ```
 
-`Lock()` uses `TryLock` on the fast path; only contended acquisitions are timed (`chargeWait`). `RWLockObserver` charges write contention and read contention separately (`name` and `name + ".read"`). `node.Node` registers `node.mu`, `engine.OffsetStore` registers `engine.offsets`, `retention.Coordinator` registers `retention.coordinator`.
+`Lock()` takes the `TryLock` fast path; only contended acquisitions are timed into one histogram, which is the whole state: `Waits` is its total, `TotalWaitMs` its sum, `MaxWaitMs`/`P99WaitMs` its recent window. `RWLockObserver` reports write and read contention apart (`name`, `name.read`). Registered: `node.mu`, `engine.offsets`, `retention.coordinator`.
 
 ### Snapshot
 
 ```go
 type Snapshot struct {
-    Disabled  bool      `json:"disabled,omitempty"`
-    Timestamp time.Time `json:"timestamp"`
-    Build     BuildView
-    Runtime   RuntimeView
-    Process   ProcessView
-    GC        GCView
-    Scheduler SchedulerView
-    Locks     LocksView
-    Session   spec.Spec `json:"session,omitzero"`
-    Storage   StorageView
+    Disabled  bool
+    Timestamp time.Time
+    Build     BuildView      // SpecVersion, GoVersion, OS, Arch
+    Runtime   RuntimeView    // Goroutines, GOMAXPROCS, GoroutineStates, Heap{Alloc,Sys,Inuse,Released,Objects,TotalAlloc}, StackBytes, MetadataBytes, UptimeSec
+    Process   ProcessView    // CPUCores (last tick), CPUSecondsUser/Sys, RSSBytes (0 = unavailable), PeakRSSBytes, Threads, OpenFDs, MaxFDs (0 = none)
+    GC        GCView         // Cycles, PauseTotalMs, CPUSeconds, NextGCBytes, MemLimitBytes, Pause{P50,P90,P99,Max}Ms over the window
+    Scheduler SchedulerView  // Latency{P50,P90,P99} over the window
+    Locks     LocksView      // GlobalWaitSec, Observers []LockView
+    Session   spec.Spec
+    Storage   StorageView    // DataDir, Queues, Segments, SizeBytes, Cache{Bytes,Limit,Hits,Misses}, WALBytes, UnflushedBytes, OffsetStoreBytes, DiskFreeBytes, DiskTotalBytes
+    Server    ServerView     // Connections, ConnectionsRejected, AuthFailures, ZeroCopyBytes, Ops []OpView{Op, Calls, Errors by code, Duration}
     Queues    []QueueView
-    Totals    TotalsView
+    RecentSec float64        // how long the Recent window actually spans
 }
-type BuildView struct{ SpecVersion uint16; GoVersion, OS, Arch string }
-type RuntimeView struct {
-    Goroutines, GOMAXPROCS int
-    GoroutineStates GoroutineStates
-    Heap            HeapView
-    Stack, Metadata MemoryClassView
-    UptimeSec       float64
-}
-type HeapView struct{ Alloc, Sys, Inuse, Idle, Released, Objects, TotalAlloc, TotalFree int64 }
-type ProcessView struct {
-    CPUCores, CPUSecondsUser, CPUSecondsSys         float64  // CPUCores: busy cores over the last tick
-    RSSBytes, PeakRSSBytes, VSZBytes, Threads, OpenFDs int64  // RSSBytes 0 = unavailable
-}
-type GCView struct {
-    Cycles int64; PauseTotalMs, CPUSeconds float64; NextGCBytes, MemLimitBytes int64
-    Pause PauseView
-}
-type SchedulerView struct{ Latency LatencyView }
-type LocksView   struct{ GlobalWaitSec float64; Observers []LockView }
-type StorageView struct {
-    DataDir string
-    Queues int; Segments, SizeBytes, CacheBytes, CacheLimit, CacheHits, CacheMisses int64
-    CommittedBytes, FlushedBytes, PendingBytes, OffsetStoreBytes int64
-}
+
 type QueueView struct {
     Name, Kind string
     Spec, Derived, Effective spec.Spec
     Counters   map[string]int64
     Gauges     map[string]int64
-    Rates      Rates
     Histograms map[string]HistogramView
-    Producers    ProducerView
-    Consumers    ConsumerView
-    Backpressure BackpressureView
-    Tasks        TaskView
-    Groups       []GroupView
+    Groups     []GroupView
+    WALWriter  string              // ring | iocp | pool (iow.Kind)
+    Rates      map[string]float64  // per-second increase over the last tick
+    Recent     map[string]int64    // increase over HealthWindow; counters that did not move are omitted
 }
-type Rates        struct{ AppendsPerSec, ReadsPerSec, EnqueuesPerSec, DequeuesPerSec, BytesInPerSec, BytesOutPerSec float64 }
-type TotalsView   struct{ Queues int; Messages uint64; Bytes int64 }
+func (q QueueView) Producers() ProducerView
+func (q QueueView) Consumers() ConsumerView
+func (q QueueView) Backpressure() BackpressureView
+func (q QueueView) Tasks() TaskView      // Active, InFlight, Ready, Delayed, OldestReady, DeadLetters, CheckpointLag, …
+
+type GroupView struct {
+    Name      string
+    Committed uint64        // next offset the group will read
+    Lag       uint64        // published records not committed
+    TimeLag   time.Duration // age of the record at Committed; 0 when caught up
+    Trend     GroupTrend    // keeping_up | falling_behind | stalled; empty until the window is half full
+}
 ```
 
-`Snapshot` methods: `IterQueues() iter.Seq[QueueView]`, `Queue(name) (QueueView, bool)`, `ResolveQueue(name)`, `ResolveQueues() iter.Seq[QueueView]`.
+The typed views are methods over the maps, so each reading has exactly one representation. The engine computes `TimeLag` by reading only the timestamp of the record at the committed offset (its index entry plus 8 bytes). There is no totals view: everything it held is a sum the reader can take.
+
+`Snapshot` methods: `IterQueues`, `Queue(name)`, `QueueOf(kind, name)`, `ResolveQueue(name)`, `ResolveQueues()` (effective spec derived over the session).
 
 ### Health (`state.go`)
 
 ```go
-type Health int
-const ( HealthOK Health = iota; HealthWarn; HealthCritical )
-func (h Health) String() string                          // "healthy"|"degraded"|"critical"
-func (q QueueView) IsLog/IsTask/IsInternal() bool
-func (q QueueView) Messages/SizeBytes/Segments/LastOffset/MinOffset() int64
-func (q QueueView) EffectiveSpec(session spec.Spec) spec.Spec
-func (q QueueView) MaxInFlight/MaxDeadLetters/MaxAttempts() int64
-func (q QueueView) Lease() time.Duration
-func (q QueueView) LagRatio/MaxLag() float64/uint64
-func GroupHealth(g GroupView) Health
+type Health int   // HealthOK | HealthWarn | HealthCritical → "healthy" | "degraded" | "critical"
+func GroupHealth(q QueueView, g GroupView) Health
 func QueueHealth(q QueueView) Health
-func NodeHealth(s Snapshot) Health
+func NodeHealth(s Snapshot) Health     // grades ResolveQueues, so it agrees with the rows a UI shows
+func (q QueueView) RetentionShare(g GroupView) float64   // time lag / max age, or lag / retained range under a byte bound
+func (q QueueView) LeaseUse() float64                    // recent p99 hold / lease
+func DiskUse(s StorageView) float64
 ```
 
-Queue signals: WAL channel/byte fill (≥0.5/0.9), queue-full events, retry-budget drops, blocked producers, task dead letters, task in-flight ratio (≥0.8/0.95), log group lag ratio (>0.1/>0.5). Node signals: cache fill (≥0.95), GC pause P99 (>10 ms/>50 ms), CPU cores per `GOMAXPROCS` (>0.8/>0.95). A non-finite reading reads as absent.
+| Queue signal | Warn | Critical |
+|---|---|---|
+| `wal_slots_used / wal_slots` | ≥ 0.5 | ≥ 0.9 |
+| recent `enqueue_rejections`, recent `dead_lettered`, `wal_blocked_producers` | > 0 | |
+| recent `dead_letters_dropped` (data loss), recent `corrupt_reads` (data damage) | | > 0 |
+| log: group `stalled` or `falling_behind` | any | |
+| log: group `RetentionShare` | > 0.5 | > 0.9 |
+| log: group committed below `min_offset` | | any |
+| task: `dead_letters` | > 0 | |
+| task: `active / max_in_flight` | ≥ 0.8 | ≥ 0.95 |
+| task: `oldest_ready_age` | ≥ 1 m | ≥ 10 m |
+| task: `LeaseUse` | ≥ 0.8 | |
+
+| Node signal | Warn | Critical |
+|---|---|---|
+| cache bytes / limit | ≥ 0.95 | |
+| GC pause p99 | > 10 ms | > 50 ms |
+| CPU cores / `GOMAXPROCS` | > 0.8 | > 0.95 |
+| open fds / max fds | ≥ 0.8 | ≥ 0.95 |
+| disk used / total | ≥ 0.9 | ≥ 0.95 |
+
+Group lag grades on its trend (Burrow-style), not its size, which scales with throughput; size matters only against retention. Event counters grade on `Recent`, so an event degrades its queue for one window. A zero reading is absent, never a violation, and a non-finite one reads as absent.
 
 ### Collector
 
 ```go
 type Config struct { Interval time.Duration; History int; Histograms bool; Disabled bool }
-type Collector struct { /* ... latest, history, subs, stop ... */ }
 func New(reg *Registry, cfg Config, sources ...Source) *Collector
-func (c *Collector) Start(ctx)
-func (c *Collector) Stop()
+func (c *Collector) Start(ctx) / Stop()
 func (c *Collector) Snapshot(ctx) (Snapshot, error)
 func (c *Collector) History() []Snapshot
 func (c *Collector) Subscribe() (<-chan Snapshot, func())
 ```
 
-`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `CPUCores` is a tick's own reading: each tick diffs cumulative CPU seconds against the previous tick and divides by the wall time, giving busy cores in the same unit as the bench columns; health divides it by `GOMAXPROCS`, so its thresholds mean "the process is using its whole CPU allowance". An on-demand `Snapshot` reports the last tick's value and never moves the baseline. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
+Each tick builds a snapshot (sources, then `mergeScopes`), then derives:
+
+- `Rates` and `CPUCores` against the previous tick.
+- `Recent` and group trends against the oldest history entry inside `HealthWindow`.
+
+A trend needs a window of at least `HealthWindow/2`, so a fresh node never calls a group stalled for missing one tick. An on-demand `Snapshot` inherits the last tick's derived readings, so polling between ticks never shrinks a window or moves a baseline. `mergeOwned` drops instruments a queue of that kind does not carry. Subscribers with a full buffer are dropped.
 
 ### Prometheus
 
@@ -1705,7 +1762,17 @@ type CollectOptions struct { PerQueue bool; TopNQueues int; Histograms bool }
 func NewSnapshotCollector(src SnapshotSource, opts CollectOptions) *SnapshotCollector
 ```
 
-`exposition.go` renders one `Snapshot` per scrape as `dto` metrics through an unchecked `prometheus.Collector`; the daemon serves it with `promhttp.HandlerFor` over a per-node registry. Global series (`mikyu_build_info`, `mikyu_runtime_*`, `mikyu_process_*`, `mikyu_gc_*`, `mikyu_scheduler_latency_seconds`, `mikyu_lock_*`, `mikyu_storage_*`, `mikyu_totals_*`) are always present. With `PerQueue`, each queue is rendered as labeled series (`queue="<name>"`), `TopNQueues` bounding cardinality by largest queues first. `mikyu_queue_info` carries effective config as labels; `mikyu_queue_faults_total` reports only faulted queues. Quantile summaries carry real `_sum`/`_count` where the snapshot has them; sample values coerce NaN/±Inf to zero; label pairs are sorted by name as the registry's consistency check requires. Family descriptors are cached per collector — `Gather` reads the family's name and help from the `Desc`, and a family's identity never varies across scrapes.
+`exposition.go` renders one `Snapshot` per scrape through an unchecked `prometheus.Collector`. Global families are always present: `mikyu_build_info`, `mikyu_runtime_*`, `mikyu_process_*` (including `max_fds` where set), `mikyu_gc_*`, `mikyu_scheduler_latency_seconds`, `mikyu_lock_*`, and `mikyu_storage_*` (including `disk_free_bytes`/`disk_total_bytes` where readable). `mikyu_server_*` appears once a wire server has served anything; an embedded node has none.
+
+With `PerQueue`, every table row becomes a `mikyu_queue_*` family labeled `queue` and `kind`. Groups carry an extra `group` label (`committed`, `lag`, `time_lag_seconds`). `TopNQueues` keeps the largest queues first.
+
+- `mikyu_queue_info` carries the effective config and `wal_writer` as labels.
+- Histograms export cumulative buckets with real `_sum`/`_count`.
+- The GC, scheduler and lock summaries carry windowed quantiles. Locks export only 0.99.
+- Sparse rows appear only while non-zero. Debug rows never appear.
+- Windowed judgments (group trend, rates, `CPUCores`) are not exported. PromQL derives them from the raw series.
+
+Labels come from a fixed allowlist (`TestExpositionLabelCardinalityIsBounded`), samples coerce NaN/±Inf to zero, and family descriptors are cached per collector.
 
 ---
 
@@ -2071,7 +2138,7 @@ func (o *observer) Stop()
 `run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`:
 
 - `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
-- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_pending` records, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`appends`/`wal_flushes`), commit p99 (diffed `wal_flush_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
+- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_unflushed_bytes`, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`records_in`/`wal_commits`), commit p99 (diffed `wal_commit_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
 - `sampleBacklog` — in runs that consume: the head minus the slowest cursor (log) or the active task count (task).
 - `sampleResources` — from the same snapshot and, under daemon or remote access, `readHostStats`: broker memory (`Heap.Sys − Heap.Released`, what the Go runtime holds, so mapped segment pages never count), and against the previous reading broker CPU cores, broker GC CPU cores, and client CPU cores. Broker deltas use the snapshot's own timestamp, so a remote host's clock never mixes with the bench's. Measure-phase rows also feed the run's `resourceMeter` peaks.
 
@@ -2244,7 +2311,7 @@ type SeriesWriter struct { file *os.File; row []byte }
 func OpenSeries(dir string) (*SeriesWriter, error)
 func (w *SeriesWriter) Append(r SeriesRow) error
 func (w *SeriesWriter) Close() error
-const CurrentVersion = 3
+const CurrentVersion = 4
 
 type Column int                       // ColOfferedRate … ColCfgMaxCache, in CSV order
 type ColumnSpec struct{ Key string; Unit Unit; Doc string }
@@ -2257,7 +2324,7 @@ func (r *SeriesRow) Set(c Column, v float64)     // ±Inf is stored as absent
 func (r SeriesRow) Get(c Column) (float64, bool)
 ```
 
-Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_pending_records`), processes (`broker_cpu_cores`, `broker_gc_cpu_cores`, `broker_mem_bytes`, `client_cpu_cores` — CPU in cores, CPU-seconds per wall second), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. The client column is absent under embedded access, where the bench is the broker. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
+Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_unflushed_bytes`), processes (`broker_cpu_cores`, `broker_gc_cpu_cores`, `broker_mem_bytes`, `client_cpu_cores` — CPU in cores, CPU-seconds per wall second), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. The client column is absent under embedded access, where the bench is the broker. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
 
 Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 

@@ -176,15 +176,14 @@ func queues(n int, msgs uint64) metrics.Snapshot {
 	s := metrics.Snapshot{
 		Timestamp: time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC),
 		Runtime:   metrics.RuntimeView{UptimeSec: 3, Goroutines: 42},
-		Storage:   metrics.StorageView{DataDir: "C:/data/mikyu", Segments: 3, SizeBytes: 4096},
-		Totals:    metrics.TotalsView{Queues: n, Messages: msgs, Bytes: 4096},
+		Storage:   metrics.StorageView{DataDir: "C:/data/mikyu", Queues: n, Segments: 3, SizeBytes: 4096},
 	}
 	for i := range n {
 		s.Queues = append(s.Queues, metrics.QueueView{
 			Name:     "queue-" + string(rune('a'+i)),
 			Kind:     "log",
-			Counters: map[string]int64{"appends": 1, "reads": 1},
-			Gauges:   map[string]int64{"messages": int64(msgs)},
+			Counters: map[string]int64{"records_in": 1, "records_out": 1},
+			Gauges:   map[string]int64{"last_offset": int64(msgs)},
 		})
 	}
 	return s

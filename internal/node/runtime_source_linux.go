@@ -17,7 +17,6 @@ const rssUnitBytes int64 = 1024
 const procTTL = 5 * time.Second
 
 type procStats struct {
-	vsz     int64
 	threads int64
 	fds     int64
 }
@@ -46,9 +45,6 @@ func readProcessRSS() int64 {
 	return pages * int64(os.Getpagesize())
 }
 
-// readProcessVSZ returns the process virtual memory size in bytes.
-func readProcessVSZ() int64 { return cachedProcStats().vsz }
-
 // readProcessThreads returns the number of OS threads in the process.
 func readProcessThreads() int64 { return cachedProcStats().threads }
 
@@ -73,16 +69,9 @@ func cachedProcStats() procStats {
 	return stats
 }
 
-// scanProcStats reads VSZ, thread count, and FD count from /proc.
+// scanProcStats reads the thread count and FD count from /proc.
 func scanProcStats() procStats {
 	var stats procStats
-	if data, err := os.ReadFile("/proc/self/stat"); err == nil {
-		if fields := strings.Fields(string(data)); len(fields) >= 23 {
-			if v, err := strconv.ParseInt(fields[22], 10, 64); err == nil && v >= 0 {
-				stats.vsz = v
-			}
-		}
-	}
 	if data, err := os.ReadFile("/proc/self/status"); err == nil {
 		for line := range strings.SplitSeq(string(data), "\n") {
 			value, ok := strings.CutPrefix(line, "Threads:")

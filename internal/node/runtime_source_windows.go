@@ -61,9 +61,6 @@ func readProcessRSS() int64 { return int64(readProcessMemory().WorkingSetSize) }
 // readProcessPeakRSS returns the largest working set the process has reached, in bytes.
 func readProcessPeakRSS() int64 { return int64(readProcessMemory().PeakWorkingSetSize) }
 
-// readProcessVSZ returns the process pagefile usage in bytes.
-func readProcessVSZ() int64 { return int64(readProcessMemory().PagefileUsage) }
-
 // windowsFiletime mirrors the Win32 FILETIME structure: 64-bit 100-ns units.
 type windowsFiletime struct {
 	LowDateTime  uint32
@@ -101,6 +98,9 @@ func readProcessSysSeconds() float64 {
 	_, kernel := readProcessTimes()
 	return kernel
 }
+
+// readProcessMaxFDs is 0: Windows sets no per-process handle limit worth grading against.
+func readProcessMaxFDs() int64 { return 0 }
 
 // readProcessFDs returns the process handle count.
 func readProcessFDs() int64 {

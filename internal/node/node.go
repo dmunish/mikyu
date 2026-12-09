@@ -134,8 +134,7 @@ func openNode(dir string, defaults spec.Spec, ao acquireOptions) (*Node, error) 
 		keys:            masters,
 		tap:             logtap.New(logtap.DefaultCapacity),
 	}
-	n.metrics = newCollector(mreg, ao.metrics, newRuntimeSource(), mgr, configSource{n})
-	preregisterServerMetrics(mreg)
+	n.metrics = newCollector(mreg, ao.metrics, newRuntimeSource(), mgr, configSource{n}, dueSource{n})
 	n.installAll(infos)
 	n.retentionWG.Go(func() { n.retention.Start(ctx) })
 	n.retentionWG.Go(func() { n.maintenanceLoop(ctx) })
@@ -427,6 +426,7 @@ func (n *Node) DeleteQueue(ctx context.Context, name string) error {
 	if err := n.mgr.Delete(ctx, name); err != nil {
 		return err
 	}
+	n.metrics.Registry().Drop(metrics.QueueScope(kind.String(), name))
 	n.mu.Lock()
 	delete(n.registry.Queues, registryKey(kind, name))
 	err = saveRegistry(n.dir, n.registry)

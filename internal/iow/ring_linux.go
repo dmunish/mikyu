@@ -581,6 +581,8 @@ func (w *ringWriter) Write(ctx context.Context, batch []Write, done func(error))
 }
 
 // Sync waits for outstanding batches, then fsyncs every file the writer owns.
+func (w *ringWriter) kind() string { return "ring" }
+
 func (w *ringWriter) Sync() error {
 	if err := w.currentError(); err != nil {
 		return err

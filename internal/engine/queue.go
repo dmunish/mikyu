@@ -73,6 +73,7 @@ var _ Storage = (*Queue)(nil)
 // creation, opening, and removal happen through os.Root handles. An optional
 // instrumentation scope records queue operations; without one they are no-ops.
 func openQueue(parentDir, name string, cfg Config, store *OffsetStore, scopes ...*metrics.Scope) (*Queue, error) {
+	start := time.Now()
 	parent, err := os.OpenRoot(parentDir)
 	if err != nil {
 		return nil, err
@@ -130,13 +131,18 @@ func openQueue(parentDir, name string, cfg Config, store *OffsetStore, scopes ..
 			return nil, err
 		}
 	}
+	q.m.openDuration.Set(int64(time.Since(start)))
 	return q, nil
 }
 
 func (q *Queue) locateSegment(offset uint64) (*segment, error) {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
+	return q.locateSegmentLocked(offset)
+}
 
+// locateSegmentLocked finds the segment holding offset. The caller must hold q.mu.
+func (q *Queue) locateSegmentLocked(offset uint64) (*segment, error) {
 	if offset < q.minOffset {
 		return nil, ErrOffsetTruncated
 	}
@@ -195,11 +201,14 @@ func (q *Queue) loadSegments() error {
 			q.closeSegments()
 			return err
 		}
-		rawEntries, err := seg.recover()
+		rawEntries, torn, err := seg.recover()
 		if err != nil {
 			_ = seg.Close()
 			q.closeSegments()
 			return err
+		}
+		if torn {
+			q.m.tornTails.Inc()
 		}
 
 		if i < len(bases)-1 {

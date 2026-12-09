@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "run_id": "bench-177261981234567890",
   "mode": "produce",
   "access": "embedded",
@@ -40,7 +40,7 @@
     "arch": "amd64",
     "go_version": "go1.27.0",
     "spec_version": 1,
-    "bench_version": 3,
+    "bench_version": 4,
     "client_cpu": 8,
     "cache_state": "warm",
     "timer_overhead_ns": 42
