@@ -255,19 +255,43 @@ type TotalsView struct {
 	Bytes    int64  `json:"bytes"`
 }
 
-// IterQueues yields each queue view in name order.
+// IterQueues yields each queue view in name order, log before task on a shared name.
 func (s Snapshot) IterQueues() iter.Seq[QueueView] {
 	queues := slices.Clone(s.Queues)
-	slices.SortFunc(queues, func(a, b QueueView) int {
-		return strings.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(queues, compareQueues)
 	return slices.Values(queues)
 }
 
-// Queue returns the named queue view.
+// compareQueues orders queue views by name, then kind, so log/x precedes task/x.
+func compareQueues(a, b QueueView) int {
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Kind, b.Kind)
+}
+
+// Queue returns the named queue view; a name held by both kinds resolves log-first.
 func (s Snapshot) Queue(name string) (QueueView, bool) {
+	var found QueueView
+	ok := false
 	for _, q := range s.Queues {
-		if q.Name == name {
+		if q.Name != name {
+			continue
+		}
+		if q.IsLog() {
+			return q, true
+		}
+		if !ok {
+			found, ok = q, true
+		}
+	}
+	return found, ok
+}
+
+// QueueOf returns the view of the queue with this kind and name.
+func (s Snapshot) QueueOf(kind, name string) (QueueView, bool) {
+	for _, q := range s.Queues {
+		if q.Kind == kind && q.Name == name {
 			return q, true
 		}
 	}

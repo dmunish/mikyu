@@ -310,6 +310,66 @@ func TestNodeSnapshotIncludesQueueInstruments(t *testing.T) {
 	assert.Zero(t, tqv.Tasks.InFlight)
 }
 
+// TestSnapshotSeparatesKindsSharingAName proves log/x and task/x keep their own instruments.
+func TestSnapshotSeparatesKindsSharingAName(t *testing.T) {
+	dir := t.TempDir()
+	n, release, err := Acquire(dir, spec.Spec{}, WithMetrics(MetricsConfig{Enabled: true, Interval: time.Hour, History: 4}))
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+
+	ctx := t.Context()
+	createLog(t, n, "shared", spec.Spec{})
+	createTask(t, n, "shared", spec.Spec{})
+	lq, err := n.LogQueue("shared")
+	require.NoError(t, err)
+	for range 3 {
+		_, err = lq.Append(ctx, []byte("x"))
+		require.NoError(t, err)
+	}
+	tq, err := n.TaskQueue("shared")
+	require.NoError(t, err)
+	_, err = tq.Enqueue(ctx, []byte("t"))
+	require.NoError(t, err)
+
+	snap, err := n.Metrics(ctx)
+	require.NoError(t, err)
+	logView, ok := snap.QueueOf("log", "shared")
+	require.True(t, ok)
+	taskView, ok := snap.QueueOf("task", "shared")
+	require.True(t, ok)
+	assert.EqualValues(t, 3, logView.Counters["appends"], "the log view counts only log appends")
+	assert.Zero(t, logView.Counters["enqueues"])
+	assert.EqualValues(t, 1, taskView.Counters["enqueues"])
+	assert.EqualValues(t, 1, taskView.Tasks.Active)
+	for _, q := range snap.Queues {
+		if q.Name != "server" {
+			assert.NotEqual(t, "internal", q.Kind, "no queue scope leaks out as an internal view: %s", q.Name)
+		}
+	}
+}
+
+// TestDeleteQueueStopsReporting proves a deleted queue leaves no stale view behind.
+func TestDeleteQueueStopsReporting(t *testing.T) {
+	dir := t.TempDir()
+	n, release, err := Acquire(dir, spec.Spec{}, WithMetrics(MetricsConfig{Enabled: true, Interval: time.Hour, History: 4}))
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+
+	ctx := t.Context()
+	createLog(t, n, "gone", spec.Spec{})
+	lq, err := n.LogQueue("gone")
+	require.NoError(t, err)
+	_, err = lq.Append(ctx, []byte("x"))
+	require.NoError(t, err)
+	require.NoError(t, n.DeleteQueue(ctx, "gone"))
+
+	snap, err := n.Metrics(ctx)
+	require.NoError(t, err)
+	for _, q := range snap.Queues {
+		assert.NotEqual(t, "gone", q.Name, "deleted queue still reports as %s", q.Kind)
+	}
+}
+
 // TestNodeSnapshotPublishesQueueConfig proves the config source stamps the
 // session layer and each queue's stored spec, so consumers can derive effective
 // values without the node re-resolving them per scrape.

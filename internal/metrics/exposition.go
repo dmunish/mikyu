@@ -349,7 +349,7 @@ func (e exposition) queueGauges(queues []QueueView) {
 	for _, key := range sortedKeys(queues, func(q QueueView) map[string]int64 { return q.Gauges }) {
 		for _, q := range queues {
 			if v, ok := q.Gauges[key]; ok {
-				e.series(gaugeName(key), helpOr(gaugeHelp, key, "Queue gauge."), dto.MetricType_GAUGE, float64(v), [2]string{"queue", q.Name})
+				e.series(gaugeName(key), helpOr(gaugeHelp, key, "Queue gauge."), dto.MetricType_GAUGE, float64(v), queueLabels(q)...)
 			}
 		}
 	}
@@ -363,7 +363,7 @@ func (e exposition) queueCounters(queues []QueueView) {
 		}
 		for _, q := range queues {
 			if v, ok := q.Counters[key]; ok {
-				e.series(counterName(key), counterHelpFor(key), dto.MetricType_COUNTER, float64(v), [2]string{"queue", q.Name})
+				e.series(counterName(key), counterHelpFor(key), dto.MetricType_COUNTER, float64(v), queueLabels(q)...)
 			}
 		}
 	}
@@ -373,7 +373,7 @@ func (e exposition) queueCounters(queues []QueueView) {
 func (e exposition) queueRates(queues []QueueView) {
 	for _, key := range sortedRateKeys() {
 		for _, q := range queues {
-			e.series("mikyu_queue_"+key, rateHelp[key], dto.MetricType_GAUGE, rateOf(q.Rates, key), [2]string{"queue", q.Name})
+			e.series("mikyu_queue_"+key, rateHelp[key], dto.MetricType_GAUGE, rateOf(q.Rates, key), queueLabels(q)...)
 		}
 	}
 }
@@ -392,7 +392,7 @@ func (e exposition) queueFaults(queues []QueueView) {
 	}
 	for _, q := range queues {
 		if n := q.Counters[faultsCounter]; n > 0 {
-			e.series(faultsMetric, faultsHelp, dto.MetricType_COUNTER, float64(n), [2]string{"queue", q.Name})
+			e.series(faultsMetric, faultsHelp, dto.MetricType_COUNTER, float64(n), queueLabels(q)...)
 		}
 	}
 }
@@ -413,7 +413,7 @@ func (e exposition) queueViews(queues []QueueView) {
 			if f.counter {
 				dst = counterVals
 			}
-			put(dst, f.name, q.Name, f.value)
+			put(dst, f.name, QueueScope(q.Kind, q.Name), f.value)
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(gaugeVals)) {
@@ -427,8 +427,8 @@ func (e exposition) queueViews(queues []QueueView) {
 // viewFamily emits one typed-view family, one sample per queue holding it.
 func (e exposition) viewFamily(name, help string, typ dto.MetricType, values map[string]float64, queues []QueueView) {
 	for _, q := range queues {
-		if v, ok := values[q.Name]; ok {
-			e.series(name, help, typ, v, [2]string{"queue", q.Name})
+		if v, ok := values[QueueScope(q.Kind, q.Name)]; ok {
+			e.series(name, help, typ, v, queueLabels(q)...)
 		}
 	}
 }
@@ -440,7 +440,7 @@ func (e exposition) queueGroups(queues []QueueView) {
 	}
 	for _, q := range queues {
 		for _, g := range q.Groups {
-			labels := [][2]string{{"queue", q.Name}, {"group", g.Name}}
+			labels := append(queueLabels(q), [2]string{"group", g.Name})
 			e.series("mikyu_queue_group_committed", "Last offset a group committed.", dto.MetricType_GAUGE, float64(g.Committed), labels...)
 			e.series("mikyu_queue_group_high_water", "Highest offset a group has read.", dto.MetricType_GAUGE, float64(g.HighWater), labels...)
 			e.series("mikyu_queue_group_lag", "Messages available but not yet consumed by a group.", dto.MetricType_GAUGE, float64(g.Lag), labels...)
@@ -455,7 +455,7 @@ func (e exposition) queueHistograms(queues []QueueView) {
 		help := helpOr(histogramHelp, key, "Queue latency distribution.")
 		for _, q := range queues {
 			if h, ok := q.Histograms[key]; ok {
-				e.histogram(name, help, h, [2]string{"queue", q.Name})
+				e.histogram(name, help, h, queueLabels(q)...)
 			}
 		}
 		// The summary lives in its own family: a quantile sample cannot share a
@@ -468,10 +468,18 @@ func (e exposition) queueHistograms(queues []QueueView) {
 					{0.9, h.P90},
 					{0.99, h.P99},
 					{math.Inf(1), h.Max},
-				}, [2]string{"queue", q.Name})
+				}, queueLabels(q)...)
 			}
 		}
 	}
+}
+
+// queueLabels identifies one queue's series: its name and kind, since log/x and task/x are distinct queues.
+func queueLabels(q QueueView) [][2]string {
+	if q.Kind == "" {
+		return [][2]string{{"queue", q.Name}}
+	}
+	return [][2]string{{"queue", q.Name}, {"kind", q.Kind}}
 }
 
 // millis converts a millisecond reading to seconds.
@@ -550,7 +558,7 @@ func infoPairs(q QueueView) [][2]string {
 		"max_segment_age":     s.Storage.MaxSegmentAge.String(),
 	}
 	pairs := make([][2]string, 0, len(dials)+2)
-	pairs = append(pairs, [2]string{"queue", q.Name}, [2]string{"kind", q.Kind})
+	pairs = append(pairs, queueLabels(q)...)
 	for _, k := range slices.Sorted(maps.Keys(dials)) {
 		pairs = append(pairs, [2]string{k, dials[k]})
 	}

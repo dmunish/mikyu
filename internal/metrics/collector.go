@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -200,9 +199,7 @@ func (c *Collector) build(ctx context.Context) Snapshot {
 	if prev := c.latest.Load(); prev != nil {
 		computeRates(prev, &snap)
 	}
-	slices.SortFunc(snap.Queues, func(a, b QueueView) int {
-		return strings.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(snap.Queues, compareQueues)
 	snap.Totals = totalize(snap)
 	return snap
 }
@@ -212,8 +209,8 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 		return
 	}
 	index := make(map[string]int, len(snap.Queues))
-	for i := range snap.Queues {
-		index[snap.Queues[i].Name] = i
+	for i, q := range snap.Queues {
+		index[QueueScope(q.Kind, q.Name)] = i
 	}
 	for scope := range c.reg.Scopes() {
 		if scope == nil {
@@ -222,14 +219,15 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 		counters, gauges, histograms := scope.read()
 		pos, ok := index[scope.Name()]
 		if !ok {
-			snap.Queues = append(snap.Queues, QueueView{Name: scope.Name(), Kind: "internal"})
+			kind, name, isQueue := SplitQueueScope(scope.Name())
+			if !isQueue {
+				kind, name = kindInternal, scope.Name()
+			}
+			snap.Queues = append(snap.Queues, QueueView{Name: name, Kind: kind})
 			pos = len(snap.Queues) - 1
 			index[scope.Name()] = pos
 		}
 		qv := &snap.Queues[pos]
-		if qv.Kind == "" {
-			qv.Kind = "internal"
-		}
 		// Sources and scopes both contribute instruments to the same queue view,
 		// so merge rather than replace: a source's gauges must survive.
 		mergeInt64(&qv.Counters, counters)
@@ -298,10 +296,10 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 	}
 	prevIndex := make(map[string]QueueView, len(prev.Queues))
 	for _, q := range prev.Queues {
-		prevIndex[q.Name] = q
+		prevIndex[QueueScope(q.Kind, q.Name)] = q
 	}
 	for i := range next.Queues {
-		p, ok := prevIndex[next.Queues[i].Name]
+		p, ok := prevIndex[QueueScope(next.Queues[i].Kind, next.Queues[i].Name)]
 		if !ok {
 			continue
 		}

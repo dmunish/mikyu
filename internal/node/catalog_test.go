@@ -297,7 +297,7 @@ func TestGoroutineStabilityAcrossScrapes(t *testing.T) {
 
 // gauge reads one published instrument for a queue.
 func (n *Node) gauge(name, instrument string) int64 {
-	return n.metrics.Registry().Scope(name).Gauge(instrument).Load()
+	return n.queueScope(manager.KindTask, name).Gauge(instrument).Load()
 }
 
 // TestNodeLockObserverRecordsContention: a writer holding Node.mu charges the read row.

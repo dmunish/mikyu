@@ -209,3 +209,27 @@ func TestCPUCores(t *testing.T) {
 	assert.Zero(t, cpuCores(&prev, snap(0, 11)), "no elapsed time")
 	assert.Zero(t, cpuCores(&prev, snap(time.Second, 9)), "a counter that went back")
 }
+
+// TestCollectorKeepsKindsApart: scopes match views by kind and name, never by name alone.
+func TestCollectorKeepsKindsApart(t *testing.T) {
+	reg := NewRegistry(Config{})
+	reg.Prefixed("log").Scope("x").Counter("appends").Add(7)
+	reg.Prefixed("task").Scope("x").Counter("appends").Add(2)
+	reg.Prefixed("task").Scope("orphan").Counter("queue_faults").Inc()
+	src := SourceFunc(func(_ context.Context, dst *Snapshot) {
+		dst.Queues = append(dst.Queues, QueueView{Name: "x", Kind: "task"}, QueueView{Name: "x", Kind: "log"})
+	})
+	c := New(reg, Config{Interval: time.Hour}, src)
+
+	snap, err := c.Snapshot(t.Context())
+	require.NoError(t, err)
+	logView, _ := snap.QueueOf("log", "x")
+	taskView, _ := snap.QueueOf("task", "x")
+	assert.EqualValues(t, 7, logView.Counters["appends"])
+	assert.EqualValues(t, 2, taskView.Counters["appends"])
+	orphan, ok := snap.QueueOf("task", "orphan")
+	require.True(t, ok, "a scope with no source view still reports under its own kind")
+	assert.EqualValues(t, 1, orphan.Counters["queue_faults"])
+	first, _ := snap.Queue("x")
+	assert.Equal(t, "log", first.Kind, "a shared name resolves log-first")
+}

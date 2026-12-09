@@ -137,10 +137,10 @@ func TestExpositionPercentileQuantiles(t *testing.T) {
 
 	assert.Contains(t, out, "# TYPE mikyu_queue_append_duration_quantiles_seconds summary")
 	for _, label := range []string{`quantile="0.5"`, `quantile="0.9"`, `quantile="0.99"`, `quantile="+Inf"`} {
-		assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds{queue="events",`+label+"}")
+		assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds{kind="log",queue="events",`+label+"}")
 	}
-	assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds_count{queue="events"} 10`)
-	assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds_sum{queue="events"} 0.5`)
+	assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds_count{kind="log",queue="events"} 10`)
+	assert.Contains(t, out, `mikyu_queue_append_duration_quantiles_seconds_sum{kind="log",queue="events"} 0.5`)
 }
 
 // TestExpositionQuantilesAreMonotone: computed quantiles never decrease as p rises.
@@ -197,9 +197,9 @@ func TestExpositionInfoSkipsInternalScopes(t *testing.T) {
 
 	assert.Equal(t, 1, strings.Count(out, "mikyu_queue_info{"))
 	assert.Contains(t, out, `mikyu_queue_info{`)
-	assert.NotContains(t, out, `kind="internal"`)
-	assert.Contains(t, out, `mikyu_queue_connections{queue="server"} 3`)
-	assert.Contains(t, out, `mikyu_queue_op_connections_rejected_total{queue="server"} 1`)
+	assert.NotContains(t, out, `mikyu_queue_info{kind="internal"`)
+	assert.Contains(t, out, `mikyu_queue_connections{kind="internal",queue="server"} 3`)
+	assert.Contains(t, out, `mikyu_queue_op_connections_rejected_total{kind="internal",queue="server"} 1`)
 }
 
 // TestExpositionNoNaNOrInf: no sample value is NaN or infinite.
@@ -226,7 +226,7 @@ func TestExpositionNoNaNOrInf(t *testing.T) {
 		assert.NotEqual(t, "-Inf", value, "sample value is -Inf: %s", line)
 	}
 	assert.Contains(t, out, "mikyu_runtime_uptime_seconds 0")
-	assert.Contains(t, out, `mikyu_queue_backpressure_wal_channel_fill{queue="events"} 0`)
+	assert.Contains(t, out, `mikyu_queue_backpressure_wal_channel_fill{kind="log",queue="events"} 0`)
 }
 
 // TestExpositionCounterSuffixInvariant: every counter family ends in _total.
@@ -254,7 +254,7 @@ func TestExpositionFaultsSeries(t *testing.T) {
 	out := renderCollector(t, goldenSnapshot(), CollectOptions{PerQueue: true})
 
 	assert.Contains(t, out, "# TYPE mikyu_queue_faults_total counter")
-	assert.Contains(t, out, `mikyu_queue_faults_total{queue="events"} 1`)
+	assert.Contains(t, out, `mikyu_queue_faults_total{kind="log",queue="events"} 1`)
 	assert.NotContains(t, out, `mikyu_queue_faults_total{queue="jobs"}`)
 
 	zero := Snapshot{Queues: []QueueView{{Name: "clean", Counters: map[string]int64{"queue_faults": 0}}}}
@@ -282,10 +282,10 @@ func TestExpositionNilMapsSkipped(t *testing.T) {
 func TestExpositionTaskViewSeries(t *testing.T) {
 	out := renderCollector(t, goldenSnapshot(), CollectOptions{PerQueue: true})
 
-	assert.Contains(t, out, `mikyu_queue_tasks_active{queue="jobs"} 42`)
-	assert.Contains(t, out, `mikyu_queue_tasks_in_flight{queue="jobs"} 8`)
-	assert.Contains(t, out, `mikyu_queue_tasks_dead_letters{queue="jobs"} 2`)
-	assert.Contains(t, out, `mikyu_queue_tasks_checkpoint_lag{queue="jobs"} 3`)
+	assert.Contains(t, out, `mikyu_queue_tasks_active{kind="task",queue="jobs"} 42`)
+	assert.Contains(t, out, `mikyu_queue_tasks_in_flight{kind="task",queue="jobs"} 8`)
+	assert.Contains(t, out, `mikyu_queue_tasks_dead_letters{kind="task",queue="jobs"} 2`)
+	assert.Contains(t, out, `mikyu_queue_tasks_checkpoint_lag{kind="task",queue="jobs"} 3`)
 	assert.NotContains(t, out, `mikyu_queue_tasks_active{queue="events"}`)
 	assert.NotContains(t, out, `active=42`)
 }
@@ -388,9 +388,9 @@ func TestExpositionGroupSeries(t *testing.T) {
 	snap.Queues[0].Groups = []GroupView{{Name: "analytics", Committed: 900, HighWater: 1000, Lag: 100}}
 	out := renderCollector(t, snap, CollectOptions{PerQueue: true})
 
-	assert.Contains(t, out, `mikyu_queue_group_committed{group="analytics",queue="events"} 900`)
-	assert.Contains(t, out, `mikyu_queue_group_high_water{group="analytics",queue="events"} 1000`)
-	assert.Contains(t, out, `mikyu_queue_group_lag{group="analytics",queue="events"} 100`)
+	assert.Contains(t, out, `mikyu_queue_group_committed{group="analytics",kind="log",queue="events"} 900`)
+	assert.Contains(t, out, `mikyu_queue_group_high_water{group="analytics",kind="log",queue="events"} 1000`)
+	assert.Contains(t, out, `mikyu_queue_group_lag{group="analytics",kind="log",queue="events"} 100`)
 }
 
 // TestExpositionGroupFamiliesOmittedWhenNoGroups: no groups, no group families.
@@ -404,9 +404,9 @@ func TestExpositionRates(t *testing.T) {
 	snap.Queues[0].Rates = Rates{AppendsPerSec: 1200, ReadsPerSec: 800, BytesInPerSec: 4096}
 	out := renderCollector(t, snap, CollectOptions{PerQueue: true})
 
-	assert.Contains(t, out, "mikyu_queue_appends_per_second{queue=\"events\"} 1200")
-	assert.Contains(t, out, "mikyu_queue_reads_per_second{queue=\"events\"} 800")
-	assert.Contains(t, out, "mikyu_queue_bytes_in_per_second{queue=\"events\"} 4096")
+	assert.Contains(t, out, "mikyu_queue_appends_per_second{kind=\"log\",queue=\"events\"} 1200")
+	assert.Contains(t, out, "mikyu_queue_reads_per_second{kind=\"log\",queue=\"events\"} 800")
+	assert.Contains(t, out, "mikyu_queue_bytes_in_per_second{kind=\"log\",queue=\"events\"} 4096")
 }
 
 // TestExpositionStartTimeOmittedWhenUptimeUnknown: no uptime, no bogus start time.

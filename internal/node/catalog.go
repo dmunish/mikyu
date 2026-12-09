@@ -7,6 +7,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/manager"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/queue/logqueue"
 	"github.com/dmunish/mikyu/internal/queue/retention"
 	"github.com/dmunish/mikyu/internal/queue/taskqueue"
@@ -66,7 +67,7 @@ func (n *Node) installLog(name string, eff spec.Spec) (*logEntry, error) {
 	n.finishInstall(func() { close(e.ready) })
 	if err != nil {
 		e.err = err
-		n.recordFault(name, err)
+		n.recordFault(manager.KindLog, name, err)
 		return e, err
 	}
 	return e, nil
@@ -87,7 +88,7 @@ func (n *Node) installTask(name string, eff spec.Spec) (*taskEntry, error) {
 	storage, err := n.mgr.GetOf(name, manager.KindTask)
 	if err == nil {
 		e.q, err = taskqueue.New(name, storage, taskDefaultsFor(eff),
-			n.archiveLogFor(), n.metrics.Registry().Scope(name))
+			n.archiveLogFor(), n.queueScope(manager.KindTask, name))
 	}
 	if err == nil {
 		n.retention.RegisterTarget(&retention.Target{Name: name, Storage: storage, Driver: e.q})
@@ -96,7 +97,7 @@ func (n *Node) installTask(name string, eff spec.Spec) (*taskEntry, error) {
 	n.finishInstall(func() { close(e.ready) })
 	if err != nil {
 		e.err = err
-		n.recordFault(name, err)
+		n.recordFault(manager.KindTask, name, err)
 		return e, err
 	}
 	return e, nil
@@ -111,9 +112,14 @@ func (n *Node) finishInstall(wake func()) {
 }
 
 // recordFault counts a queue whose driver could not be built and logs why.
-func (n *Node) recordFault(name string, err error) {
-	n.metrics.Registry().Scope(name).Counter("queue_faults").Inc()
-	slog.Warn("queue install failed; queue is faulted", "queue", name, "err", err)
+func (n *Node) recordFault(kind manager.Kind, name string, err error) {
+	n.queueScope(kind, name).Counter("queue_faults").Inc()
+	slog.Warn("queue install failed; queue is faulted", "queue", name, "kind", kind, "err", err)
+}
+
+// queueScope returns the metrics scope that instruments one queue.
+func (n *Node) queueScope(kind manager.Kind, name string) *metrics.Scope {
+	return n.metrics.Registry().Scope(metrics.QueueScope(kind.String(), name))
 }
 
 // dropLog removes a failed log install so the name can be installed again.

@@ -50,140 +50,140 @@ mikyu_process_threads 0
 mikyu_process_vsz_bytes 0
 # HELP mikyu_queue_append_duration_quantiles_seconds Append latency in seconds.
 # TYPE mikyu_queue_append_duration_quantiles_seconds summary
-mikyu_queue_append_duration_quantiles_seconds{queue="events",quantile="0.5"} 0.001
-mikyu_queue_append_duration_quantiles_seconds{queue="events",quantile="0.9"} 0.01
-mikyu_queue_append_duration_quantiles_seconds{queue="events",quantile="0.99"} 0.01
-mikyu_queue_append_duration_quantiles_seconds{queue="events",quantile="+Inf"} 0.01
-mikyu_queue_append_duration_quantiles_seconds_sum{queue="events"} 0.5
-mikyu_queue_append_duration_quantiles_seconds_count{queue="events"} 10
+mikyu_queue_append_duration_quantiles_seconds{kind="log",queue="events",quantile="0.5"} 0.001
+mikyu_queue_append_duration_quantiles_seconds{kind="log",queue="events",quantile="0.9"} 0.01
+mikyu_queue_append_duration_quantiles_seconds{kind="log",queue="events",quantile="0.99"} 0.01
+mikyu_queue_append_duration_quantiles_seconds{kind="log",queue="events",quantile="+Inf"} 0.01
+mikyu_queue_append_duration_quantiles_seconds_sum{kind="log",queue="events"} 0.5
+mikyu_queue_append_duration_quantiles_seconds_count{kind="log",queue="events"} 10
 # HELP mikyu_queue_append_duration_seconds Append latency in seconds.
 # TYPE mikyu_queue_append_duration_seconds histogram
-mikyu_queue_append_duration_seconds_bucket{queue="events",le="0.001"} 5
-mikyu_queue_append_duration_seconds_bucket{queue="events",le="0.01"} 8
-mikyu_queue_append_duration_seconds_bucket{queue="events",le="+Inf"} 10
-mikyu_queue_append_duration_seconds_sum{queue="events"} 0.5
-mikyu_queue_append_duration_seconds_count{queue="events"} 10
+mikyu_queue_append_duration_seconds_bucket{kind="log",queue="events",le="0.001"} 5
+mikyu_queue_append_duration_seconds_bucket{kind="log",queue="events",le="0.01"} 8
+mikyu_queue_append_duration_seconds_bucket{kind="log",queue="events",le="+Inf"} 10
+mikyu_queue_append_duration_seconds_sum{kind="log",queue="events"} 0.5
+mikyu_queue_append_duration_seconds_count{kind="log",queue="events"} 10
 # HELP mikyu_queue_appends_per_second Appends per second.
 # TYPE mikyu_queue_appends_per_second gauge
-mikyu_queue_appends_per_second{queue="events"} 0
-mikyu_queue_appends_per_second{queue="jobs"} 0
+mikyu_queue_appends_per_second{kind="log",queue="events"} 0
+mikyu_queue_appends_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_appends_total Log appends.
 # TYPE mikyu_queue_appends_total counter
-mikyu_queue_appends_total{queue="events"} 10
+mikyu_queue_appends_total{kind="log",queue="events"} 10
 # HELP mikyu_queue_backpressure_consumer_parks_total Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_consumer_parks_total counter
-mikyu_queue_backpressure_consumer_parks_total{queue="events"} 0
+mikyu_queue_backpressure_consumer_parks_total{kind="log",queue="events"} 0
 # HELP mikyu_queue_backpressure_producer_blocks_total Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_producer_blocks_total counter
-mikyu_queue_backpressure_producer_blocks_total{queue="events"} 0
+mikyu_queue_backpressure_producer_blocks_total{kind="log",queue="events"} 0
 # HELP mikyu_queue_backpressure_queue_full_events_total Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_queue_full_events_total counter
-mikyu_queue_backpressure_queue_full_events_total{queue="events"} 1
+mikyu_queue_backpressure_queue_full_events_total{kind="log",queue="events"} 1
 # HELP mikyu_queue_backpressure_retry_budget_drops_total Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_retry_budget_drops_total counter
-mikyu_queue_backpressure_retry_budget_drops_total{queue="events"} 0
+mikyu_queue_backpressure_retry_budget_drops_total{kind="log",queue="events"} 0
 # HELP mikyu_queue_backpressure_wal_byte_fill Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_wal_byte_fill gauge
-mikyu_queue_backpressure_wal_byte_fill{queue="events"} 0.0006
+mikyu_queue_backpressure_wal_byte_fill{kind="log",queue="events"} 0.0006
 # HELP mikyu_queue_backpressure_wal_channel_fill Backpressure signals for the queue.
 # TYPE mikyu_queue_backpressure_wal_channel_fill gauge
-mikyu_queue_backpressure_wal_channel_fill{queue="events"} 0.003
+mikyu_queue_backpressure_wal_channel_fill{kind="log",queue="events"} 0.003
 # HELP mikyu_queue_bytes_in_per_second Bytes appended per second.
 # TYPE mikyu_queue_bytes_in_per_second gauge
-mikyu_queue_bytes_in_per_second{queue="events"} 0
-mikyu_queue_bytes_in_per_second{queue="jobs"} 0
+mikyu_queue_bytes_in_per_second{kind="log",queue="events"} 0
+mikyu_queue_bytes_in_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_bytes_out_per_second Bytes read per second.
 # TYPE mikyu_queue_bytes_out_per_second gauge
-mikyu_queue_bytes_out_per_second{queue="events"} 0
-mikyu_queue_bytes_out_per_second{queue="jobs"} 0
+mikyu_queue_bytes_out_per_second{kind="log",queue="events"} 0
+mikyu_queue_bytes_out_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_consumers_dequeue_park_events_total Consumer-side pressure on the queue.
 # TYPE mikyu_queue_consumers_dequeue_park_events_total counter
-mikyu_queue_consumers_dequeue_park_events_total{queue="events"} 0
+mikyu_queue_consumers_dequeue_park_events_total{kind="log",queue="events"} 0
 # HELP mikyu_queue_consumers_fetch_park_events_total Consumer-side pressure on the queue.
 # TYPE mikyu_queue_consumers_fetch_park_events_total counter
-mikyu_queue_consumers_fetch_park_events_total{queue="events"} 42
+mikyu_queue_consumers_fetch_park_events_total{kind="log",queue="events"} 42
 # HELP mikyu_queue_consumers_in_flight Consumer-side pressure on the queue.
 # TYPE mikyu_queue_consumers_in_flight gauge
-mikyu_queue_consumers_in_flight{queue="events"} 4
+mikyu_queue_consumers_in_flight{kind="log",queue="events"} 4
 # HELP mikyu_queue_consumers_parked_dequeue Consumer-side pressure on the queue.
 # TYPE mikyu_queue_consumers_parked_dequeue gauge
-mikyu_queue_consumers_parked_dequeue{queue="events"} 0
+mikyu_queue_consumers_parked_dequeue{kind="log",queue="events"} 0
 # HELP mikyu_queue_consumers_parked_fetch Consumer-side pressure on the queue.
 # TYPE mikyu_queue_consumers_parked_fetch gauge
-mikyu_queue_consumers_parked_fetch{queue="events"} 2
+mikyu_queue_consumers_parked_fetch{kind="log",queue="events"} 2
 # HELP mikyu_queue_dequeues_per_second Tasks dequeued per second.
 # TYPE mikyu_queue_dequeues_per_second gauge
-mikyu_queue_dequeues_per_second{queue="events"} 0
-mikyu_queue_dequeues_per_second{queue="jobs"} 0
+mikyu_queue_dequeues_per_second{kind="log",queue="events"} 0
+mikyu_queue_dequeues_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_enqueues_per_second Tasks enqueued per second.
 # TYPE mikyu_queue_enqueues_per_second gauge
-mikyu_queue_enqueues_per_second{queue="events"} 0
-mikyu_queue_enqueues_per_second{queue="jobs"} 0
+mikyu_queue_enqueues_per_second{kind="log",queue="events"} 0
+mikyu_queue_enqueues_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_enqueues_total Tasks enqueued.
 # TYPE mikyu_queue_enqueues_total counter
-mikyu_queue_enqueues_total{queue="jobs"} 5
+mikyu_queue_enqueues_total{kind="task",queue="jobs"} 5
 # HELP mikyu_queue_faults_total Queues whose driver failed to install.
 # TYPE mikyu_queue_faults_total counter
-mikyu_queue_faults_total{queue="events"} 1
+mikyu_queue_faults_total{kind="log",queue="events"} 1
 # HELP mikyu_queue_info Effective configuration of the queue.
 # TYPE mikyu_queue_info gauge
 mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="log",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="24h0m0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="events"} 1
 mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="task",lease="30s",max_attempts="5",max_cache="33554432",max_dead_letters="100000",max_flush_bytes="1048576",max_flush_wait="10ms",max_in_flight="100000",max_payload="1048576",max_retention_age="0s",max_retention_bytes="0",max_segment="67108864",max_segment_age="1h0m0s",queue="jobs"} 1
 # HELP mikyu_queue_messages Messages stored in the queue.
 # TYPE mikyu_queue_messages gauge
-mikyu_queue_messages{queue="events"} 10
-mikyu_queue_messages{queue="jobs"} 2
+mikyu_queue_messages{kind="log",queue="events"} 10
+mikyu_queue_messages{kind="task",queue="jobs"} 2
 # HELP mikyu_queue_producers_block_events_total Producer-side pressure on the queue.
 # TYPE mikyu_queue_producers_block_events_total counter
-mikyu_queue_producers_block_events_total{queue="events"} 3
+mikyu_queue_producers_block_events_total{kind="log",queue="events"} 3
 # HELP mikyu_queue_producers_blocked_on_wal Producer-side pressure on the queue.
 # TYPE mikyu_queue_producers_blocked_on_wal gauge
-mikyu_queue_producers_blocked_on_wal{queue="events"} 2
+mikyu_queue_producers_blocked_on_wal{kind="log",queue="events"} 2
 # HELP mikyu_queue_producers_in_flight Producer-side pressure on the queue.
 # TYPE mikyu_queue_producers_in_flight gauge
-mikyu_queue_producers_in_flight{queue="events"} 8
+mikyu_queue_producers_in_flight{kind="log",queue="events"} 8
 # HELP mikyu_queue_reads_per_second Reads per second.
 # TYPE mikyu_queue_reads_per_second gauge
-mikyu_queue_reads_per_second{queue="events"} 0
-mikyu_queue_reads_per_second{queue="jobs"} 0
+mikyu_queue_reads_per_second{kind="log",queue="events"} 0
+mikyu_queue_reads_per_second{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_reads_total Log reads.
 # TYPE mikyu_queue_reads_total counter
-mikyu_queue_reads_total{queue="events"} 4
+mikyu_queue_reads_total{kind="log",queue="events"} 4
 # HELP mikyu_queue_segments Segments in the queue.
 # TYPE mikyu_queue_segments gauge
-mikyu_queue_segments{queue="events"} 1
-mikyu_queue_segments{queue="jobs"} 1
+mikyu_queue_segments{kind="log",queue="events"} 1
+mikyu_queue_segments{kind="task",queue="jobs"} 1
 # HELP mikyu_queue_size_bytes On-disk bytes used by the queue.
 # TYPE mikyu_queue_size_bytes gauge
-mikyu_queue_size_bytes{queue="events"} 2048
-mikyu_queue_size_bytes{queue="jobs"} 1024
+mikyu_queue_size_bytes{kind="log",queue="events"} 2048
+mikyu_queue_size_bytes{kind="task",queue="jobs"} 1024
 # HELP mikyu_queue_tasks_active Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_active gauge
-mikyu_queue_tasks_active{queue="jobs"} 42
+mikyu_queue_tasks_active{kind="task",queue="jobs"} 42
 # HELP mikyu_queue_tasks_checkpoint_lag Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_checkpoint_lag gauge
-mikyu_queue_tasks_checkpoint_lag{queue="jobs"} 3
+mikyu_queue_tasks_checkpoint_lag{kind="task",queue="jobs"} 3
 # HELP mikyu_queue_tasks_checkpoint_lsn Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_checkpoint_lsn gauge
-mikyu_queue_tasks_checkpoint_lsn{queue="jobs"} 0
+mikyu_queue_tasks_checkpoint_lsn{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_tasks_dead_letters Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_dead_letters gauge
-mikyu_queue_tasks_dead_letters{queue="jobs"} 2
+mikyu_queue_tasks_dead_letters{kind="task",queue="jobs"} 2
 # HELP mikyu_queue_tasks_dirty Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_dirty gauge
-mikyu_queue_tasks_dirty{queue="jobs"} 0
+mikyu_queue_tasks_dirty{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_tasks_in_flight Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_in_flight gauge
-mikyu_queue_tasks_in_flight{queue="jobs"} 8
+mikyu_queue_tasks_in_flight{kind="task",queue="jobs"} 8
 # HELP mikyu_queue_tasks_schedule_heap Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_schedule_heap gauge
-mikyu_queue_tasks_schedule_heap{queue="jobs"} 0
+mikyu_queue_tasks_schedule_heap{kind="task",queue="jobs"} 0
 # HELP mikyu_queue_tasks_scheduled Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_scheduled gauge
-mikyu_queue_tasks_scheduled{queue="jobs"} 34
+mikyu_queue_tasks_scheduled{kind="task",queue="jobs"} 34
 # HELP mikyu_queue_tasks_uncheckpointed Task occupancy and checkpoint health for the queue.
 # TYPE mikyu_queue_tasks_uncheckpointed gauge
-mikyu_queue_tasks_uncheckpointed{queue="jobs"} 0
+mikyu_queue_tasks_uncheckpointed{kind="task",queue="jobs"} 0
 # HELP mikyu_runtime_gomaxprocs GOMAXPROCS as seen by the runtime.
 # TYPE mikyu_runtime_gomaxprocs gauge
 mikyu_runtime_gomaxprocs 0

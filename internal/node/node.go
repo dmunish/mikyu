@@ -427,6 +427,7 @@ func (n *Node) DeleteQueue(ctx context.Context, name string) error {
 	if err := n.mgr.Delete(ctx, name); err != nil {
 		return err
 	}
+	n.metrics.Registry().Drop(metrics.QueueScope(kind.String(), name))
 	n.mu.Lock()
 	delete(n.registry.Queues, registryKey(kind, name))
 	err = saveRegistry(n.dir, n.registry)
