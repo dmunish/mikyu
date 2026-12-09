@@ -32,6 +32,12 @@ type queueMetrics struct {
 	corruptReads  *metrics.Counter
 	tornTails     *metrics.Counter
 	openDuration  *metrics.Gauge
+
+	segmentsDeleted  *metrics.Counter
+	bytesDeleted     *metrics.Counter
+	compactedRecords *metrics.Counter
+	compactedBytes   *metrics.Counter
+	compactionDur    *metrics.Histogram
 	appendDur     *metrics.Histogram
 	readDur       *metrics.Histogram
 	inFlightApp   *metrics.Gauge
@@ -53,6 +59,12 @@ func newQueueMetrics(scope *metrics.Scope) *queueMetrics {
 		corruptReads:  scope.Counter("corrupt_reads"),
 		tornTails:     scope.Counter("torn_tails"),
 		openDuration:  scope.Gauge("open_duration"),
+
+		segmentsDeleted:  scope.Counter("segments_deleted"),
+		bytesDeleted:     scope.Counter("bytes_deleted"),
+		compactedRecords: scope.Counter("compacted_records"),
+		compactedBytes:   scope.Counter("compacted_bytes"),
+		compactionDur:    scope.Histogram("compaction_duration", metrics.DurationBounds),
 		appendDur:     scope.Histogram("append_duration", metrics.DurationBounds),
 		readDur:       scope.Histogram("read_duration", metrics.DurationBounds),
 		inFlightApp:   scope.Gauge("in_flight_appends"),

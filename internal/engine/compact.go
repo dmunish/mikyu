@@ -167,6 +167,8 @@ func (q *Queue) TruncateBefore(ctx context.Context, targetOffset uint64) (int64,
 	}
 
 	if truncated {
+		q.m.segmentsDeleted.Add(int64(len(q.segments) - len(remaining)))
+		q.m.bytesDeleted.Add(reclaimedBytes)
 		q.segments = remaining
 		if len(q.segments) > 0 {
 			q.minOffset = q.segments[0].baseOff

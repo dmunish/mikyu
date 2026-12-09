@@ -104,6 +104,8 @@ var Table = []Def{
 	{Name: "bytes_in", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerQueue, Help: "Payload bytes appended."},
 	{Name: "bytes_out", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerQueue, Help: "Payload bytes read."},
 	{Name: "segment_rolls", Type: TypeCounter, Owner: OwnerQueue, Help: "Active segments sealed and replaced."},
+	{Name: "segments_deleted", Type: TypeCounter, Owner: OwnerQueue, Help: "Closed segments retention or truncation deleted."},
+	{Name: "bytes_deleted", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerQueue, Help: "Bytes retention or truncation reclaimed by deleting segments."},
 	{Name: "cache_hits", Type: TypeCounter, Owner: OwnerQueue, Help: "Reads served from the ring cache."},
 	{Name: "cache_misses", Type: TypeCounter, Owner: OwnerQueue, Help: "Reads that went to a segment."},
 	{Name: "wal_commits", Type: TypeCounter, Owner: OwnerQueue, Help: "Batches the WAL handed to its writer."},
@@ -132,6 +134,9 @@ var Table = []Def{
 	{Name: "fetch_parks", Type: TypeCounter, Owner: OwnerLog, Help: "Fetches that parked waiting for data."},
 	{Name: "parked_fetches", Type: TypeGauge, Owner: OwnerLog, Help: "Fetches parked waiting for data now."},
 	{Name: "key_index", Type: TypeGauge, Owner: OwnerLog, Help: "Live keys in a compacted queue's key index."},
+	{Name: "compacted_records", Type: TypeCounter, Owner: OwnerLog, Help: "Superseded records keyed compaction dropped."},
+	{Name: "compacted_bytes", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerLog, Help: "Bytes keyed compaction reclaimed by rewriting segments."},
+	{Name: "compaction_duration", Type: TypeHistogram, Unit: UnitSeconds, Owner: OwnerLog, Help: "Time to rewrite one segment under keyed compaction."},
 
 	// Task queues.
 	{Name: "enqueues", Type: TypeCounter, Owner: OwnerTask, Help: "Tasks enqueued."},

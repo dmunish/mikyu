@@ -489,3 +489,50 @@ func TestCorruptionCounters(t *testing.T) {
 	assert.EqualValues(t, 1, scope.Counter("torn_tails").Load(), "the rebuild cut off the corrupt record")
 	assert.EqualValues(t, 1, storage.LastOffset())
 }
+
+// TestRetentionAndCompactionCounters: deleting segments and compacting them each count their work.
+func TestRetentionAndCompactionCounters(t *testing.T) {
+	ctx := t.Context()
+	open := func(t *testing.T, compaction spec.Compaction) (*Queue, *metrics.Scope) {
+		dir := t.TempDir()
+		store, err := openOffsetStore(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		cfg := testConfig()
+		cfg.MaxSegment = 256
+		cfg.Durability = spec.DurabilityAsync
+		cfg.Compaction = compaction
+		scope := metrics.NewRegistry(metrics.Config{Histograms: true}).Scope("q")
+		q, err := openQueue(dir, "q", cfg, store, scope)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = q.Close() })
+		return q, scope
+	}
+
+	t.Run("retention", func(t *testing.T) {
+		q, scope := open(t, spec.CompactionNone)
+		for range 20 {
+			_, err := q.Append(ctx, []byte("hello-compact-world-1234567890"))
+			require.NoError(t, err)
+		}
+		before := len(q.Segments())
+		reclaimed, err := q.TruncateBefore(ctx, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, before-len(q.Segments()), scope.Counter("segments_deleted").Load())
+		assert.Equal(t, reclaimed, scope.Counter("bytes_deleted").Load())
+		assert.Positive(t, reclaimed)
+	})
+
+	t.Run("compaction", func(t *testing.T) {
+		q, scope := open(t, spec.CompactionKeys)
+		for i := range 3 {
+			_, err := q.Append(ctx, bytes.Repeat([]byte{byte('v' + i)}, 100), WithGroup([]byte("k")))
+			require.NoError(t, err)
+		}
+		// The roll before the third append compacts the first segment, whose version
+		// the second one superseded; the second is still the newest at that point.
+		assert.EqualValues(t, 1, scope.Counter("compacted_records").Load())
+		assert.Positive(t, scope.Counter("compacted_bytes").Load())
+		assert.EqualValues(t, 1, scope.Histogram("compaction_duration", nil).Snapshot().Total, "one rewrite per segment that dropped a record")
+	})
+}

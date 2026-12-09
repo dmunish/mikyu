@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // keyIndexWarnLimit is the documented target size of the key index; exceeding
@@ -86,6 +87,7 @@ func (q *Queue) compactSegmentLocked(seg *segment) error {
 	if count == 0 {
 		return nil
 	}
+	start := time.Now()
 
 	type keepRec struct {
 		slot int
@@ -164,12 +166,15 @@ func (q *Queue) compactSegmentLocked(seg *segment) error {
 	if err := seg.idxFile.Sync(); err != nil {
 		return err
 	}
+	q.m.compactedRecords.Add(int64(len(evicted)))
+	q.m.compactedBytes.Add(seg.pos - int64(len(buf)))
 	seg.pos = int64(len(buf))
 
 	if err := seg.enableMMap(); err != nil {
 		return err
 	}
 	q.cache.Evict(evicted...)
+	q.m.compactionDur.Observe(time.Since(start).Seconds())
 	return nil
 }
 
