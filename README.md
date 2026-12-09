@@ -205,13 +205,11 @@ mikyu dequeue jobs
 ## <img src="https://api.iconify.design/lucide/rocket.svg?color=%23ffca86" width="20" height="20">&nbsp; Performance
 
 mikyu's core is optimized so that you don't have to choose between performance and simplicity.
-<table>
-  <tr>
-    <td width="33%"><img src="assets/headline-01.jpg" alt="0.72ms p99 async write latency"></td>
-    <td width="33%"><img src="assets/headline-02.jpg" alt="Peak write throughput of 2M+ messages/sec"></td>
-    <td width="33%"><img src="assets/headline-03.jpg" alt="Zero-copy reads; mmap on sealed segments"></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="assets/headline-01.svg" alt="0.72ms p99 async write latency" width="33%" />
+  <img src="assets/headline-02.svg" alt="Peak write throughput of 2M+ messages/sec" width="33%" />
+  <img src="assets/headline-03.svg" alt="Zero-copy reads; mmap on sealed segments" width="33%" />
+</p>
 
 <details>
 <summary>Details</summary>
