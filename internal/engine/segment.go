@@ -35,11 +35,20 @@ type segment struct {
 // sealSync is the seal fsync; tests replace it to hold a seal open.
 var sealSync = syncData
 
-// sealAsync fsyncs the sealed log off the caller's lock, reporting a failure through onErr.
-func (s *segment) sealAsync(onErr func(error)) {
+// sealAsync maps (when mapping) and fsyncs the sealed log off the caller's lock, reporting a failure through onErr.
+func (s *segment) sealAsync(mapping bool, onErr func(error)) {
 	s.sealed = make(chan struct{})
 	go func() {
 		defer close(s.sealed)
+		// Readers fall back to ReadAt until the mapping lands, so map first:
+		// the fsync can take seconds and readers gain nothing from waiting on it.
+		if mapping {
+			if err := s.enableMMap(); err != nil {
+				s.sealErr = err
+				onErr(err)
+				return
+			}
+		}
 		if err := sealSync(s.logFile); err != nil {
 			s.sealErr = err
 			onErr(err)

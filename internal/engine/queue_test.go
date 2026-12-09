@@ -562,6 +562,8 @@ func TestQueueReadUsesMMapOnRolledSegments(t *testing.T) {
 	closedSeg := q.segments[0]
 	q.mu.RUnlock()
 
+	// The map lands in the background after the roll; the seal reports it done.
+	require.NoError(t, closedSeg.waitSealed())
 	assert.NotNil(t, closedSeg.mmapData, "closed segment payload must have mmap enabled for zero-copy reads")
 	assert.NotNil(t, closedSeg.idxMMap, "closed segment index must have mmap enabled for zero-copy index reads")
 }

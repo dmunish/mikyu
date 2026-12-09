@@ -361,8 +361,13 @@ func (q *Queue) roll() error {
 			return err
 		}
 
-		if err := q.active.enableMMap(); err != nil {
-			return err
+		// Compaction unmaps, truncates, and remaps the sealed segment under the
+		// lock, and Windows refuses a truncate while a section is mapped, so a
+		// compacting queue maps here; every other queue maps in the background.
+		if q.cfg.KeyedCompaction() {
+			if err := q.active.enableMMap(); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -383,9 +388,10 @@ func (q *Queue) roll() error {
 	q.w = newWAL(seg, q.cfg, q.nextOffset, q.scope)
 	q.w.start()
 	// Flushing a full segment takes as long as the disk needs for its dirty
-	// pages, up to seconds under load; holding q.mu for it stalls every producer.
+	// pages, up to seconds under load, and mapping 256 MiB costs tens of
+	// milliseconds more; holding q.mu for either stalls every producer.
 	if sealed != nil {
-		sealed.sealAsync(q.recordSealFailure)
+		sealed.sealAsync(!q.cfg.KeyedCompaction(), q.recordSealFailure)
 	}
 	return nil
 }
