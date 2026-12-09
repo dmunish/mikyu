@@ -99,6 +99,9 @@ func readProcessSysSeconds() float64 {
 	return kernel
 }
 
+// readProcessMaxFDs is 0: Windows sets no per-process handle limit worth grading against.
+func readProcessMaxFDs() int64 { return 0 }
+
 // readProcessFDs returns the process handle count.
 func readProcessFDs() int64 {
 	h, _, _ := procGetCurrentProcess.Call()

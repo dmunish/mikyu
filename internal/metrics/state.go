@@ -82,6 +82,8 @@ const (
 	pauseCritMs = 50
 	cpuWarn     = 0.8
 	cpuCrit     = 0.95
+	fdWarn      = 0.8
+	fdCrit      = 0.95
 )
 
 // String names the state the way the UI speaks it.
@@ -204,6 +206,7 @@ func NodeHealth(s Snapshot) Health {
 	h := atLeast(fraction(float64(s.Storage.CacheBytes), float64(s.Storage.CacheLimit)), cacheWarn)
 	h = worst(h, above(s.GC.Pause.P99Ms, pauseWarnMs, pauseCritMs))
 	h = worst(h, above(fraction(s.Process.CPUCores, float64(s.Runtime.GOMAXPROCS)), cpuWarn, cpuCrit))
+	h = worst(h, atOrAbove(fraction(float64(s.Process.OpenFDs), float64(s.Process.MaxFDs)), fdWarn, fdCrit))
 	for _, q := range s.Queues {
 		h = worst(h, QueueHealth(q))
 	}

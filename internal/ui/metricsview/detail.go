@@ -152,7 +152,7 @@ func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"rss", currentRSS(p.RSSBytes, f)},
 		{"peak rss", f.Bytes(p.PeakRSSBytes)},
 		{"threads", f.Count(p.Threads)},
-		{"open fds", f.Count(p.OpenFDs)},
+		{"open fds", openFDs(p, f)},
 	}
 	block := kv(t, "process", rows, false, width)
 	if block == "" {
@@ -172,6 +172,14 @@ func currentRSS(n int64, f human.Formatter) string {
 		return "-"
 	}
 	return f.Bytes(n)
+}
+
+// openFDs renders open descriptors against the soft limit when the platform has one.
+func openFDs(p metrics.ProcessView, f human.Formatter) string {
+	if p.MaxFDs <= 0 {
+		return f.Count(p.OpenFDs)
+	}
+	return f.Count(p.OpenFDs) + " / " + f.Count(p.MaxFDs)
 }
 
 // gcBlock reports collector cycles, pauses, and allocation flow.

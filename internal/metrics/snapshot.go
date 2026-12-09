@@ -75,6 +75,7 @@ type ProcessView struct {
 	PeakRSSBytes   int64   `json:"peak_rss_bytes"` // largest since the process started
 	Threads        int64   `json:"threads"`
 	OpenFDs        int64   `json:"open_fds"`
+	MaxFDs         int64   `json:"max_fds"` // soft limit; 0 where the platform sets none
 }
 
 // GCView reports garbage-collector pacing and pause distributions.

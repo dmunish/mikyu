@@ -43,6 +43,7 @@ func fullSnapshot() Snapshot {
 			PeakRSSBytes:   160 << 20,
 			Threads:        12,
 			OpenFDs:        48,
+			MaxFDs:         1024,
 		},
 		GC: GCView{
 			Cycles:        42,

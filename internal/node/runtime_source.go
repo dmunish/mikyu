@@ -226,6 +226,7 @@ func readProcess(dst *metrics.ProcessView) {
 	dst.PeakRSSBytes = readProcessPeakRSS()
 	dst.Threads = readProcessThreads()
 	dst.OpenFDs = readProcessFDs()
+	dst.MaxFDs = readProcessMaxFDs()
 	dst.CPUSecondsUser = readProcessUserSeconds()
 	dst.CPUSecondsSys = readProcessSysSeconds()
 }

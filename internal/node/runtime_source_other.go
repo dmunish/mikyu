@@ -11,6 +11,9 @@ func readProcessPeakRSS() int64 { return 0 }
 // readProcessThreads is unavailable on this platform.
 func readProcessThreads() int64 { return 0 }
 
+// readProcessMaxFDs is unavailable on this platform.
+func readProcessMaxFDs() int64 { return 0 }
+
 // readProcessFDs is unavailable on this platform.
 func readProcessFDs() int64 { return 0 }
 

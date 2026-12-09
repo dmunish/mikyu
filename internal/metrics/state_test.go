@@ -155,6 +155,10 @@ func TestNodeHealthSignals(t *testing.T) {
 		{"cpu over crit", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 9.6, 10 }, HealthCritical},
 		{"one busy core of eight is healthy", func(s *Snapshot) { s.Process.CPUCores, s.Runtime.GOMAXPROCS = 1, 8 }, HealthOK},
 		{"cpu without gomaxprocs is no signal", func(s *Snapshot) { s.Process.CPUCores = 64 }, HealthOK},
+		{"fds below warn", func(s *Snapshot) { s.Process.OpenFDs, s.Process.MaxFDs = 79, 100 }, HealthOK},
+		{"fds at warn", func(s *Snapshot) { s.Process.OpenFDs, s.Process.MaxFDs = 80, 100 }, HealthWarn},
+		{"fds at crit", func(s *Snapshot) { s.Process.OpenFDs, s.Process.MaxFDs = 95, 100 }, HealthCritical},
+		{"fds without a limit is no signal", func(s *Snapshot) { s.Process.OpenFDs = 1 << 20 }, HealthOK},
 		{"worst signal wins", func(s *Snapshot) {
 			s.Process.CPUCores, s.Runtime.GOMAXPROCS = 4, 4
 			s.GC.Pause.P99Ms = 60

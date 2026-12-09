@@ -33,7 +33,8 @@
     "rss_bytes": 134217728,
     "peak_rss_bytes": 167772160,
     "threads": 12,
-    "open_fds": 48
+    "open_fds": 48,
+    "max_fds": 1024
   },
   "gc": {
     "cycles": 42,

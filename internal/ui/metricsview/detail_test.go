@@ -90,6 +90,12 @@ func TestDetailRSS(t *testing.T) {
 	assert.Contains(t, renderDetail(t, snap, nil), "64.0 MiB")
 }
 
+func TestDetailOpenFDs(t *testing.T) {
+	f := human.Formatter{Raw: true}
+	assert.Equal(t, "21", openFDs(metrics.ProcessView{OpenFDs: 21}, f), "no limit to read against")
+	assert.Equal(t, "21 / 1024", openFDs(metrics.ProcessView{OpenFDs: 21, MaxFDs: 1024}, f))
+}
+
 func TestDetailCPU(t *testing.T) {
 	snap := fixtureSnapshot()
 	snap.Process.CPUCores, snap.Runtime.GOMAXPROCS = 1.2, 8

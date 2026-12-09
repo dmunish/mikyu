@@ -516,7 +516,7 @@ func fullSurfaceSnapshot() Snapshot {
 			StackBytes:      1,
 			MetadataBytes:   3,
 		},
-		Process: ProcessView{CPUCores: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, Threads: 9, OpenFDs: 21},
+		Process: ProcessView{CPUCores: 1.25, CPUSecondsUser: 1.5, CPUSecondsSys: 0.5, RSSBytes: 4096, PeakRSSBytes: 6144, Threads: 9, OpenFDs: 21, MaxFDs: 1024},
 		GC: GCView{
 			Cycles: 3, PauseTotalMs: 4, CPUSeconds: 0.75, NextGCBytes: 5, MemLimitBytes: 6,
 			Pause: PauseView{P50Ms: 0.1, P90Ms: 0.2, P99Ms: 0.3, MaxMs: 0.4},
@@ -638,6 +638,7 @@ var coveredFields = []string{
 	"Snapshot.Runtime.StackBytes", "Snapshot.Runtime.MetadataBytes",
 	"Snapshot.Process.CPUSecondsUser", "Snapshot.Process.CPUSecondsSys",
 	"Snapshot.Process.RSSBytes", "Snapshot.Process.PeakRSSBytes", "Snapshot.Process.Threads", "Snapshot.Process.OpenFDs",
+	"Snapshot.Process.MaxFDs",
 	"Snapshot.GC.Cycles", "Snapshot.GC.PauseTotalMs", "Snapshot.GC.CPUSeconds", "Snapshot.GC.NextGCBytes", "Snapshot.GC.MemLimitBytes",
 	"Snapshot.GC.Pause.P50Ms", "Snapshot.GC.Pause.P90Ms", "Snapshot.GC.Pause.P99Ms", "Snapshot.GC.Pause.MaxMs",
 	"Snapshot.Scheduler.Latency.P50", "Snapshot.Scheduler.Latency.P90", "Snapshot.Scheduler.Latency.P99",

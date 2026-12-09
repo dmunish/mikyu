@@ -238,6 +238,9 @@ func (e exposition) process(s Snapshot) {
 	e.series("mikyu_process_peak_rss_bytes", "Largest resident set size since the process started, in bytes.", dto.MetricType_GAUGE, float64(s.Process.PeakRSSBytes))
 	e.series("mikyu_process_threads", "OS threads in the process.", dto.MetricType_GAUGE, float64(s.Process.Threads))
 	e.series("mikyu_process_open_fds", "Open file descriptors.", dto.MetricType_GAUGE, float64(s.Process.OpenFDs))
+	if s.Process.MaxFDs > 0 {
+		e.series("mikyu_process_max_fds", "Soft limit on open file descriptors.", dto.MetricType_GAUGE, float64(s.Process.MaxFDs))
+	}
 	if s.Runtime.UptimeSec > 0 && !s.Timestamp.IsZero() {
 		start := float64(s.Timestamp.Add(-time.Duration(s.Runtime.UptimeSec * float64(time.Second))).Unix())
 		if start > 0 {
