@@ -98,15 +98,15 @@ func taskLatencies(q metrics.QueueView) []latencyPair {
 	return namedLatencies(q, "enqueue_duration", "delivery_delay", "enqueue", "delivery delay")
 }
 
-// namedLatencies pairs the named histograms with their labels, dropping the
-// ones with no observations (invariant I8: empty sections don't render).
+// namedLatencies pairs the named histograms with their labels, dropping the ones
+// with no recent observations (invariant I8: empty sections don't render).
 func namedLatencies(q metrics.QueueView, first, second, firstLabel, secondLabel string) []latencyPair {
 	var out []latencyPair
 	for _, pair := range []struct{ name, label string }{
 		{first, firstLabel},
 		{second, secondLabel},
 	} {
-		if h, ok := q.Histograms[pair.name]; ok && h.Total > 0 {
+		if h, ok := q.Histograms[pair.name]; ok && h.Recent.Count > 0 {
 			out = append(out, latencyPair{label: pair.label, view: h})
 		}
 	}
@@ -126,17 +126,17 @@ func latencySection(t style.Theme, f human.Formatter, pairs []latencyPair) strin
 	return strings.Join(lines, "\n")
 }
 
-// latencyLine renders one histogram's p50/p90/p99/max as labeled spans.
+// latencyLine renders one histogram's recent p50/p90/p99/max as labeled spans.
 func latencyLine(pair latencyPair, t style.Theme, f human.Formatter) string {
 	dim := t.Paint(t.Label)
 	span := func(stat string, seconds float64) string {
 		return dim.Render(stat+" ") + f.Duration(secondsDuration(seconds))
 	}
 	return dim.Render(pair.label+"  ") +
-		span("p50", pair.view.P50) + "  " +
-		span("p90", pair.view.P90) + "  " +
-		span("p99", pair.view.P99) + "  " +
-		span("max", pair.view.Max)
+		span("p50", pair.view.Recent.P50) + "  " +
+		span("p90", pair.view.Recent.P90) + "  " +
+		span("p99", pair.view.Recent.P99) + "  " +
+		span("max", pair.view.Recent.Max)
 }
 
 // ioSection renders the producers/consumers concurrency section, six pairs in

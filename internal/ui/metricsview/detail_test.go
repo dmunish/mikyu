@@ -169,12 +169,16 @@ func TestDetailLatencyOnlyWhenObserved(t *testing.T) {
 	observed := fixtureSnapshot()
 	q := observed.Queues[0]
 	q.Histograms = map[string]metrics.HistogramView{
-		"append_duration": {P50: 0.00012, P90: 0.00034, P99: 0.0012, Max: 0.002, Total: 9},
+		"append_duration": {Total: 9, Max: 0.002, Recent: metrics.RecentView{Count: 9, P50: 0.00012, P90: 0.00034, P99: 0.0012, Max: 0.002}},
 	}
 	observed.Queues[0] = q
 	out := renderDetail(t, observed, []string{"events"})
 	assert.Contains(t, out, "LATENCY")
 	assert.Contains(t, out, "append  p50 120µs  p90 340µs  p99 1.2ms  max 2ms")
+
+	q.Histograms = map[string]metrics.HistogramView{"append_duration": {Total: 9, Max: 0.002}}
+	observed.Queues[0] = q
+	assert.NotContains(t, renderDetail(t, observed, []string{"events"}), "LATENCY", "calls that left the window are not recent latency")
 }
 
 // TestDetailLocksSectionHiddenWhenQuiet: contention sections don't render when
@@ -189,15 +193,15 @@ func TestDetailLocksSection(t *testing.T) {
 	snap.Locks = metrics.LocksView{
 		GlobalWaitSec: 0.42,
 		Observers: []metrics.LockView{
-			{Name: "node.mu", Waits: 42, TotalWaitMs: 33.6, MaxWaitMs: 0.8, P50WaitMs: 0.4, P99WaitMs: 0.8},
+			{Name: "node.mu", Waits: 42, TotalWaitMs: 33.6, MaxWaitMs: 0.8, P99WaitMs: 0.8},
 			{Name: "cold.lock", Waits: 0},
 		},
 	}
 	out := renderDetail(t, snap, nil)
 	assert.Contains(t, out, "LOCKS")
 	assert.Contains(t, out, "global mutex wait 420ms")
-	assert.Contains(t, out, " NAME     WAITS  TOTAL WAIT  MAX WAIT  P50    P99 ")
-	assert.Contains(t, out, " node.mu     42      33.6ms     800µs  400µs  800µs")
+	assert.Contains(t, out, " NAME     WAITS  TOTAL WAIT  MAX WAIT  P99   ")
+	assert.Contains(t, out, " node.mu     42      33.6ms     800µs  800µs ")
 	assert.NotContains(t, out, "cold.lock", "a lock that never waited renders no row")
 }
 

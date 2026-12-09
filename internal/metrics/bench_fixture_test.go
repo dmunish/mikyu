@@ -6,7 +6,8 @@ import (
 
 var benchHist = HistogramView{
 	Bounds: []float64{0.001, 0.01, 0.1}, Counts: []uint64{3, 2, 1, 1},
-	Sum: 0.9, Total: 7, P50: 0.001, P90: 0.01, P95: 0.02, P99: 0.05, P999: 0.1, Max: 0.1,
+	Sum: 0.9, Total: 7, Max: 0.1,
+	Recent: RecentView{Count: 7, P50: 0.001, P90: 0.01, P99: 0.05, P999: 0.1, Max: 0.1},
 }
 
 func benchSnapshot() Snapshot {
@@ -25,7 +26,7 @@ func benchSnapshot() Snapshot {
 			Pause: PauseView{P50Ms: 0.1, P90Ms: 0.2, P99Ms: 0.3, MaxMs: 0.4}},
 		Scheduler: SchedulerView{Latency: LatencyView{P50: 0.1, P90: 0.2, P99: 0.3}},
 		Locks: LocksView{GlobalWaitSec: 0.25, Observers: []LockView{{
-			Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P50WaitMs: 0.1, P99WaitMs: 1.2,
+			Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P99WaitMs: 1.2,
 		}}},
 		Storage: StorageView{DataDir: "/data/mikyu", Queues: 2, Segments: 3, SizeBytes: 4096, CacheBytes: 1, CacheLimit: 2, CacheHits: 30, CacheMisses: 2, WALBytes: 1000, UnflushedBytes: 100, OffsetStoreBytes: 7},
 		Queues: []QueueView{

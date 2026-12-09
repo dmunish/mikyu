@@ -42,8 +42,10 @@ type RuntimeSource struct {
 	mu        sync.Mutex
 	start     time.Time
 	samples   []runtime_metrics.Sample
-	pauses    metrics.HistogramSnapshot
+	pauses    metrics.HistogramSnapshot // cumulative since start
 	latencies metrics.HistogramSnapshot
+	pauseWin  metrics.Window
+	latWin    metrics.Window
 }
 
 // newRuntimeSource records the process start time and filters the metric list.
@@ -80,16 +82,18 @@ func (s *RuntimeSource) Collect(_ context.Context, dst *metrics.Snapshot) {
 	dst.Runtime.GOMAXPROCS = runtime.GOMAXPROCS(0)
 	dst.Runtime.UptimeSec = time.Since(s.start).Seconds()
 	s.read(dst)
+	pauses := s.pauseWin.Recent(dst.Timestamp, s.pauses)
 	dst.GC.Pause = metrics.PauseView{
-		P50Ms: s.pauses.Percentile(0.50) * 1000,
-		P90Ms: s.pauses.Percentile(0.90) * 1000,
-		P99Ms: s.pauses.Percentile(0.99) * 1000,
-		MaxMs: s.pauses.Percentile(1) * 1000,
+		P50Ms: pauses.Percentile(0.50) * 1000,
+		P90Ms: pauses.Percentile(0.90) * 1000,
+		P99Ms: pauses.Percentile(0.99) * 1000,
+		MaxMs: pauses.Percentile(1) * 1000,
 	}
+	latencies := s.latWin.Recent(dst.Timestamp, s.latencies)
 	dst.Scheduler.Latency = metrics.LatencyView{
-		P50: s.latencies.Percentile(0.50),
-		P90: s.latencies.Percentile(0.90),
-		P99: s.latencies.Percentile(0.99),
+		P50: latencies.Percentile(0.50),
+		P90: latencies.Percentile(0.90),
+		P99: latencies.Percentile(0.99),
 	}
 	readProcess(&dst.Process)
 }

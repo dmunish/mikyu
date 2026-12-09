@@ -211,13 +211,12 @@ func chargeWait(hist *Histogram, d time.Duration) { hist.Observe(d.Seconds()) }
 
 // lockView assembles one contention row from its histogram.
 func lockView(name string, hist *Histogram) LockView {
-	snap := hist.Snapshot()
+	v := hist.View(time.Now())
 	return LockView{
 		Name:        name,
-		Waits:       int64(snap.Total),
-		TotalWaitMs: snap.Sum * 1e3,
-		MaxWaitMs:   snap.Max * 1e3,
-		P50WaitMs:   snap.Percentile(0.50) * 1e3,
-		P99WaitMs:   snap.Percentile(0.99) * 1e3,
+		Waits:       int64(v.Total),
+		TotalWaitMs: v.Sum * 1e3,
+		MaxWaitMs:   v.Recent.Max * 1e3,
+		P99WaitMs:   v.Recent.P99 * 1e3,
 	}
 }

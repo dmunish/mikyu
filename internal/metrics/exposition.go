@@ -254,19 +254,19 @@ func (e exposition) gc(s Snapshot) {
 	e.series("mikyu_gc_cycles_total", "Completed garbage collection cycles.", dto.MetricType_COUNTER, float64(s.GC.Cycles))
 	e.series("mikyu_gc_cpu_seconds_total", "Estimated CPU time spent on garbage collection, advanced at the end of each cycle.", dto.MetricType_COUNTER, s.GC.CPUSeconds)
 	e.series("mikyu_gc_pause_total_seconds_total", "Cumulative stop-the-world pause time.", dto.MetricType_COUNTER, millis(s.GC.PauseTotalMs))
-	e.quantiles("mikyu_gc_pause_seconds", "Stop-the-world pause distribution in seconds.", 0, 0, [][2]float64{
+	e.quantiles("mikyu_gc_pause_seconds", "Stop-the-world pause distribution over the last minute, in seconds.", 0, 0, [][2]float64{
 		{0.5, millis(s.GC.Pause.P50Ms)},
 		{0.9, millis(s.GC.Pause.P90Ms)},
 		{0.99, millis(s.GC.Pause.P99Ms)},
 	})
-	e.series("mikyu_gc_pause_seconds_max", "Worst stop-the-world pause observed.", dto.MetricType_GAUGE, millis(s.GC.Pause.MaxMs))
+	e.series("mikyu_gc_pause_seconds_max", "Worst stop-the-world pause over the last minute.", dto.MetricType_GAUGE, millis(s.GC.Pause.MaxMs))
 	e.series("mikyu_gc_next_bytes", "Heap goal for the next collection.", dto.MetricType_GAUGE, float64(s.GC.NextGCBytes))
 	e.series("mikyu_gc_mem_limit_bytes", "GOMEMLIMIT in bytes, 0 when unlimited.", dto.MetricType_GAUGE, float64(s.GC.MemLimitBytes))
 }
 
 // scheduler emits goroutine scheduling latency distribution.
 func (e exposition) scheduler(s Snapshot) {
-	e.quantiles("mikyu_scheduler_latency_seconds", "Time goroutines spend runnable before running.", 0, 0, [][2]float64{
+	e.quantiles("mikyu_scheduler_latency_seconds", "Time goroutines spend runnable before running, over the last minute.", 0, 0, [][2]float64{
 		{0.5, s.Scheduler.Latency.P50},
 		{0.9, s.Scheduler.Latency.P90},
 		{0.99, s.Scheduler.Latency.P99},
@@ -283,10 +283,9 @@ func (e exposition) locks(s Snapshot) {
 		lock := [2]string{"lock", v.Name}
 		e.series("mikyu_lock_waits_total", "Contended lock acquisitions.", dto.MetricType_COUNTER, float64(v.Waits), lock)
 		e.series("mikyu_lock_wait_seconds_total", "Seconds spent waiting to acquire observed locks.", dto.MetricType_COUNTER, millis(v.TotalWaitMs), lock)
-		e.series("mikyu_lock_wait_seconds_max", "Longest single wait on an observed lock.", dto.MetricType_GAUGE, millis(v.MaxWaitMs), lock)
-		e.quantiles("mikyu_lock_wait_seconds", "Wait-time distribution per observed lock.",
+		e.series("mikyu_lock_wait_seconds_max", "Longest wait on an observed lock over the last minute.", dto.MetricType_GAUGE, millis(v.MaxWaitMs), lock)
+		e.quantiles("mikyu_lock_wait_seconds", "Wait-time distribution per observed lock; quantiles cover the last minute.",
 			uint64(v.Waits), millis(v.TotalWaitMs), [][2]float64{
-				{0.5, millis(v.P50WaitMs)},
 				{0.99, millis(v.P99WaitMs)},
 			}, lock)
 	}

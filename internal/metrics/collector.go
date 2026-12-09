@@ -243,7 +243,7 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 		if scope == nil {
 			continue
 		}
-		counters, gauges, histograms := scope.read()
+		counters, gauges, histograms := scope.read(snap.Timestamp)
 		if scope.Name() == ServerScope {
 			snap.Server = serverView(counters, gauges, histograms, c.cfg.Histograms)
 			continue
@@ -277,7 +277,7 @@ func owns(key, kind string) bool {
 }
 
 // serverView assembles the wire server's view from its scope's labeled instruments.
-func serverView(counters, gauges map[string]int64, histograms map[string]HistogramSnapshot, withHistograms bool) ServerView {
+func serverView(counters, gauges map[string]int64, histograms map[string]HistogramView, withHistograms bool) ServerView {
 	v := ServerView{
 		Connections:         gauges[ServerConnections],
 		ConnectionsRejected: counters[ServerConnectionsRejected],
@@ -307,7 +307,7 @@ func serverView(counters, gauges map[string]int64, histograms map[string]Histogr
 	if withHistograms {
 		for key, h := range histograms {
 			if name, values := SplitLabeled(key); name == ServerOpDuration && len(values) == 1 {
-				op(values[0]).Duration = viewOf(h)
+				op(values[0]).Duration = h
 			}
 		}
 	}
@@ -331,7 +331,7 @@ func mergeOwned(dst *map[string]int64, src map[string]int64, kind string) {
 	}
 }
 
-func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramSnapshot, kind string) {
+func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramView, kind string) {
 	for name, snap := range src {
 		if !owns(name, kind) {
 			continue
@@ -339,7 +339,7 @@ func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramSnap
 		if *dst == nil {
 			*dst = make(map[string]HistogramView, len(src))
 		}
-		(*dst)[name] = viewOf(snap)
+		(*dst)[name] = snap
 	}
 }
 

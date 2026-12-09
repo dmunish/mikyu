@@ -13,14 +13,14 @@ mikyu_gc_mem_limit_bytes 0
 # HELP mikyu_gc_next_bytes Heap goal for the next collection.
 # TYPE mikyu_gc_next_bytes gauge
 mikyu_gc_next_bytes 0
-# HELP mikyu_gc_pause_seconds Stop-the-world pause distribution in seconds.
+# HELP mikyu_gc_pause_seconds Stop-the-world pause distribution over the last minute, in seconds.
 # TYPE mikyu_gc_pause_seconds summary
 mikyu_gc_pause_seconds{quantile="0.5"} 0
 mikyu_gc_pause_seconds{quantile="0.9"} 0
 mikyu_gc_pause_seconds{quantile="0.99"} 0
 mikyu_gc_pause_seconds_sum 0
 mikyu_gc_pause_seconds_count 0
-# HELP mikyu_gc_pause_seconds_max Worst stop-the-world pause observed.
+# HELP mikyu_gc_pause_seconds_max Worst stop-the-world pause over the last minute.
 # TYPE mikyu_gc_pause_seconds_max gauge
 mikyu_gc_pause_seconds_max 0
 # HELP mikyu_gc_pause_total_seconds_total Cumulative stop-the-world pause time.
@@ -169,7 +169,7 @@ mikyu_runtime_stack_bytes 0
 # HELP mikyu_runtime_uptime_seconds Seconds since this node opened.
 # TYPE mikyu_runtime_uptime_seconds gauge
 mikyu_runtime_uptime_seconds 12.5
-# HELP mikyu_scheduler_latency_seconds Time goroutines spend runnable before running.
+# HELP mikyu_scheduler_latency_seconds Time goroutines spend runnable before running, over the last minute.
 # TYPE mikyu_scheduler_latency_seconds summary
 mikyu_scheduler_latency_seconds{quantile="0.5"} 0
 mikyu_scheduler_latency_seconds{quantile="0.9"} 0

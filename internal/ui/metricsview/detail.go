@@ -24,7 +24,7 @@ func (e unknownQueueError) Error() string { return fmt.Sprintf("no queue named %
 func (e unknownQueueError) Unwrap() error { return ErrUnknownQueue }
 
 // Lock column headers are stable literal strings: scripts grep them.
-var lockHeaders = []string{"NAME", "WAITS", "TOTAL WAIT", "MAX WAIT", "P50", "P99"}
+var lockHeaders = []string{"NAME", "WAITS", "TOTAL WAIT", "MAX WAIT", "P99"}
 
 // Lock quantities align right; the name stays left (invariant I1).
 var lockNumeric = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}
@@ -275,7 +275,6 @@ func locksSection(snap metrics.Snapshot, t style.Theme, f human.Formatter) strin
 			f.Count(lock.Waits),
 			f.Duration(msDuration(lock.TotalWaitMs)),
 			f.Duration(msDuration(lock.MaxWaitMs)),
-			f.Duration(msDuration(lock.P50WaitMs)),
 			f.Duration(msDuration(lock.P99WaitMs)),
 		})
 	}

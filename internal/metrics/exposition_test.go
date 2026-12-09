@@ -46,9 +46,7 @@ func goldenSnapshot() Snapshot {
 				"wal_blocked_producers": 2, "parked_fetches": 2, "wal_slots_used": 1, "wal_slots": 256,
 			},
 			Histograms: map[string]HistogramView{
-				"append_duration": viewOf(HistogramSnapshot{
-					Bounds: []float64{0.001, 0.01}, Counts: []uint64{5, 3, 2}, Sum: 0.5, Total: 10,
-				}),
+				"append_duration": {Bounds: []float64{0.001, 0.01}, Counts: []uint64{5, 3, 2}, Sum: 0.5, Total: 10},
 			},
 			Effective: spec.Spec{
 				Storage:   spec.StorageSpec{MaxSegment: &segment},
@@ -341,7 +339,7 @@ func TestExpositionLockObservers(t *testing.T) {
 	snap.Locks = LocksView{
 		GlobalWaitSec: 0.25,
 		Observers: []LockView{{
-			Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P50WaitMs: 0.1, P99WaitMs: 1.2,
+			Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P99WaitMs: 1.2,
 		}},
 	}
 	out := renderCollector(t, snap, CollectOptions{})
@@ -350,7 +348,7 @@ func TestExpositionLockObservers(t *testing.T) {
 	assert.Contains(t, out, `mikyu_lock_waits_total{lock="node.mu"} 4`)
 	assert.Contains(t, out, `mikyu_lock_wait_seconds_total{lock="node.mu"} 0.002`)
 	assert.Contains(t, out, `mikyu_lock_wait_seconds_max{lock="node.mu"} 0.0015`)
-	assert.Contains(t, out, `mikyu_lock_wait_seconds{lock="node.mu",quantile="0.5"} 0.0001`)
+	assert.NotContains(t, out, `quantile="0.5"} 0.0001`, "lock waits export the tail, not the median")
 	assert.Contains(t, out, `mikyu_lock_wait_seconds{lock="node.mu",quantile="0.99"} 0.0012`)
 	assert.Contains(t, out, `mikyu_lock_wait_seconds_count{lock="node.mu"} 4`)
 	assert.Contains(t, out, `mikyu_lock_wait_seconds_sum{lock="node.mu"} 0.002`)
@@ -472,8 +470,8 @@ func TestExpositionLint(t *testing.T) {
 // lintHistogram is a representative shape reused by every histogram family.
 var lintHistogram = HistogramView{
 	Bounds: []float64{0.001, 0.01, 0.1}, Counts: []uint64{3, 2, 1, 1},
-	Sum: 0.9, Total: 7,
-	P50: 0.001, P90: 0.01, P99: 0.05, P999: 0.1, Max: 0.1,
+	Sum: 0.9, Total: 7, Max: 0.1,
+	Recent: RecentView{Count: 7, P50: 0.001, P90: 0.01, P99: 0.05, P999: 0.1, Max: 0.1},
 }
 
 // fullSurfaceSnapshot populates every family the exposition can emit — every
@@ -525,7 +523,7 @@ func fullSurfaceSnapshot() Snapshot {
 		Locks: LocksView{
 			GlobalWaitSec: 0.25,
 			Observers: []LockView{{
-				Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P50WaitMs: 0.1, P99WaitMs: 1.2,
+				Name: "node.mu", Waits: 4, TotalWaitMs: 2, MaxWaitMs: 1.5, P99WaitMs: 1.2,
 			}},
 		},
 		Storage: StorageView{
@@ -644,7 +642,7 @@ var coveredFields = []string{
 	"Snapshot.Scheduler.Latency.P50", "Snapshot.Scheduler.Latency.P90", "Snapshot.Scheduler.Latency.P99",
 	"Snapshot.Locks.GlobalWaitSec",
 	"Snapshot.Locks.Observers[].Name", "Snapshot.Locks.Observers[].Waits", "Snapshot.Locks.Observers[].TotalWaitMs",
-	"Snapshot.Locks.Observers[].MaxWaitMs", "Snapshot.Locks.Observers[].P50WaitMs", "Snapshot.Locks.Observers[].P99WaitMs",
+	"Snapshot.Locks.Observers[].MaxWaitMs", "Snapshot.Locks.Observers[].P99WaitMs",
 	"Snapshot.Storage.DataDir", "Snapshot.Storage.Queues", "Snapshot.Storage.Segments", "Snapshot.Storage.SizeBytes",
 	"Snapshot.Storage.CacheBytes", "Snapshot.Storage.CacheLimit", "Snapshot.Storage.CacheHits", "Snapshot.Storage.CacheMisses",
 	"Snapshot.Storage.WALBytes", "Snapshot.Storage.UnflushedBytes", "Snapshot.Storage.OffsetStoreBytes",
@@ -656,22 +654,23 @@ var coveredFields = []string{
 
 // skipFields lists Snapshot paths the exposition deliberately does not export, with a reason.
 var skipFields = map[string]string{
-	"Snapshot.Disabled":                   "not a measurement; the exporter emits nothing useful when metrics are off",
-	"Snapshot.Timestamp":                  "Prometheus timestamps its own scrapes",
-	"Snapshot.Session":                    "static session config; the JSON endpoint's job",
-	"Snapshot.Queues[].Spec":              "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Queues[].Derived":           "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Queues[].Effective":         "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Process.CPUCores":           "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
-	"Snapshot.Queues[].Recent":            "counter increases over the health window; increase() over the counters gives any window",
-	"Snapshot.Queues[].Rates":             "per-second counter increases over one tick; rate() over the counters gives any window",
-	"Snapshot.RecentSec":                  "the span the Recent counts cover; it has no meaning without them",
-	"Snapshot.Server.Ops[].Duration.P50":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.P90":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.P95":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.P99":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.P999": "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.Max":  "Prometheus histograms carry no max; the buckets bound it",
+	"Snapshot.Disabled":                           "not a measurement; the exporter emits nothing useful when metrics are off",
+	"Snapshot.Timestamp":                          "Prometheus timestamps its own scrapes",
+	"Snapshot.Session":                            "static session config; the JSON endpoint's job",
+	"Snapshot.Queues[].Spec":                      "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Queues[].Derived":                   "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Queues[].Effective":                 "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Process.CPUCores":                   "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
+	"Snapshot.Queues[].Recent":                    "counter increases over the health window; increase() over the counters gives any window",
+	"Snapshot.Queues[].Rates":                     "per-second counter increases over one tick; rate() over the counters gives any window",
+	"Snapshot.RecentSec":                          "the span the Recent counts cover; it has no meaning without them",
+	"Snapshot.Server.Ops[].Duration.Recent.Count": "increase over mikyu_server_op_duration_seconds_count gives any window",
+	"Snapshot.Server.Ops[].Duration.Recent.P50":   "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile, over any window",
+	"Snapshot.Server.Ops[].Duration.Recent.P90":   "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile, over any window",
+	"Snapshot.Server.Ops[].Duration.Recent.P99":   "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile, over any window",
+	"Snapshot.Server.Ops[].Duration.Recent.P999":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile, over any window",
+	"Snapshot.Server.Ops[].Duration.Recent.Max":   "Prometheus histograms carry no max; the buckets bound it",
+	"Snapshot.Server.Ops[].Duration.Max":          "Prometheus histograms carry no max; the buckets bound it",
 }
 
 // walkLeaves reports every leaf field path of t, using [] for slice elements.

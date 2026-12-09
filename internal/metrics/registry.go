@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Scope is a named attachment point for instruments.
@@ -167,13 +168,13 @@ func (s *Scope) Histogram(name string, bounds []float64) *Histogram {
 }
 
 // read copies every instrument reading held by the scope.
-func (s *Scope) read() (map[string]int64, map[string]int64, map[string]HistogramSnapshot) {
+func (s *Scope) read(now time.Time) (map[string]int64, map[string]int64, map[string]HistogramView) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	counters := make(map[string]int64, len(s.counters))
 	gauges := make(map[string]int64, len(s.gauges))
-	histograms := make(map[string]HistogramSnapshot, len(s.histograms))
+	histograms := make(map[string]HistogramView, len(s.histograms))
 
 	for name, c := range s.counters {
 		counters[name] = c.Load()
@@ -182,7 +183,7 @@ func (s *Scope) read() (map[string]int64, map[string]int64, map[string]Histogram
 		gauges[name] = g.Load()
 	}
 	for name, h := range s.histograms {
-		histograms[name] = h.Snapshot()
+		histograms[name] = h.View(now)
 	}
 	return counters, gauges, histograms
 }

@@ -88,7 +88,7 @@ type GCView struct {
 	Pause         PauseView `json:"pause"`
 }
 
-// PauseView reports GC stop-the-world pause percentiles in milliseconds.
+// PauseView reports GC stop-the-world pause percentiles over the last HealthWindow, in milliseconds.
 type PauseView struct {
 	P50Ms float64 `json:"p50_ms"`
 	P90Ms float64 `json:"p90_ms"`
@@ -101,7 +101,7 @@ type SchedulerView struct {
 	Latency LatencyView `json:"latency"`
 }
 
-// LatencyView reports percentile latencies in seconds.
+// LatencyView reports percentile latencies over the last HealthWindow, in seconds.
 type LatencyView struct {
 	P50 float64 `json:"p50"`
 	P90 float64 `json:"p90"`
@@ -119,9 +119,8 @@ type LockView struct {
 	Name        string  `json:"name"`
 	Waits       int64   `json:"waits"`
 	TotalWaitMs float64 `json:"total_wait_ms"`
-	MaxWaitMs   float64 `json:"max_wait_ms"`
-	P50WaitMs   float64 `json:"p50_wait_ms"`
-	P99WaitMs   float64 `json:"p99_wait_ms"`
+	MaxWaitMs   float64 `json:"max_wait_ms"` // longest wait over the last HealthWindow
+	P99WaitMs   float64 `json:"p99_wait_ms"` // over the last HealthWindow
 }
 
 // StorageView reports aggregate on-disk and cache storage gauges.
@@ -187,18 +186,24 @@ type QueueView struct {
 	Recent map[string]int64 `json:"recent,omitempty"`
 }
 
-// HistogramView is a histogram snapshot with derived quantiles.
+// HistogramView is a histogram's cumulative buckets, which Prometheus exports, and its recent quantiles.
 type HistogramView struct {
-	Bounds []float64 `json:"bounds"`
-	Counts []uint64  `json:"counts"`
-	Sum    float64   `json:"sum"`
-	Total  uint64    `json:"total"`
-	P50    float64   `json:"p50"`
-	P90    float64   `json:"p90"`
-	P95    float64   `json:"p95"`
-	P99    float64   `json:"p99"`
-	P999   float64   `json:"p999"`
-	Max    float64   `json:"max"`
+	Bounds []float64  `json:"bounds"`
+	Counts []uint64   `json:"counts"`
+	Sum    float64    `json:"sum"`
+	Total  uint64     `json:"total"`
+	Max    float64    `json:"max"` // largest observation since start
+	Recent RecentView `json:"recent,omitzero"`
+}
+
+// RecentView summarizes the observations of the last HealthWindow.
+type RecentView struct {
+	Count uint64  `json:"count"`
+	P50   float64 `json:"p50"`
+	P90   float64 `json:"p90"`
+	P99   float64 `json:"p99"`
+	P999  float64 `json:"p999"`
+	Max   float64 `json:"max"`
 }
 
 // ProducerView reports producer concurrency and WAL backpressure.

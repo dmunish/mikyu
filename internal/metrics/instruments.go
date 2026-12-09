@@ -3,7 +3,9 @@ package metrics
 import (
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Counter is a monotonically increasing integer instrument.
@@ -128,19 +130,30 @@ func (h HistogramSnapshot) interval(i int) (lower, upper float64) {
 	return lower, upper
 }
 
-// viewOf renders a histogram snapshot as its wire view.
-func viewOf(s HistogramSnapshot) HistogramView {
+// viewOf renders a cumulative snapshot and the window's part of it as the wire view.
+func viewOf(cumulative, recent HistogramSnapshot) HistogramView {
 	return HistogramView{
-		Bounds: s.Bounds,
-		Counts: s.Counts,
-		Sum:    s.Sum,
-		Total:  s.Total,
-		P50:    s.Percentile(0.50),
-		P90:    s.Percentile(0.90),
-		P95:    s.Percentile(0.95),
-		P99:    s.Percentile(0.99),
-		P999:   s.Percentile(0.999),
-		Max:    s.Percentile(1),
+		Bounds: cumulative.Bounds,
+		Counts: cumulative.Counts,
+		Sum:    cumulative.Sum,
+		Total:  cumulative.Total,
+		Max:    cumulative.Max,
+		Recent: recentView(recent),
+	}
+}
+
+// recentView summarizes a window's snapshot as quantiles.
+func recentView(s HistogramSnapshot) RecentView {
+	if s.Total == 0 {
+		return RecentView{}
+	}
+	return RecentView{
+		Count: s.Total,
+		P50:   s.Percentile(0.50),
+		P90:   s.Percentile(0.90),
+		P99:   s.Percentile(0.99),
+		P999:  s.Percentile(0.999),
+		Max:   s.Percentile(1),
 	}
 }
 
@@ -151,6 +164,11 @@ type Histogram struct {
 	sum    atomic.Uint64
 	total  atomic.Uint64
 	max    atomic.Uint64 // float bits of the largest observation
+	half   atomic.Uint64 // float bits of the largest observation in the window's current half
+
+	mu      sync.Mutex // serializes window rotation
+	window  Window
+	prevMax float64 // largest observation in the window's previous half
 }
 
 // NewHistogram builds a histogram with the given upper bounds.
@@ -169,6 +187,7 @@ func (h *Histogram) Observe(v float64) {
 	h.counts[i].Add(1)
 	h.total.Add(1)
 	raiseMax(&h.max, v)
+	raiseMax(&h.half, v)
 	for {
 		old := h.sum.Load()
 		next := math.Float64bits(math.Float64frombits(old) + v)
@@ -204,4 +223,20 @@ func (h *Histogram) Snapshot() HistogramSnapshot {
 		s.Counts[i] = h.counts[i].Load()
 	}
 	return s
+}
+
+// View reads the histogram as its wire view: cumulative buckets plus quantiles over the last window.
+func (h *Histogram) View(now time.Time) HistogramView {
+	if h == nil || len(h.counts) == 0 {
+		return HistogramView{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.Snapshot()
+	counts, rotated := h.window.advance(now, s.Counts)
+	if rotated {
+		h.prevMax = math.Float64frombits(h.half.Swap(0))
+	}
+	recentMax := max(h.prevMax, math.Float64frombits(h.half.Load()))
+	return viewOf(s, recentOf(s.Bounds, counts, recentMax))
 }
