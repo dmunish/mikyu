@@ -771,7 +771,7 @@ type reservation struct {
 5. Sync path wakes the flusher (`select { case staged.w.wake <- struct{}{}: default: }`) and blocks on `wal.wait(seq)` (byte-based sequencing). The async path returns once the reservation is committed.
 6. Final staged group committed after the loop; `broadcastLocked()` wakes parked readers.
 
-`roll()` never seals the active segment while any reservation is pending (`hasPendingReservation()` polls under the lock until the frontier drains). It also doubles/halves `nextPreallocBytes` by fill speed and truncates the sealed segment to `pos` before `enableMMap`.
+`roll()` never seals the active segment while any reservation is pending (`hasPendingReservation()` polls under the lock until the frontier drains). It also doubles/halves `nextPreallocBytes` by fill speed and truncates the sealed segment to `pos`. The sealed segment's `enableMMap` and fsync run after the lock is released (`segment.sealAsync`), never under `q.mu`; only keyed-compaction queues map under the lock.
 
 ### 6.7 Reservation Frontier (`queue.go`)
 
@@ -891,6 +891,8 @@ var indexWriteHook func(off, n int)// receives every index write
 ### 6.13 Rolling Segments (updated)
 
 `roll()` waits for pending async reservations, then **re-checks the condition**: waiting releases the lock, so a concurrent producer may have rolled in the meantime, and rolling again would seal a fresh segment behind it. It seals only when the active segment can no longer hold a full record (`minRecordSize + MaxPayload`). Symmetrically, a producer that was unlocked pushing its committed group re-stages the rest of its append against whatever segment is active now (`append.go`), or its offsets would land in the new segment's coordinate space while its bytes went to the old one.
+
+**The seal fsync runs off the lock.** Under `q.mu`, `roll()` only drains the WAL (`wal.drain`: every submitted write lands), truncates, and opens the next segment; a background goroutine then maps the sealed segment and fsyncs it. Readers of a sealed segment fall back to `ReadAt` until the mapping lands. Keyed-compaction queues map under the lock instead, because compaction unmaps, truncates, and remaps the segment there, and Windows refuses a truncate while a section is mapped. The drain stays under the lock: zero-copy sends serve only closed segments, so a closed segment must hold every submitted write. Flushing a full 256 MiB segment takes as long as the disk needs for its dirty pages — 0.5–1.5 s under sustained load on a laptop SSD , and mapping 256 MiB costs 23–35 ms per roll and 300–490 ms when the disk is busy — and holding the lock for either stalled every producer and every `Metrics` collection, so throughput fell below the ceiling the further a run was overloaded. `segment.Close` (and so `destroy` and `Queue.Close`) waits for the seal to finish; a failed map or seal is kept and returned by the next `roll()` and by `Close`.
 
 ### 6.14 Segment (updated)
 
@@ -2490,7 +2492,7 @@ func exitCode(err error) int {
 - `go test ./...` with `goleak.VerifyTestMain` in every package that owns goroutines.
 - `testing/synctest` bubbles for time-dependent behavior (WAL wake tokens, task lease expiry, metrics tickers, retention age floors).
 - `enginetest.MemStorage` provides an in-memory `engine.Storage` for driver tests with a deterministic clock.
-- Test hooks: `engine.SyncDirHook`, `engine.writerHook`, `engine.writeAtHook`, `engine.indexWriteHook`, `engine.batchReadAtHook`, `server.sendfileHook`, `config.executablePath`, `client.SessionConfig.testFrameSent`, `daemon.daemonHelperEnv`, `daemon.confirmStop`, `credentials.userConfigDir`, `bench.childEnvName`, `bench.raceEnabled`, `iow`'s `writeAt`/`syncData` stubs.
+- Test hooks: `engine.SyncDirHook`, `engine.writerHook`, `engine.writeAtHook`, `engine.indexWriteHook`, `engine.batchReadAtHook`, `engine.sealSync`, `server.sendfileHook`, `config.executablePath`, `client.SessionConfig.testFrameSent`, `daemon.daemonHelperEnv`, `daemon.confirmStop`, `credentials.userConfigDir`, `bench.childEnvName`, `bench.raceEnabled`, `iow`'s `writeAt`/`syncData` stubs.
 - Daemon and log-surface tests: subcommand routing (`TestSplitSubcommand`, `TestRunRejectsUnknownSubcommand`), live `status`/`stop`/`logs` against an in-process daemon (auth precedence, dead targets, `--yes` gating, detach on daemon stop), `clientSession` layering (env, flags, stored credential), logtap (`TestRingReplaysOldestFirstAndEvicts`, `TestSubscribeReplaysWithoutGapOrOverlap`, `TestSlowFollowerIsDropped`), fan-out (`TestSetupLoggingFansOutToTap`, `TestSetupLoggingRespectsLevel`), and the wire handler (`TestHandleLogsReplaysTheRing`, `TestHandleLogsFollowsUntilDetach`, `TestHandleLogsEndsWhenTheFollowerFallsBehind`).
 - `internal/audit`:
   - `TestNoLegacyNames` scans every non-test Go file for banned identifiers (with whitelisting for the SDK surface and selector/method positions).

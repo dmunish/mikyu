@@ -53,6 +53,7 @@ type Queue struct {
 	reservedPos       int64
 	reservations      []*reservation
 	hasReader         atomic.Bool
+	sealErr           atomic.Pointer[error] // first failed background seal fsync
 	cacheGated        bool
 	closed            bool
 	notify            chan struct{}
@@ -327,10 +328,16 @@ func (q *Queue) roll() error {
 		return nil
 	}
 
-	if err := q.w.stop(); err != nil {
+	if err := q.sealFailure(); err != nil {
+		return err
+	}
+	// Every submitted write must land before the segment is truncated and
+	// mapped; the fsync that makes it durable runs after the lock is free.
+	if err := q.w.drain(); err != nil {
 		return err
 	}
 
+	sealed := q.active
 	if q.active != nil {
 		fillDuration := time.Since(q.active.createdAt)
 
@@ -353,12 +360,14 @@ func (q *Queue) roll() error {
 		if err := q.active.logFile.Truncate(q.active.pos); err != nil {
 			return err
 		}
-		if err := syncData(q.active.logFile); err != nil {
-			return err
-		}
 
-		if err := q.active.enableMMap(); err != nil {
-			return err
+		// Compaction unmaps, truncates, and remaps the sealed segment under the
+		// lock, and Windows refuses a truncate while a section is mapped, so a
+		// compacting queue maps here; every other queue maps in the background.
+		if q.cfg.KeyedCompaction() {
+			if err := q.active.enableMMap(); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -378,6 +387,25 @@ func (q *Queue) roll() error {
 	q.m.segmentRolls.Inc()
 	q.w = newWAL(seg, q.cfg, q.nextOffset, q.scope)
 	q.w.start()
+	// Flushing a full segment takes as long as the disk needs for its dirty
+	// pages, up to seconds under load, and mapping 256 MiB costs tens of
+	// milliseconds more; holding q.mu for either stalls every producer.
+	if sealed != nil {
+		sealed.sealAsync(!q.cfg.KeyedCompaction(), q.recordSealFailure)
+	}
+	return nil
+}
+
+// recordSealFailure keeps the first background seal error for the next roll to report.
+func (q *Queue) recordSealFailure(err error) {
+	q.sealErr.CompareAndSwap(nil, &err)
+}
+
+// sealFailure reports a background seal fsync that failed, if any.
+func (q *Queue) sealFailure() error {
+	if p := q.sealErr.Load(); p != nil {
+		return *p
+	}
 	return nil
 }
 
