@@ -87,6 +87,9 @@ func TestQueueHealthSignals(t *testing.T) {
 
 		// Task-only signals.
 		{"task dead lettered", taskQueue(func(q *QueueView) { q.Gauges["dead_letters"] = 1 }), HealthWarn},
+		{"ready task waiting under a minute", taskQueue(withOldestReady(59 * time.Second)), HealthOK},
+		{"ready task waiting a minute", taskQueue(withOldestReady(time.Minute)), HealthWarn},
+		{"ready task waiting ten minutes", taskQueue(withOldestReady(10 * time.Minute)), HealthCritical},
 		{"active below warn", taskQueue(withActive(79, 0)), HealthOK},
 		{"active at warn", taskQueue(withActive(80, 0)), HealthWarn},
 		{"active at crit", taskQueue(withActive(95, 0)), HealthCritical},
@@ -122,6 +125,11 @@ func withActive(active, inFlight int64) func(*QueueView) {
 	return func(q *QueueView) {
 		q.Gauges["active"], q.Gauges["in_flight"], q.Gauges["ready"] = active, inFlight, active-inFlight
 	}
+}
+
+// withOldestReady sets how long the oldest due task has waited for a worker.
+func withOldestReady(age time.Duration) func(*QueueView) {
+	return func(q *QueueView) { q.Gauges["oldest_ready_age"] = int64(age) }
 }
 
 // withSlots sets how many of the async WAL's slots are in use.

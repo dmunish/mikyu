@@ -51,6 +51,7 @@ const (
 //	log queue: group committed < min_offset            any
 //	task queue: dead_letters                 > 0
 //	task queue: active / max_in_flight       >= 0.8    >= 0.95
+//	task queue: oldest_ready_age             >= 1m     >= 10m
 //
 //	Node signals — worst one wins over the worst queue's state.
 //
@@ -58,6 +59,7 @@ const (
 //	storage.cache_bytes / cache_limit     >= 0.95
 //	gc.pause.p99_ms                       > 10     > 50
 //	process.cpu_cores / gomaxprocs        > 0.8    > 0.95
+//	process.open_fds / max_fds            >= 0.8   >= 0.95
 //
 // Event counters grade on Recent, their increase over the last HealthWindow, so an
 // event degrades its queue for a minute rather than until the node restarts. A
@@ -84,6 +86,9 @@ const (
 	cpuCrit     = 0.95
 	fdWarn      = 0.8
 	fdCrit      = 0.95
+	// A ready task no worker took for a whole health window means consumers are not keeping up.
+	readyAgeWarn = HealthWindow
+	readyAgeCrit = 10 * time.Minute
 )
 
 // String names the state the way the UI speaks it.
@@ -192,6 +197,7 @@ func QueueHealth(q QueueView) Health {
 	if q.IsTask() {
 		tasks := q.Tasks()
 		h = worst(h, present(tasks.DeadLetters))
+		h = worst(h, atOrAbove(tasks.OldestReady.Seconds(), readyAgeWarn.Seconds(), readyAgeCrit.Seconds()))
 		return worst(h, atOrAbove(
 			fraction(float64(tasks.Active), float64(q.MaxInFlight())), activeWarn, activeCrit))
 	}
