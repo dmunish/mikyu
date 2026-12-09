@@ -29,10 +29,12 @@ func (q *Queue) readFromSegment(seg *segment, offset uint64) (Record, error) {
 
 	id, ts, group, payload, err := decodeRecord(buf[recordLengthSize:])
 	if err != nil {
+		q.m.corruptReads.Inc()
 		return Record{}, fmt.Errorf("%w: offset %d: %v", ErrCorruptRecord, offset, err)
 	}
 	if q.cipher != nil {
 		if payload, err = q.cipher.open(payload); err != nil {
+			q.m.corruptReads.Inc()
 			return Record{}, fmt.Errorf("%w: offset %d: %v", ErrCorruptRecord, offset, err)
 		}
 	}
@@ -257,10 +259,12 @@ func (q *Queue) readBatchRun(seg *segment, start, runEnd uint64, msgs []Record) 
 			}
 			id, ts, group, payload, err := decodeRecord(data[e.pos-spanStart:][:e.length][recordLengthSize:])
 			if err != nil {
+				q.m.corruptReads.Inc()
 				return off, msgs, false
 			}
 			if q.cipher != nil {
 				if payload, err = q.cipher.open(payload); err != nil {
+					q.m.corruptReads.Inc()
 					return off, msgs, false
 				}
 			}

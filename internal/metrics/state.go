@@ -46,6 +46,7 @@ const (
 //	recent enqueue_rejections                > 0
 //	recent dead_lettered                     > 0
 //	recent dead_letters_dropped                        > 0
+//	recent corrupt_reads                               > 0
 //	wal_blocked_producers                    > 0
 //	log queue: group stalled / falling behind any
 //	log queue: group retention share         > 0.5     > 0.9
@@ -71,7 +72,7 @@ const (
 //
 // Event counters grade on Recent, their increase over the last HealthWindow, so an
 // event degrades its queue for a minute rather than until the node restarts. A
-// dropped dead letter is data loss, so it is critical.
+// dropped dead letter is data loss and a corrupt read is data damage, so both are critical.
 //
 // A signal sitting at zero reads as absent rather than as a violation, so a
 // quiet queue is always healthy and an unconfigured bound never trips a ratio.
@@ -201,7 +202,7 @@ func QueueHealth(q QueueView) Health {
 	h := atOrAbove(q.Backpressure().WALChannelFill, walFillWarn, walFillCrit)
 	h = worst(h, present(q.Recent["enqueue_rejections"]))
 	h = worst(h, present(q.Recent["dead_lettered"]))
-	if q.Recent["dead_letters_dropped"] > 0 {
+	if q.Recent["dead_letters_dropped"] > 0 || q.Recent["corrupt_reads"] > 0 {
 		h = HealthCritical
 	}
 	h = worst(h, present(q.Producers().BlockedOnWAL))

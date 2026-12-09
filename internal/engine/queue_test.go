@@ -600,8 +600,9 @@ func TestQueueConcurrentIndexDiskOrdering(t *testing.T) {
 	require.NoError(t, err)
 	defer seg.Close()
 
-	entries, err := seg.recover()
+	entries, torn, err := seg.recover()
 	require.NoError(t, err)
+	assert.False(t, torn)
 	assert.Len(t, entries, goroutines*msgsPerRoutine)
 
 	var lastPos int64 = -1

@@ -274,6 +274,7 @@ func logCounterCells(q metrics.QueueView, f human.Formatter) []string {
 		{"records in", "records_in"}, {"records out", "records_out"},
 		{"cache hits", "cache_hits"}, {"cache misses", "cache_misses"},
 		{"segment rolls", "segment_rolls"}, {"offset commits", "offset_commits"},
+		{"corrupt reads", "corrupt_reads"}, {"torn tails", "torn_tails"},
 	})
 }
 
@@ -285,6 +286,7 @@ func taskCounterCells(q metrics.QueueView, f human.Formatter) []string {
 		{"dead letter acks", "dead_letter_acks"}, {"lease expirations", "lease_expirations"},
 		{"enqueue rejections", "enqueue_rejections"}, {"dead lettered", "dead_lettered"},
 		{"dead letters dropped", "dead_letters_dropped"},
+		{"corrupt reads", "corrupt_reads"}, {"torn tails", "torn_tails"},
 	})
 }
 

@@ -28,6 +28,9 @@ type queueMetrics struct {
 	cacheHits     *metrics.Counter
 	cacheMisses   *metrics.Counter
 	fetchParks    *metrics.Counter
+	corruptReads  *metrics.Counter
+	tornTails     *metrics.Counter
+	openDuration  *metrics.Gauge
 	appendDur     *metrics.Histogram
 	readDur       *metrics.Histogram
 	inFlightApp   *metrics.Gauge
@@ -46,6 +49,9 @@ func newQueueMetrics(scope *metrics.Scope) *queueMetrics {
 		cacheHits:     scope.Counter("cache_hits"),
 		cacheMisses:   scope.Counter("cache_misses"),
 		fetchParks:    scope.Counter("fetch_parks"),
+		corruptReads:  scope.Counter("corrupt_reads"),
+		tornTails:     scope.Counter("torn_tails"),
+		openDuration:  scope.Gauge("open_duration"),
 		appendDur:     scope.Histogram("append_duration", metrics.DurationBounds),
 		readDur:       scope.Histogram("read_duration", metrics.DurationBounds),
 		inFlightApp:   scope.Gauge("in_flight_appends"),

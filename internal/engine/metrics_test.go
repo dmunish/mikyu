@@ -1,7 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -433,4 +437,54 @@ func TestGroupTimeLag(t *testing.T) {
 	assert.GreaterOrEqual(t, groups[0].TimeLag, least)
 	assert.LessOrEqual(t, groups[0].TimeLag, most)
 	assert.Zero(t, groups[1].TimeLag, "a caught-up group has no time lag")
+}
+
+// TestCorruptionCounters: a record that fails its checksum counts once per read
+// that finds it, and a reopen that cuts off a corrupt tail counts a torn tail.
+func TestCorruptionCounters(t *testing.T) {
+	dir := t.TempDir()
+	open := func() (*Manager, *metrics.Scope) {
+		reg := metrics.NewRegistry(metrics.Config{})
+		mgr, err := OpenManager(dir, testConfig(), nil, reg)
+		require.NoError(t, err)
+		return mgr, reg.Scope("q")
+	}
+	mgr, _ := open()
+	storage, err := mgr.Create("q")
+	require.NoError(t, err)
+	for _, p := range []string{"first", "second"} {
+		_, err := storage.Append(t.Context(), []byte(p))
+		require.NoError(t, err)
+	}
+	require.NoError(t, mgr.Close())
+
+	logPath := filepath.Join(dir, "q", fmt.Sprintf("%020d.log", 0))
+	data, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	at := bytes.LastIndex(data, []byte("second"))
+	require.Positive(t, at)
+	data[at] ^= 0xFF
+	require.NoError(t, os.WriteFile(logPath, data, 0o644))
+
+	mgr, scope := open()
+	storage, err = mgr.Get("q")
+	require.NoError(t, err)
+	assert.Positive(t, scope.Gauge("open_duration").Load())
+	assert.Zero(t, scope.Counter("torn_tails").Load(), "a valid index loads without walking the log")
+	_, err = storage.Read(t.Context(), 1)
+	require.ErrorIs(t, err, ErrCorruptRecord)
+	recs, err := storage.ReadBatch(t.Context(), 0, 2)
+	require.NoError(t, err)
+	assert.Len(t, recs, 1, "a batch stops at the corrupt record")
+	assert.EqualValues(t, 2, scope.Counter("corrupt_reads").Load())
+	require.NoError(t, mgr.Close())
+
+	idxPath := filepath.Join(dir, "q", fmt.Sprintf("%020d.idx", 0))
+	require.NoError(t, os.WriteFile(idxPath, []byte{1, 2, 3}, 0o644))
+	mgr, scope = open()
+	defer mgr.Close()
+	storage, err = mgr.Get("q")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, scope.Counter("torn_tails").Load(), "the rebuild cut off the corrupt record")
+	assert.EqualValues(t, 1, storage.LastOffset())
 }

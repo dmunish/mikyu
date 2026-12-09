@@ -236,18 +236,20 @@ func (s *segment) writeIndexBatchAt(idxPos int64, positions, lengths []int64) er
 	return writeIndexBatch(s.idxFile, sinkIndex{Start: idxPos, Positions: positions, Lengths: lengths})
 }
 
-func (s *segment) recover() ([]rawIndexEntry, error) {
+// recover loads the segment's index, rebuilding it from the log when it does not
+// validate; torn reports that the rebuild cut off a partial or corrupt tail record.
+func (s *segment) recover() (entries []rawIndexEntry, torn bool, err error) {
 	logInfo, err := s.logFile.Stat()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	idxInfo, err := s.idxFile.Stat()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if entries, ok := s.tryFastRecovery(logInfo.Size(), idxInfo.Size()); ok {
-		return entries, nil
+		return entries, false, nil
 	}
 
 	return s.rebuild()
@@ -281,10 +283,11 @@ func (s *segment) tryFastRecovery(logSize, idxSize int64) ([]rawIndexEntry, bool
 	return entries, true
 }
 
-func (s *segment) rebuild() ([]rawIndexEntry, error) {
+// rebuild re-derives the index by walking the log up to its first unwritten,
+// partial, or corrupt record; torn reports that it stopped at one of the latter two.
+func (s *segment) rebuild() (entries []rawIndexEntry, torn bool, err error) {
 	_ = s.idxFile.Truncate(0)
 
-	var entries []rawIndexEntry
 	var pos int64
 
 	for {
@@ -303,11 +306,13 @@ func (s *segment) rebuild() ([]rawIndexEntry, error) {
 		body := make([]byte, bodyLen)
 		n, _ = s.logFile.ReadAt(body, pos+int64(recordLengthSize))
 		if int64(n) < int64(bodyLen) {
-			break // torn write tail
+			torn = true // partial write
+			break
 		}
 
 		if _, _, _, _, err := decodeRecord(body); err != nil {
-			break // checksum mismatch
+			torn = true // checksum mismatch
+			break
 		}
 
 		entries = append(entries, rawIndexEntry{pos: pos, len: total})
@@ -318,19 +323,19 @@ func (s *segment) rebuild() ([]rawIndexEntry, error) {
 	s.pos = pos
 	// Truncate the log file to remove any torn/written-beyond-last-valid bytes
 	if err := s.logFile.Truncate(s.pos); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Restore preallocated capacity if active segment contains fewer bytes than prealloc target
 	if s.preallocSize > s.pos {
 		_ = s.logFile.Truncate(s.preallocSize)
 	}
 	if err := s.logFile.Sync(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.idxFile.Sync(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return entries, nil
+	return entries, torn, nil
 }
 
 func (s *segment) diskSize() int64 {

@@ -62,6 +62,7 @@ func TestQueueHealthSignals(t *testing.T) {
 		{"enqueue rejected within the window", taskQueue(withRecent("enqueue_rejections", 1)), HealthWarn},
 		{"dead lettered within the window", taskQueue(withRecent("dead_lettered", 1)), HealthWarn},
 		{"dead letter dropped within the window", taskQueue(withRecent("dead_letters_dropped", 1)), HealthCritical},
+		{"corrupt read within the window", logQueue(withRecent("corrupt_reads", 1)), HealthCritical},
 		{"an old event no longer degrades", taskQueue(func(q *QueueView) {
 			q.Counters = map[string]int64{"enqueue_rejections": 9, "dead_lettered": 9, "dead_letters_dropped": 9}
 		}), HealthOK},
