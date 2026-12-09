@@ -34,6 +34,7 @@ type Node struct {
 	taskCatalog map[string]*taskEntry
 	installWG   sync.WaitGroup
 	mu          *metrics.RWLockObserver
+	persistMu   sync.Mutex // serializes registry changes so each save lands outside n.mu and in order
 
 	retentionCtx    context.Context
 	retentionCancel context.CancelFunc
@@ -155,6 +156,9 @@ func (n *Node) closeInternal() error {
 	n.closed = true
 	n.retentionCancel()
 	n.mu.Unlock()
+	// Wait out a registry change already past its closed check.
+	n.persistMu.Lock()
+	n.persistMu.Unlock()
 	var firstErr error
 
 	n.retentionWG.Wait()
@@ -188,9 +192,12 @@ func (n *Node) createQueue(ctx context.Context, name string, kind manager.Kind, 
 		return nil, spec.Spec{}, err
 	}
 
+	n.persistMu.Lock()
+	defer n.persistMu.Unlock()
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed {
+	closed := n.closed
+	n.mu.Unlock()
+	if closed {
 		return nil, spec.Spec{}, errNodeClosed
 	}
 	key := registryKey(kind, name)
@@ -212,9 +219,8 @@ func (n *Node) createQueue(ctx context.Context, name string, kind manager.Kind, 
 		return nil, spec.Spec{}, err
 	}
 
-	n.registry.Queues[key] = QueueEntry{Name: name, Kind: kind, Spec: s}
-	if err := saveRegistry(n.dir, n.registry); err != nil {
-		delete(n.registry.Queues, key)
+	next := n.registry.with(key, QueueEntry{Name: name, Kind: kind, Spec: s})
+	if err := n.persistLocked(next); err != nil {
 		_ = n.mgr.Delete(ctx, name)
 		return nil, spec.Spec{}, err
 	}
@@ -291,9 +297,12 @@ func (n *Node) UpdateQueue(ctx context.Context, name string, patch spec.Spec) er
 		return err
 	}
 
+	n.persistMu.Lock()
+	defer n.persistMu.Unlock()
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed {
+	closed := n.closed
+	n.mu.Unlock()
+	if closed {
 		return errNodeClosed
 	}
 
@@ -310,9 +319,7 @@ func (n *Node) UpdateQueue(ctx context.Context, name string, patch spec.Spec) er
 		return err
 	}
 	eff := merged.Effective(n.defaults, spec.Builtin())
-	n.registry.Queues[key] = QueueEntry{Name: name, Kind: kind, Spec: merged}
-	if err := saveRegistry(n.dir, n.registry); err != nil {
-		n.registry.Queues[key] = QueueEntry{Name: name, Kind: kind, Spec: current}
+	if err := n.persistLocked(n.registry.with(key, QueueEntry{Name: name, Kind: kind, Spec: merged})); err != nil {
 		return err
 	}
 
@@ -324,9 +331,11 @@ func (n *Node) UpdateQueue(ctx context.Context, name string, patch spec.Spec) er
 		ac.ApplyConfig(toEngineConfig(eff))
 	}
 
-	switch kind {
-	case manager.KindTask:
-		if e, ok := n.taskCatalog[name]; ok {
+	if kind == manager.KindTask {
+		n.mu.RLock()
+		e, ok := n.taskCatalog[name]
+		n.mu.RUnlock()
+		if ok {
 			<-e.ready
 			if e.err == nil && e.q != nil {
 				e.q.SetDefaults(taskDefaultsFor(eff))
@@ -345,6 +354,17 @@ func (n *Node) UpdateQueue(ctx context.Context, name string, patch spec.Spec) er
 			}
 		})
 	}
+	return nil
+}
+
+// persistLocked saves next durably and only then publishes it under n.mu; the caller holds persistMu.
+func (n *Node) persistLocked(next *registry) error {
+	if err := saveRegistryFn(n.dir, next); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	n.registry = next
+	n.mu.Unlock()
 	return nil
 }
 
@@ -427,11 +447,9 @@ func (n *Node) DeleteQueue(ctx context.Context, name string) error {
 		return err
 	}
 	n.metrics.Registry().Drop(metrics.QueueScope(kind.String(), name))
-	n.mu.Lock()
-	delete(n.registry.Queues, registryKey(kind, name))
-	err = saveRegistry(n.dir, n.registry)
-	n.mu.Unlock()
-	return err
+	n.persistMu.Lock()
+	defer n.persistMu.Unlock()
+	return n.persistLocked(n.registry.without(registryKey(kind, name)))
 }
 
 // Truncate truncates the log queue's segments before minOffset, limited by the retention floor its single driver allows.

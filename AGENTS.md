@@ -1451,7 +1451,7 @@ type QueueEntry struct { Name string; Kind manager.Kind; Spec spec.Spec }
 type registry    struct { Version int; Queues map[string]QueueEntry } // keyed "kind/name"
 ```
 
-`loadRegistry` uses `DisallowUnknownFields`; missing file → empty; corrupt → `ErrRegistryCorrupt`. `saveRegistry` writes atomically via temp + rename + `SyncDir`. `reconcileRegistry` purges missing entries, adopts orphan directories with the kind their path declares, rewrites cached kinds that disagree with the path.
+`loadRegistry` uses `DisallowUnknownFields`; missing file → empty; corrupt → `ErrRegistryCorrupt`. `saveRegistry` writes atomically via temp + rename + `SyncDir`. Create, update, and delete build a copy of the registry, save it under `persistMu` (which serializes registry changes, so an older registry never lands after a newer one) with `n.mu` released, and only then publish it under `n.mu`; lookups never wait on the fsync, and the caller still returns only after the registry is durable. `reconcileRegistry` purges missing entries, adopts orphan directories with the kind their path declares, rewrites cached kinds that disagree with the path.
 
 **Lock** (`lock.go`): `acquireDirLock(dir)` opens `<dir>/mikyu.lock` and tries an exclusive non-blocking flock; contention → `ErrLocked`.
 
@@ -2456,7 +2456,8 @@ func exitCode(err error) int {
 | `logqueue.queue.mu` (RWMutex) | `groups` map | Group creation under write lock; reads under read lock. |
 | `taskqueue.queue.mu` (Mutex) | `active`, `dlq`, `dlqUncheckpointed`, `schedule`, `scanNext`, `checkpointOffset`, `dirty`, `notify`, `closing`/`closed` | Every state mutation in one critical section; metric counters bumped inside it. |
 | `retention.Coordinator.mu` (`metrics.RWLockObserver`) + `Target.mu` | targets map; each target's policy + driver | `ReconcileAt` holds target lock while reading policy and calling driver floor. |
-| `node.Node.mu` (`metrics.RWLockObserver`) | catalog maps, `closed` | CreateQueue takes write lock; lookups take read lock; install builds drivers outside the lock. |
+| `node.Node.mu` (`metrics.RWLockObserver`) | catalog maps, `closed`, the published registry | Write lock only to publish; lookups take read lock; install builds drivers and registry saves run outside the lock. |
+| `node.Node.persistMu` (Mutex) | registry changes (create, update, delete) | Held across the `queues.json` save and the update's engine apply, so saves land in order; `Close` waits it out after setting `closed`. |
 | `node.pool.poolMu` (Mutex) | ref-counted `poolMap` | `Acquire` and `releaseFunc` are the only mutators. |
 | `server.Server.mu` (Mutex) | `listener`, `stopCh`/`doneCh` | `Stop` idempotent. |
 | `server.serveConn` | none | One reader goroutine, one dispatcher goroutine; reader closes `reqCh` when the connection dies. |
