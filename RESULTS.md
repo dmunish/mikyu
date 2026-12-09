@@ -24,6 +24,11 @@ reverted, and what we learned. One line per outcome; commit hashes are traceable
   collapsed to one implementation (`f6c2479`)
 - `iow` fix — read kernel version from `/proc` so the ring actually starts
   (`4187e29`)
+- Seal off the lock — the sealed segment's fsync (was two, under `q.mu`) runs
+  in the background: **1.29x** closed-loop produce, 202k → 261k msgs/s median
+  (machine loaded with other apps; ratio only). Overloaded ramp no longer
+  collapses: 400k–3.2M offered held 180→131k vs 152→100k, service p999
+  747 → 78 ms, max 1.5 s → 266 ms, observer `Metrics` p99 1.39 s → 237 ms (`2f12f55`)
 
 ## Attempted and reverted
 
@@ -86,6 +91,12 @@ Writer choice, 8 GiB produce, 8 workers, batch 64, 1 KiB records:
 | Linux (WSL2, virtual disk — absolute numbers soft) | ring **121–147k** vs pool 93–113k | ring **25–27k**, p50 13–15ms vs pool 17–21ms |
 
 ## Open items
+
+- **Residual stalls after the seal fix.** Closed-loop runs still show 1.1–1.6 s
+  service max and a 0.6–0.9 s observer `Metrics` p99, and the ramp still decays
+  slowly past 200k offered. Candidates: next-segment preallocation and
+  `enableMMap` still under `q.mu`, or the Windows dirty-page throttle inside
+  `WriteFile`. Re-measure on an idle machine first
 
 - **18b (per-shard files):** designed (rank-based index addressing, per-shard
   reservation frontiers, truncation holes) — est. 3–5 days; pays only on NVMe
