@@ -210,6 +210,31 @@ func TestCPUCores(t *testing.T) {
 	assert.Zero(t, cpuCores(&prev, snap(time.Second, 9)), "a counter that went back")
 }
 
+// TestCollectorFillsTaskFlowControlViews: the task driver's counters reach the typed
+// views that health and the UI read, not only the raw counter map.
+func TestCollectorFillsTaskFlowControlViews(t *testing.T) {
+	reg := NewRegistry(Config{})
+	scope := reg.Scope(QueueScope("task", "jobs"))
+	scope.Counter("queue_full_events").Add(2)
+	scope.Counter("retry_budget_drops").Add(3)
+	scope.Counter("dequeue_park_events").Add(4)
+	scope.Gauge("parked_dequeue").Set(1)
+	src := SourceFunc(func(_ context.Context, dst *Snapshot) {
+		dst.Queues = append(dst.Queues, QueueView{Name: "jobs", Kind: "task"})
+	})
+	c := New(reg, Config{Interval: time.Hour}, src)
+
+	snap, err := c.Snapshot(t.Context())
+	require.NoError(t, err)
+	q, ok := snap.QueueOf("task", "jobs")
+	require.True(t, ok)
+	assert.EqualValues(t, 2, q.Backpressure.QueueFullEvents)
+	assert.EqualValues(t, 3, q.Backpressure.RetryBudgetDrops)
+	assert.EqualValues(t, 4, q.Consumers.DequeueParkEvents)
+	assert.EqualValues(t, 4, q.Backpressure.ConsumerParks)
+	assert.EqualValues(t, 1, q.Consumers.ParkedDequeue)
+}
+
 // TestCollectorKeepsKindsApart: scopes match views by kind and name, never by name alone.
 func TestCollectorKeepsKindsApart(t *testing.T) {
 	reg := NewRegistry(Config{})

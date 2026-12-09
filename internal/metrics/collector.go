@@ -236,6 +236,22 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 			mergeHistograms(&qv.Histograms, histograms)
 		}
 	}
+	for i := range snap.Queues {
+		fillTaskViews(&snap.Queues[i])
+	}
+}
+
+// fillTaskViews copies the task driver's flow-control instruments into the typed
+// views, which the engine source alone cannot fill: it never sees a dequeue.
+func fillTaskViews(qv *QueueView) {
+	if !qv.IsTask() {
+		return
+	}
+	qv.Consumers.ParkedDequeue = qv.Gauges["parked_dequeue"]
+	qv.Consumers.DequeueParkEvents = qv.Counters["dequeue_park_events"]
+	qv.Backpressure.ConsumerParks += qv.Consumers.DequeueParkEvents
+	qv.Backpressure.QueueFullEvents = qv.Counters["queue_full_events"]
+	qv.Backpressure.RetryBudgetDrops = qv.Counters["retry_budget_drops"]
 }
 
 // taskGaugeFields names the task-scope gauges and the TaskView field each one
