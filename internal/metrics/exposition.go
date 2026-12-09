@@ -304,6 +304,10 @@ func (e exposition) storage(s Snapshot) {
 	e.series("mikyu_storage_wal_bytes_total", "Bytes accepted into every queue's WAL.", dto.MetricType_COUNTER, float64(s.Storage.WALBytes))
 	e.series("mikyu_storage_wal_unflushed_bytes", "Bytes accepted into a WAL and not yet durable.", dto.MetricType_GAUGE, float64(s.Storage.UnflushedBytes))
 	e.series("mikyu_storage_offset_store_bytes", "Bytes of consumer-group offset store.", dto.MetricType_GAUGE, float64(s.Storage.OffsetStoreBytes))
+	if s.Storage.DiskTotalBytes > 0 {
+		e.series("mikyu_storage_disk_free_bytes", "Bytes free to the node on the data directory's filesystem.", dto.MetricType_GAUGE, float64(s.Storage.DiskFreeBytes))
+		e.series("mikyu_storage_disk_total_bytes", "Size of the data directory's filesystem.", dto.MetricType_GAUGE, float64(s.Storage.DiskTotalBytes))
+	}
 }
 
 // server emits the wire server's connections and per-op calls, errors, and latency.

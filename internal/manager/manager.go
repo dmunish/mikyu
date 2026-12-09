@@ -168,6 +168,7 @@ func (m *Manager) Collect(ctx context.Context, dst *metrics.Snapshot) {
 		dst.Queues[i].Kind = KindTask.String()
 	}
 	dst.Storage.DataDir = m.dir
+	dst.Storage.DiskFreeBytes, dst.Storage.DiskTotalBytes = diskSpace(m.dir)
 }
 
 // Close shuts down the task root first (final checkpoints), then the log root.

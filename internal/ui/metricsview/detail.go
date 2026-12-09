@@ -243,6 +243,11 @@ func storageBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 	if line := cacheLane(s, t, f, labelWidth, width); line != "" {
 		lines = append(lines, line)
 	}
+	if s.DiskTotalBytes > 0 {
+		used := s.DiskTotalBytes - s.DiskFreeBytes
+		lines = append(lines, gaugeLine("disk", metrics.DiskUse(s), false,
+			f.Bytes(used)+" / "+f.Bytes(s.DiskTotalBytes)+" · "+f.Bytes(s.DiskFreeBytes)+" free", t, f, labelWidth, width))
+	}
 	return strings.Join(nonEmpty(lines), "\n")
 }
 

@@ -325,3 +325,11 @@ func specDiffSnapshot() metrics.Snapshot {
 	snap.Queues = []metrics.QueueView{events, jobs}
 	return snap
 }
+
+// TestDetailDiskLane: the storage block shows filesystem use only when the node could read it.
+func TestDetailDiskLane(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), nil), "free", "unknown capacity renders no lane")
+	snap := fixtureSnapshot()
+	snap.Storage.DiskFreeBytes, snap.Storage.DiskTotalBytes = 1<<30, 4<<30
+	assert.Contains(t, renderDetail(t, snap, nil), "75.0 %  3.0 GiB / 4.0 GiB · 1.0 GiB free")
+}

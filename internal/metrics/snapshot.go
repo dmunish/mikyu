@@ -136,6 +136,8 @@ type StorageView struct {
 	WALBytes         int64  `json:"wal_bytes"`           // accepted into every queue's WAL, cumulative
 	UnflushedBytes   int64  `json:"wal_unflushed_bytes"` // accepted and not yet durable
 	OffsetStoreBytes int64  `json:"offset_store_bytes"`
+	DiskFreeBytes    int64  `json:"disk_free_bytes,omitempty"`  // free to this process on the data dir's filesystem; 0 = unknown
+	DiskTotalBytes   int64  `json:"disk_total_bytes,omitempty"` // size of that filesystem; 0 = unknown
 }
 
 // The wire server's scope and the instruments it holds. Per-op series are

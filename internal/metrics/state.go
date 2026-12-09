@@ -63,6 +63,7 @@ const (
 //	gc.pause.p99_ms                       > 10     > 50
 //	process.cpu_cores / gomaxprocs        > 0.8    > 0.95
 //	process.open_fds / max_fds            >= 0.8   >= 0.95
+//	storage.disk used / disk total        >= 0.9   >= 0.95
 //
 // A group's lag grades on its trend over the health window, not its size, since
 // a healthy lag scales with throughput: a group with records waiting and no commit
@@ -95,6 +96,8 @@ const (
 	cpuCrit     = 0.95
 	fdWarn      = 0.8
 	fdCrit      = 0.95
+	diskWarn    = 0.9
+	diskCrit    = 0.95
 	leaseWarn   = 0.8
 	// A ready task no worker took for a whole health window means consumers are not keeping up.
 	readyAgeWarn = HealthWindow
@@ -226,10 +229,16 @@ func NodeHealth(s Snapshot) Health {
 	h = worst(h, above(s.GC.Pause.P99Ms, pauseWarnMs, pauseCritMs))
 	h = worst(h, above(fraction(s.Process.CPUCores, float64(s.Runtime.GOMAXPROCS)), cpuWarn, cpuCrit))
 	h = worst(h, atOrAbove(fraction(float64(s.Process.OpenFDs), float64(s.Process.MaxFDs)), fdWarn, fdCrit))
+	h = worst(h, atOrAbove(DiskUse(s.Storage), diskWarn, diskCrit))
 	for q := range s.ResolveQueues() {
 		h = worst(h, QueueHealth(q))
 	}
 	return h
+}
+
+// DiskUse is the used share of the data directory's filesystem, as this process sees it; 0 when unknown.
+func DiskUse(s StorageView) float64 {
+	return fraction(float64(s.DiskTotalBytes-s.DiskFreeBytes), float64(s.DiskTotalBytes))
 }
 
 // worst returns the more severe of two states.

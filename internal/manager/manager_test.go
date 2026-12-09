@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dmunish/mikyu/internal/engine"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,4 +66,20 @@ func TestGetOfRefusesWrongKind(t *testing.T) {
 
 	_, err = m.GetOf("absent", KindLog)
 	assert.ErrorIs(t, err, engine.ErrQueueNotFound)
+}
+
+// TestCollectReportsDiskSpace: the snapshot carries the data directory's filesystem capacity where the platform can read it.
+func TestCollectReportsDiskSpace(t *testing.T) {
+	m, err := Open(t.TempDir(), engine.Config{}, nil)
+	require.NoError(t, err)
+	defer m.Close()
+
+	var snap metrics.Snapshot
+	m.Collect(t.Context(), &snap)
+	free, total := snap.Storage.DiskFreeBytes, snap.Storage.DiskTotalBytes
+	if total == 0 {
+		t.Skip("this platform cannot read filesystem capacity")
+	}
+	assert.Positive(t, free)
+	assert.LessOrEqual(t, free, total)
 }

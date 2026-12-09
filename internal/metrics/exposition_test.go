@@ -533,6 +533,7 @@ func fullSurfaceSnapshot() Snapshot {
 			DataDir: "/data/mikyu", Queues: 2, Segments: 3, SizeBytes: 4096,
 			CacheBytes: 1, CacheLimit: 2, CacheHits: 30, CacheMisses: 2,
 			WALBytes: 1000, UnflushedBytes: 100, OffsetStoreBytes: 7,
+			DiskFreeBytes: 1 << 30, DiskTotalBytes: 4 << 30,
 		},
 		Server: ServerView{Connections: 2, ConnectionsRejected: 1, AuthFailures: 1, Ops: []OpView{
 			{Op: "append", Calls: 3, Errors: map[string]int64{"queue_not_found": 1}, Duration: lintHistogram},
@@ -650,6 +651,7 @@ var coveredFields = []string{
 	"Snapshot.Storage.DataDir", "Snapshot.Storage.Queues", "Snapshot.Storage.Segments", "Snapshot.Storage.SizeBytes",
 	"Snapshot.Storage.CacheBytes", "Snapshot.Storage.CacheLimit", "Snapshot.Storage.CacheHits", "Snapshot.Storage.CacheMisses",
 	"Snapshot.Storage.WALBytes", "Snapshot.Storage.UnflushedBytes", "Snapshot.Storage.OffsetStoreBytes",
+	"Snapshot.Storage.DiskFreeBytes", "Snapshot.Storage.DiskTotalBytes",
 	"Snapshot.Queues[].Name", "Snapshot.Queues[].Kind", "Snapshot.Queues[].Counters", "Snapshot.Queues[].Gauges",
 	"Snapshot.Queues[].Histograms", "Snapshot.Queues[].WALWriter",
 	"Snapshot.Queues[].Groups[].Name", "Snapshot.Queues[].Groups[].Committed",
