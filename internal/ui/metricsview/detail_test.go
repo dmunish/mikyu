@@ -333,3 +333,11 @@ func TestDetailDiskLane(t *testing.T) {
 	snap.Storage.DiskFreeBytes, snap.Storage.DiskTotalBytes = 1<<30, 4<<30
 	assert.Contains(t, renderDetail(t, snap, nil), "75.0 %  3.0 GiB / 4.0 GiB · 1.0 GiB free")
 }
+
+// TestDetailRetentionPinned: records a consumer holds past the retention policy show only when there are some.
+func TestDetailRetentionPinned(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), []string{"events"}), "retention pinned")
+	snap := fixtureSnapshot()
+	snap.Queues[0].Gauges["retention_pinned"] = 1200
+	assert.Contains(t, renderDetail(t, snap, []string{"events"}), "retention pinned 1,200 records past the policy")
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/enginetest"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,7 +103,8 @@ func TestRetentionCappedByLaggingGroup(t *testing.T) {
 
 		c := NewCoordinator(0)
 		// A consumer group that has only consumed through offset 2.
-		c.RegisterTarget(&Target{Name: "lagging", Storage: storage, Driver: floorDriver{floor: 3, constrained: true}})
+		pinned := metrics.NewRegistry(metrics.Config{}).Scope("lagging").Gauge("retention_pinned")
+		c.RegisterTarget(&Target{Name: "lagging", Storage: storage, Driver: floorDriver{floor: 3, constrained: true}, Pinned: pinned})
 
 		// Age past the policy so it would drop everything...
 		synctest.Sleep(2 * time.Hour)
@@ -112,9 +114,16 @@ func TestRetentionCappedByLaggingGroup(t *testing.T) {
 		require.NoError(t, err)
 		require.Greater(t, reclaimed, int64(0))
 
-		// ...but truncation stops at the lagging group's floor.
+		// ...but truncation stops at the lagging group's floor, which pins the rest.
 		assert.Equal(t, uint64(3), storage.MinOffset())
 		assert.Equal(t, uint64(total), storage.LastOffset())
+		assert.Positive(t, pinned.Load(), "the group holds records the policy would delete")
+
+		// Once the group catches up, nothing is pinned.
+		c.RegisterTarget(&Target{Name: "lagging", Storage: storage, Driver: floorDriver{floor: total, constrained: true}, Pinned: pinned})
+		_, err = c.ReconcileQueue(ctx, "lagging")
+		require.NoError(t, err)
+		assert.Zero(t, pinned.Load())
 	})
 }
 

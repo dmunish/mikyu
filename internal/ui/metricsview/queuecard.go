@@ -187,8 +187,17 @@ func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string
 	headers := []string{"NAME", "COMMITTED", "LAG", "TIME LAG", "TREND"}
 	numeric := map[int]bool{1: true, 2: true, 3: true}
 	return strings.Join(nonEmpty([]string{
-		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric),
+		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric), pinnedLine(q, t, f),
 	}), "\n")
+}
+
+// pinnedLine names the records retention would delete that a consumer still holds; empty when none.
+func pinnedLine(q metrics.QueueView, t style.Theme, f human.Formatter) string {
+	n := q.Gauges["retention_pinned"]
+	if n <= 0 {
+		return ""
+	}
+	return t.Paint(t.Label).Render("retention pinned ") + f.Count(n) + t.Paint(t.Label).Render(" records past the policy")
 }
 
 // trendLabel renders a group trend in words; an unjudged trend is a dash.
@@ -209,6 +218,9 @@ func leasesSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner 
 		{"delayed", f.Count(tasks.Delayed)},
 		{"oldest ready", f.Duration(tasks.OldestReady)},
 		{"parked dequeues", f.Count(q.Consumers().ParkedDequeues)},
+	}
+	if n := q.Gauges["retention_pinned"]; n > 0 {
+		rows = append(rows, [2]string{"retention pinned", f.Count(n)})
 	}
 	if q.Histograms["hold_duration"].Recent.Count > 0 && q.Lease() > 0 {
 		rows = append(rows, [2]string{"lease use p99", f.Percent(q.LeaseUse())})

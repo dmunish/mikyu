@@ -61,7 +61,8 @@ func (n *Node) installLog(name string, eff spec.Spec) (*logEntry, error) {
 	storage, err := n.mgr.GetOf(name, manager.KindLog)
 	if err == nil {
 		e.q = logqueue.New(name, storage)
-		n.retention.RegisterTarget(&retention.Target{Name: name, Storage: storage, Driver: e.q})
+		n.retention.RegisterTarget(&retention.Target{Name: name, Storage: storage, Driver: e.q,
+			Pinned: n.queueScope(manager.KindLog, name).Gauge("retention_pinned")})
 		n.retention.SetPolicy(name, policyFor(eff))
 	}
 	n.finishInstall(func() { close(e.ready) })
@@ -91,7 +92,8 @@ func (n *Node) installTask(name string, eff spec.Spec) (*taskEntry, error) {
 			n.archiveLogFor(), n.queueScope(manager.KindTask, name))
 	}
 	if err == nil {
-		n.retention.RegisterTarget(&retention.Target{Name: name, Storage: storage, Driver: e.q})
+		n.retention.RegisterTarget(&retention.Target{Name: name, Storage: storage, Driver: e.q,
+			Pinned: n.queueScope(manager.KindTask, name).Gauge("retention_pinned")})
 		n.retention.SetPolicy(name, policyFor(eff))
 	}
 	n.finishInstall(func() { close(e.ready) })

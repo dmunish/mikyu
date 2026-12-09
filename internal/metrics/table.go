@@ -105,6 +105,7 @@ var Table = []Def{
 	{Name: "bytes_out", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerQueue, Help: "Payload bytes read."},
 	{Name: "segment_rolls", Type: TypeCounter, Owner: OwnerQueue, Help: "Active segments sealed and replaced."},
 	{Name: "segments_deleted", Type: TypeCounter, Owner: OwnerQueue, Help: "Closed segments retention or truncation deleted."},
+	{Name: "retention_pinned", Type: TypeGauge, Owner: OwnerQueue, Sparse: true, Help: "Records retention would delete that a consumer group or unsettled task still holds, as of the last reconcile."},
 	{Name: "bytes_deleted", Type: TypeCounter, Unit: UnitBytes, Owner: OwnerQueue, Help: "Bytes retention or truncation reclaimed by deleting segments."},
 	{Name: "cache_hits", Type: TypeCounter, Owner: OwnerQueue, Help: "Reads served from the ring cache."},
 	{Name: "cache_misses", Type: TypeCounter, Owner: OwnerQueue, Help: "Reads that went to a segment."},
