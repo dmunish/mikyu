@@ -15,8 +15,8 @@ wal byte fill     ▏··········  0.0 %
 queue full      0    consumer parks  0
 producer blocks 0    retry drops     0
 CONSUMER GROUPS
- NAME     COMMITTED  HIGH WATER  LAG    
- workers       1.2M        1.2M  54,567 
+ NAME     COMMITTED  LAG    
+ workers       1.2M  54,567 
 ◐ jobs · task · degraded
 THROUGHPUT
 enqueues/s 7    dequeues/s 7

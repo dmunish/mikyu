@@ -441,9 +441,8 @@ func (e exposition) queueGroups(queues []QueueView) {
 	for _, q := range queues {
 		for _, g := range q.Groups {
 			labels := append(queueLabels(q), [2]string{"group", g.Name})
-			e.series("mikyu_queue_group_committed", "Last offset a group committed.", dto.MetricType_GAUGE, float64(g.Committed), labels...)
-			e.series("mikyu_queue_group_high_water", "Highest offset a group has read.", dto.MetricType_GAUGE, float64(g.HighWater), labels...)
-			e.series("mikyu_queue_group_lag", "Messages available but not yet consumed by a group.", dto.MetricType_GAUGE, float64(g.Lag), labels...)
+			e.series("mikyu_queue_group_committed", "Next offset a consumer group will read.", dto.MetricType_GAUGE, float64(g.Committed), labels...)
+			e.series("mikyu_queue_group_lag", "Published records a consumer group has not committed.", dto.MetricType_GAUGE, float64(g.Lag), labels...)
 		}
 	}
 }

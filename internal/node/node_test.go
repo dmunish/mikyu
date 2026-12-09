@@ -348,6 +348,35 @@ func TestSnapshotSeparatesKindsSharingAName(t *testing.T) {
 	}
 }
 
+// TestSnapshotReportsConsumerGroups: a committed group appears with its position and lag.
+func TestSnapshotReportsConsumerGroups(t *testing.T) {
+	dir := t.TempDir()
+	n, release, err := Acquire(dir, spec.Spec{}, WithMetrics(MetricsConfig{Enabled: true, Interval: time.Hour, History: 4}))
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+
+	ctx := t.Context()
+	createLog(t, n, "events", spec.Spec{})
+	lq, err := n.LogQueue("events")
+	require.NoError(t, err)
+	for range 10 {
+		_, err = lq.Append(ctx, []byte("x"))
+		require.NoError(t, err)
+	}
+	g := lq.Group("readers")
+	g.Mark(3)
+	require.NoError(t, g.Commit(ctx))
+
+	snap, err := n.Metrics(ctx)
+	require.NoError(t, err)
+	q, ok := snap.QueueOf("log", "events")
+	require.True(t, ok)
+	require.Len(t, q.Groups, 1)
+	assert.Equal(t, "readers", q.Groups[0].Name)
+	assert.EqualValues(t, 4, q.Groups[0].Committed, "the group resumes after the marked offset")
+	assert.EqualValues(t, 6, q.Groups[0].Lag)
+}
+
 // TestDeleteQueueStopsReporting proves a deleted queue leaves no stale view behind.
 func TestDeleteQueueStopsReporting(t *testing.T) {
 	dir := t.TempDir()

@@ -230,12 +230,11 @@ type TaskView struct {
 	CheckpointLag  int64 `json:"checkpoint_lag"`
 }
 
-// GroupView is a consumer group's committed position.
+// GroupView is a consumer group's committed position and how far it trails the log.
 type GroupView struct {
 	Name      string `json:"name"`
-	Committed uint64 `json:"committed"`
-	HighWater uint64 `json:"high_water"`
-	Lag       uint64 `json:"lag"`
+	Committed uint64 `json:"committed"` // the next offset the group will read
+	Lag       uint64 `json:"lag"`       // published records the group has not committed
 }
 
 // Rates holds per-queue derivatives computed by the collector.

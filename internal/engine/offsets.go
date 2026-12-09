@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/dmunish/mikyu/internal/metrics"
 )
@@ -182,6 +184,21 @@ func (s *OffsetStore) Size() int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// Groups returns every group's committed offset for one queue, sorted by group name.
+func (s *OffsetStore) Groups(queueName string) []metrics.GroupView {
+	prefix := queueName + ":"
+	s.mu.RLock()
+	var out []metrics.GroupView
+	for key, offset := range s.offsets {
+		if group, ok := strings.CutPrefix(key, prefix); ok {
+			out = append(out, metrics.GroupView{Name: group, Committed: offset})
+		}
+	}
+	s.mu.RUnlock()
+	slices.SortFunc(out, func(a, b metrics.GroupView) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
 // Fetch returns the committed offset for a queue/group pair.

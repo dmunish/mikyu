@@ -49,7 +49,8 @@ const (
 //	backpressure.queue_full_events        > 0
 //	backpressure.retry_budget_drops       > 0
 //	producers.blocked_on_wal              > 0
-//	log queue: lag / high_water (groups)   > 0.1     > 0.5
+//	log queue: group lag / retained range  > 0.5     > 0.9
+//	log queue: group committed < min_offset           any
 //	task queue: dead_letters               > 0
 //	task queue: in_flight / max_in_flight  >= 0.8    >= 0.95
 //
@@ -65,8 +66,8 @@ const (
 const (
 	walFillWarn  = 0.5
 	walFillCrit  = 0.9
-	lagWarn      = 0.1
-	lagCrit      = 0.5
+	lagWarn      = 0.5
+	lagCrit      = 0.9
 	inFlightWarn = 0.8
 	inFlightCrit = 0.95
 	cacheWarn    = 0.95
@@ -134,15 +135,21 @@ func (q QueueView) Lease() time.Duration {
 	return q.Effective.Task.Lease.Duration()
 }
 
-// LagRatio is the worst consumer-group lag as a fraction of its high-water mark.
+// LagRatio is the worst consumer-group lag as a fraction of the records the queue retains.
 func (q QueueView) LagRatio() float64 {
 	worst := 0.0
 	for _, g := range q.Groups {
-		if r := fraction(float64(g.Lag), float64(g.HighWater)); r > worst {
+		if r := q.groupLagRatio(g); r > worst {
 			worst = r
 		}
 	}
 	return worst
+}
+
+// groupLagRatio is one group's unread share of the retained range; a share past
+// the whole range means retention already removed records the group never read.
+func (q QueueView) groupLagRatio(g GroupView) float64 {
+	return fraction(float64(g.Lag), float64(q.LastOffset()-q.MinOffset()))
 }
 
 // MaxLag is the largest absolute consumer-group lag across the queue's groups.
@@ -156,9 +163,12 @@ func (q QueueView) MaxLag() uint64 {
 	return max
 }
 
-// GroupHealth derives one consumer group's state from its lag against its high-water mark.
-func GroupHealth(g GroupView) Health {
-	return above(fraction(float64(g.Lag), float64(g.HighWater)), lagWarn, lagCrit)
+// GroupHealth grades a group by its unread share of the retained range; a group retention already passed is critical.
+func GroupHealth(q QueueView, g GroupView) Health {
+	if g.Committed < uint64(q.MinOffset()) {
+		return HealthCritical
+	}
+	return above(q.groupLagRatio(g), lagWarn, lagCrit)
 }
 
 // QueueHealth derives one queue's state from a single snapshot, with no history and no wall clock.
@@ -174,7 +184,7 @@ func QueueHealth(q QueueView) Health {
 			fraction(float64(q.Tasks.InFlight), float64(q.MaxInFlight())), inFlightWarn, inFlightCrit))
 	}
 	for _, g := range q.Groups {
-		h = worst(h, GroupHealth(g))
+		h = worst(h, GroupHealth(q, g))
 	}
 	return h
 }

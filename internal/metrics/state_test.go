@@ -19,7 +19,7 @@ func logQueue(mutate ...func(*QueueView)) QueueView {
 			gaugeMessages: 1000, gaugeSegments: 3, gaugeSizeBytes: 4096,
 			gaugeLastOffset: 1000, gaugeMinOffset: 0,
 		},
-		Groups: []GroupView{{Name: "workers", Committed: 900, HighWater: 1000, Lag: 0}},
+		Groups: []GroupView{{Name: "workers", Committed: 1000, Lag: 0}},
 	}
 	for _, m := range mutate {
 		m(&q)
@@ -65,16 +65,23 @@ func TestQueueHealthSignals(t *testing.T) {
 		{"retry budget drops fired", logQueue(func(q *QueueView) { q.Backpressure.RetryBudgetDrops = 1 }), HealthWarn},
 		{"blocked producers", logQueue(func(q *QueueView) { q.Producers.BlockedOnWAL = 3 }), HealthWarn},
 
-		// Group lag grades strictly, so exactly 10% is still healthy.
-		{"lag at warn boundary stays ok", logQueue(withLag(100, 1000)), HealthOK},
-		{"lag just over warn", logQueue(withLag(101, 1000)), HealthWarn},
-		{"lag at crit boundary stays warn", logQueue(withLag(500, 1000)), HealthWarn},
-		{"lag just over crit", logQueue(withLag(501, 1000)), HealthCritical},
+		// Group lag grades strictly against the retained range, so exactly half is still healthy.
+		{"lag at warn boundary stays ok", logQueue(withLag(500)), HealthOK},
+		{"lag just over warn", logQueue(withLag(501)), HealthWarn},
+		{"lag at crit boundary stays warn", logQueue(withLag(900)), HealthWarn},
+		{"lag just over crit", logQueue(withLag(901)), HealthCritical},
+		{"retention passed the group", logQueue(func(q *QueueView) {
+			q.Gauges[gaugeMinOffset] = 200
+			q.Groups[0].Committed, q.Groups[0].Lag = 100, 900
+		}), HealthCritical},
+		{"empty queue is no signal", logQueue(func(q *QueueView) {
+			q.Gauges[gaugeLastOffset] = 0
+			q.Groups[0].Committed, q.Groups[0].Lag = 0, 0
+		}), HealthOK},
 		{"worst group wins", logQueue(
-			withLag(1, 1000),
-			func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Name: "slow", Lag: 600, HighWater: 1000}) },
+			withLag(1),
+			func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Name: "slow", Committed: 50, Lag: 950}) },
 		), HealthCritical},
-		{"zero high water is no signal", logQueue(withLag(50, 0)), HealthOK},
 
 		// Task-only signals.
 		{"task dead lettered", taskQueue(func(q *QueueView) { q.Tasks.DeadLetters = 1 }), HealthWarn},
@@ -102,9 +109,9 @@ func TestQueueHealthSignals(t *testing.T) {
 	}
 }
 
-// withLag sets the first consumer group's lag and high-water mark.
-func withLag(lag, highWater uint64) func(*QueueView) {
-	return func(q *QueueView) { q.Groups[0].Lag, q.Groups[0].HighWater = lag, highWater }
+// withLag places the first consumer group lag records behind the head of a 1000-record queue.
+func withLag(lag uint64) func(*QueueView) {
+	return func(q *QueueView) { q.Groups[0].Committed, q.Groups[0].Lag = 1000-lag, lag }
 }
 
 func TestNodeHealthSignals(t *testing.T) {
@@ -201,16 +208,17 @@ func TestQueueAccessors(t *testing.T) {
 func TestLagRatio(t *testing.T) {
 	require.Equal(t, 0.0, QueueView{}.LagRatio())
 	require.Equal(t, 0.0, logQueue().LagRatio())
-	assert.InDelta(t, 0.25, logQueue(withLag(250, 1000)).LagRatio(), 1e-9)
-	assert.InDelta(t, 0.9, logQueue(withLag(900, 1000)).LagRatio(), 1e-9)
-	assert.Zero(t, logQueue(withLag(10, 0)).LagRatio(), "absent high water yields no ratio")
+	assert.InDelta(t, 0.25, logQueue(withLag(250)).LagRatio(), 1e-9)
+	assert.InDelta(t, 0.9, logQueue(withLag(900)).LagRatio(), 1e-9)
+	assert.Zero(t, logQueue(withLag(10), func(q *QueueView) { q.Gauges[gaugeLastOffset] = 0 }).LagRatio(),
+		"an empty retained range yields no ratio")
 }
 
 func TestMaxLag(t *testing.T) {
 	assert.Zero(t, QueueView{}.MaxLag())
-	assert.Equal(t, uint64(42), logQueue(withLag(42, 1000)).MaxLag())
+	assert.Equal(t, uint64(42), logQueue(withLag(42)).MaxLag())
 	assert.Equal(t, uint64(900), logQueue(
-		withLag(42, 1000),
-		func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Lag: 900, HighWater: 1000}) },
+		withLag(42),
+		func(q *QueueView) { q.Groups = append(q.Groups, GroupView{Committed: 100, Lag: 900}) },
 	).MaxLag(), "the largest absolute lag wins, not the largest ratio")
 }

@@ -30,7 +30,7 @@ func logQueueView(mutate ...func(*metrics.QueueView)) metrics.QueueView {
 			"last_offset": 1_234_567, "min_offset": 0,
 		},
 		Rates:  metrics.Rates{AppendsPerSec: 42.4, ReadsPerSec: 12, BytesInPerSec: 1_572_864},
-		Groups: []metrics.GroupView{{Name: "workers", Committed: 1_180_000, HighWater: 1_234_567, Lag: 54_567}},
+		Groups: []metrics.GroupView{{Name: "workers", Committed: 1_180_000, Lag: 54_567}},
 	}
 	return mutateQueue(q, mutate...)
 }
@@ -75,9 +75,9 @@ func hot() metrics.QueueView {
 func stale() metrics.QueueView {
 	return logQueueView(func(q *metrics.QueueView) {
 		q.Name = "audit"
-		q.Gauges = map[string]int64{"messages": 4, "segments": 1, "size_bytes": 1024}
+		q.Gauges = map[string]int64{"messages": 100, "segments": 1, "size_bytes": 1024, "last_offset": 100}
 		q.Rates = metrics.Rates{}
-		q.Groups = []metrics.GroupView{{Name: "slow", HighWater: 100, Lag: 80}}
+		q.Groups = []metrics.GroupView{{Name: "slow", Committed: 5, Lag: 95}}
 	})
 }
 
@@ -166,7 +166,7 @@ func TestSummaryGolden(t *testing.T) {
 		"QUEUES  MESSAGES  ON DISK  THROUGHPUT IN",
 		"LOG QUEUES",
 		" NAME    MESSAGES  SIZE     APPENDS/s  READS/s  LAG     STATE ",
-		" audit          4  1.0 KiB          0        0  80.0 %  ○     ",
+		" audit        100  1.0 KiB          0        0  95.0 %  ○     ",
 		" events      1.2M  4.0 GiB         42       12   4.4 %  ●     ",
 		"TASK QUEUES",
 		" NAME     ACTIVE  IN-FLIGHT  SCHEDULED  DEAD  ENQ/s  DEQ/s  STATE ",
@@ -179,7 +179,7 @@ func TestSummaryGolden(t *testing.T) {
 // TestSummaryStateGlyphsFollowHealth ties each STATE cell to its queue's health.
 func TestSummaryStateGlyphsFollowHealth(t *testing.T) {
 	out := render(t, fixtureSnapshot(), style.PlainTheme(), human.Formatter{})
-	assert.Contains(t, out, "80.0 %  ○", "80% lag is critical")
+	assert.Contains(t, out, "95.0 %  ○", "95% of the retained range unread is critical")
 	assert.Contains(t, out, "4.4 %  ●", "4% lag on a quiet queue is healthy")
 	assert.Contains(t, out, "17    120    118  ○", "dead letters plus a saturated bound is critical")
 	assert.Contains(t, out, "2      7      7  ◐", "dead letters alone is degraded")

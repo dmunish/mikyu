@@ -186,12 +186,11 @@ func groupsSection(q metrics.QueueView, t style.Theme, f human.Formatter) string
 		rows = append(rows, []string{
 			g.Name,
 			f.Count(int64(g.Committed)),
-			f.Count(int64(g.HighWater)),
-			t.Paint(HealthColor(t, metrics.GroupHealth(g))).Render(f.Count(int64(g.Lag))),
+			t.Paint(HealthColor(t, metrics.GroupHealth(q, g))).Render(f.Count(int64(g.Lag))),
 		})
 	}
-	headers := []string{"NAME", "COMMITTED", "HIGH WATER", "LAG"}
-	numeric := map[int]bool{1: true, 2: true, 3: true}
+	headers := []string{"NAME", "COMMITTED", "LAG"}
+	numeric := map[int]bool{1: true, 2: true}
 	return strings.Join(nonEmpty([]string{
 		t.SectionTitle("consumer groups"), t.DataTable(headers, rows, numeric),
 	}), "\n")

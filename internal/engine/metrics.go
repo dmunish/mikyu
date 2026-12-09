@@ -139,6 +139,14 @@ func (q *Queue) queueViewLocked() metrics.QueueView {
 			FetchParkEvents: q.m.fetchParkEvents.Load(),
 		},
 	}
+	if q.offsets != nil {
+		qv.Groups = q.offsets.Groups(q.name)
+		for i := range qv.Groups {
+			if q.publishedOffset > qv.Groups[i].Committed {
+				qv.Groups[i].Lag = q.publishedOffset - qv.Groups[i].Committed
+			}
+		}
+	}
 	if q.w != nil {
 		qv.Producers.BlockedOnWAL = q.w.m.blockedProducers.Load()
 		qv.Producers.BlockEvents = q.w.m.blockEvents.Load()

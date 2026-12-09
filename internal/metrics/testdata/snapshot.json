@@ -259,13 +259,11 @@
         {
           "name": "analytics",
           "committed": 999800,
-          "high_water": 1000000,
           "lag": 200
         },
         {
           "name": "alerts",
           "committed": 999950,
-          "high_water": 1000000,
           "lag": 50
         }
       ]

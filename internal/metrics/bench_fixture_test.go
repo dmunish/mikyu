@@ -41,7 +41,7 @@ func benchSnapshot() Snapshot {
 				Backpressure: BackpressureView{
 					WALChannelFill: 0.003, WALByteFill: 0.0006, QueueFullEvents: 1,
 				},
-				Groups: []GroupView{{Name: "analytics", Committed: 900, HighWater: 1000, Lag: 100}},
+				Groups: []GroupView{{Name: "analytics", Committed: 900, Lag: 100}},
 			},
 			{
 				Name:     "jobs",

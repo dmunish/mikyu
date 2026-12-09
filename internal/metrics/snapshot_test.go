@@ -109,8 +109,8 @@ func fullSnapshot() Snapshot {
 			Consumers:    ConsumerView{InFlight: 4, ParkedFetch: 2, FetchParkEvents: 42},
 			Backpressure: BackpressureView{WALChannelFill: 0.003, WALByteFill: 0.0006, ProducerBlocks: 5, ConsumerParks: 42},
 			Groups: []GroupView{
-				{Name: "analytics", Committed: 999_800, HighWater: 1_000_000, Lag: 200},
-				{Name: "alerts", Committed: 999_950, HighWater: 1_000_000, Lag: 50},
+				{Name: "analytics", Committed: 999_800, Lag: 200},
+				{Name: "alerts", Committed: 999_950, Lag: 50},
 			},
 		}},
 		Totals: TotalsView{Queues: 1, Messages: 1_200_000, Bytes: 200 << 20},

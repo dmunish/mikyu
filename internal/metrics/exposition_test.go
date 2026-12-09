@@ -385,11 +385,10 @@ func TestExpositionLockFamiliesOmittedWhenIdle(t *testing.T) {
 // TestExpositionGroupSeries: consumer groups carry queue and group labels.
 func TestExpositionGroupSeries(t *testing.T) {
 	snap := goldenSnapshot()
-	snap.Queues[0].Groups = []GroupView{{Name: "analytics", Committed: 900, HighWater: 1000, Lag: 100}}
+	snap.Queues[0].Groups = []GroupView{{Name: "analytics", Committed: 900, Lag: 100}}
 	out := renderCollector(t, snap, CollectOptions{PerQueue: true})
 
 	assert.Contains(t, out, `mikyu_queue_group_committed{group="analytics",kind="log",queue="events"} 900`)
-	assert.Contains(t, out, `mikyu_queue_group_high_water{group="analytics",kind="log",queue="events"} 1000`)
 	assert.Contains(t, out, `mikyu_queue_group_lag{group="analytics",kind="log",queue="events"} 100`)
 }
 
@@ -594,7 +593,7 @@ func fullSurfaceSnapshot() Snapshot {
 		Producers:    ProducerView{InFlight: 1, BlockedOnWAL: 2, BlockEvents: 3},
 		Consumers:    ConsumerView{InFlight: 4, ParkedFetch: 5, ParkedDequeue: 6, FetchParkEvents: 7, DequeueParkEvents: 8},
 		Backpressure: BackpressureView{WALChannelFill: 0.1, WALByteFill: 0.2, QueueFullEvents: 3, ProducerBlocks: 4, ConsumerParks: 5, RetryBudgetDrops: 6},
-		Groups:       []GroupView{{Name: "analytics", Committed: 1, HighWater: 2, Lag: 1}},
+		Groups:       []GroupView{{Name: "analytics", Committed: 1, Lag: 1}},
 	}
 	taskQueue := QueueView{
 		Name:     "jobs",
@@ -745,7 +744,7 @@ var coveredFields = []string{
 	"Snapshot.Queues[].Tasks.DeadLetters", "Snapshot.Queues[].Tasks.Uncheckpointed", "Snapshot.Queues[].Tasks.ScheduleHeap",
 	"Snapshot.Queues[].Tasks.CheckpointLSN", "Snapshot.Queues[].Tasks.Dirty", "Snapshot.Queues[].Tasks.CheckpointLag",
 	"Snapshot.Queues[].Groups[].Name", "Snapshot.Queues[].Groups[].Committed",
-	"Snapshot.Queues[].Groups[].HighWater", "Snapshot.Queues[].Groups[].Lag",
+	"Snapshot.Queues[].Groups[].Lag",
 	"Snapshot.Totals.Queues", "Snapshot.Totals.Messages", "Snapshot.Totals.Bytes",
 }
 
