@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/node"
 	"github.com/dmunish/mikyu/internal/queue/logqueue"
 	"github.com/dmunish/mikyu/internal/queue/taskqueue"
@@ -49,7 +50,7 @@ func New(n *node.Node, opts ...ServerOption) *Server {
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
 		conns:   make(map[net.Conn]struct{}),
-		metrics: newServerMetrics(n.Collector().Registry().Scope(serverScopeName)),
+		metrics: newServerMetrics(n.Collector().Registry().Scope(metrics.ServerScope)),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -238,6 +239,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	if op == protocol.OpAuth {
 		method, cred, derr := protocol.DecodeAuth(protocol.NewReader(body))
 		if derr != nil || s.auth.Verify(method, cred, tlsStateOf(conn)) != nil {
+			s.metrics.authFailures.Inc()
 			_ = protocol.WriteFrame(conn, protocol.OpError,
 				protocol.EncodeError(protocol.ErrCodeUnauthorized, "authentication failed"))
 			cancel()
@@ -258,6 +260,7 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 	}
 	if s.auth.Required() && !authenticated {
+		s.metrics.authFailures.Inc()
 		_ = protocol.WriteFrame(conn, protocol.OpError,
 			protocol.EncodeError(protocol.ErrCodeUnauthorized, "authentication required"))
 		cancel()

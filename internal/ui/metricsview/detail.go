@@ -24,7 +24,7 @@ func (e unknownQueueError) Error() string { return fmt.Sprintf("no queue named %
 func (e unknownQueueError) Unwrap() error { return ErrUnknownQueue }
 
 // Lock column headers are stable literal strings: scripts grep them.
-var lockHeaders = []string{"NAME", "WAITS", "TOTAL WAIT", "MAX WAIT", "P50", "P99"}
+var lockHeaders = []string{"NAME", "WAITS", "TOTAL WAIT", "MAX WAIT", "P99"}
 
 // Lock quantities align right; the name stays left (invariant I1).
 var lockNumeric = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}
@@ -117,11 +117,10 @@ func runtimeBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"gomaxprocs", f.Count(int64(r.GOMAXPROCS))},
 		{"heap in-use", f.Bytes(r.Heap.Inuse)},
 		{"heap sys", f.Bytes(r.Heap.Sys)},
-		{"heap idle", f.Bytes(r.Heap.Idle)},
 		{"heap released", f.Bytes(r.Heap.Released)},
 		{"objects", f.Count(r.Heap.Objects)},
-		{"stack", f.Bytes(r.Stack.Inuse)},
-		{"metadata", f.Bytes(r.Metadata.Inuse)},
+		{"stack", f.Bytes(r.StackBytes)},
+		{"metadata", f.Bytes(r.MetadataBytes)},
 	}
 	block := kv(t, "runtime", rows, false, width)
 	if block == "" {
@@ -136,15 +135,24 @@ func goroutineStates(s metrics.GoroutineStates, t style.Theme) string {
 		s.Running, s.Runnable, s.Waiting))
 }
 
+// cpuLoad renders busy cores against the cores the process may use.
+func cpuLoad(cores float64, procs int, f human.Formatter) string {
+	cores = finiteOrZero(cores)
+	if f.Raw || procs <= 0 {
+		return f.Cores(cores)
+	}
+	return fmt.Sprintf("%.2f of %d cores", cores, procs)
+}
+
 // processBlock reports process-level resource gauges.
 func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int) string {
 	p := snap.Process
 	rows := [][2]string{
-		{"cpu", f.Percent(unit(p.CPUPercent / 100))},
-		{"rss", f.Bytes(p.RSSBytes)},
-		{"vsz", f.Bytes(p.VSZBytes)},
+		{"cpu", cpuLoad(p.CPUCores, snap.Runtime.GOMAXPROCS, f)},
+		{"rss", currentRSS(p.RSSBytes, f)},
+		{"peak rss", f.Bytes(p.PeakRSSBytes)},
 		{"threads", f.Count(p.Threads)},
-		{"open fds", f.Count(p.OpenFDs)},
+		{"open fds", openFDs(p, f)},
 	}
 	block := kv(t, "process", rows, false, width)
 	if block == "" {
@@ -156,6 +164,22 @@ func processBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 	}
 	return block + "\n" + t.Paint(t.Label).Render(fmt.Sprintf("%.1f u · %.1f s",
 		finiteOrZero(p.CPUSecondsUser), finiteOrZero(p.CPUSecondsSys)))
+}
+
+// currentRSS renders the current resident set, or a dash where the platform cannot read it.
+func currentRSS(n int64, f human.Formatter) string {
+	if n <= 0 {
+		return "-"
+	}
+	return f.Bytes(n)
+}
+
+// openFDs renders open descriptors against the soft limit when the platform has one.
+func openFDs(p metrics.ProcessView, f human.Formatter) string {
+	if p.MaxFDs <= 0 {
+		return f.Count(p.OpenFDs)
+	}
+	return f.Count(p.OpenFDs) + " / " + f.Count(p.MaxFDs)
 }
 
 // gcBlock reports collector cycles, pauses, and allocation flow.
@@ -170,7 +194,6 @@ func gcBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int)
 		{"next gc", f.Bytes(g.NextGCBytes)},
 		{"mem limit", memLimit(g.MemLimitBytes, f)},
 		{"total alloc", f.Bytes(snap.Runtime.Heap.TotalAlloc)},
-		{"total free", f.Bytes(snap.Runtime.Heap.TotalFree)},
 	}
 	block := kv(t, "gc", rows, false, width)
 	if block == "" {
@@ -203,7 +226,7 @@ func schedulerLine(lat metrics.LatencyView, t style.Theme, f human.Formatter) st
 		span("p99", lat.P99)
 }
 
-// storageBlock reports aggregate on-disk gauges plus the cache and WAL lanes.
+// storageBlock reports aggregate on-disk gauges plus the cache lane.
 func storageBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width int) string {
 	s := snap.Storage
 	rows := [][2]string{
@@ -212,17 +235,18 @@ func storageBlock(snap metrics.Snapshot, t style.Theme, f human.Formatter, width
 		{"segments", f.Count(s.Segments)},
 		{"size", f.Bytes(s.SizeBytes)},
 		{"offset store", f.Bytes(s.OffsetStoreBytes)},
+		{"wal unflushed", f.Bytes(s.UnflushedBytes)},
 	}
 	labelWidth, _ := kvWidths(rows)
-	for _, label := range []string{"cache", "wal pending"} {
-		labelWidth = max(labelWidth, len(label))
-	}
+	labelWidth = max(labelWidth, len("cache"))
 	lines := []string{kv(t, "storage", rows, false, width)}
 	if line := cacheLane(s, t, f, labelWidth, width); line != "" {
 		lines = append(lines, line)
 	}
-	if line := walLane(s, t, f, labelWidth, width); line != "" {
-		lines = append(lines, line)
+	if s.DiskTotalBytes > 0 {
+		used := s.DiskTotalBytes - s.DiskFreeBytes
+		lines = append(lines, gaugeLine("disk", metrics.DiskUse(s), false,
+			f.Bytes(used)+" / "+f.Bytes(s.DiskTotalBytes)+" · "+f.Bytes(s.DiskFreeBytes)+" free", t, f, labelWidth, width))
 	}
 	return strings.Join(nonEmpty(lines), "\n")
 }
@@ -244,16 +268,6 @@ func cacheLane(s metrics.StorageView, t style.Theme, f human.Formatter, labelWid
 	return gaugeLine("cache", frac, traffic > 0 && hitRate >= 0.9, note, t, f, labelWidth, width)
 }
 
-// walLane renders the WAL's unflushed share of the committed bytes.
-func walLane(s metrics.StorageView, t style.Theme, f human.Formatter, labelWidth, width int) string {
-	frac, note := 0.0, "no wal traffic"
-	if s.CommittedBytes > 0 {
-		frac = float64(s.PendingBytes) / float64(s.CommittedBytes)
-		note = f.Bytes(s.PendingBytes) + " pending of " + f.Bytes(s.CommittedBytes)
-	}
-	return gaugeLine("wal pending", frac, false, note, t, f, labelWidth, width)
-}
-
 // locksSection renders contention, and only when there is any (invariant I8).
 func locksSection(snap metrics.Snapshot, t style.Theme, f human.Formatter) string {
 	var rows [][]string
@@ -266,7 +280,6 @@ func locksSection(snap metrics.Snapshot, t style.Theme, f human.Formatter) strin
 			f.Count(lock.Waits),
 			f.Duration(msDuration(lock.TotalWaitMs)),
 			f.Duration(msDuration(lock.MaxWaitMs)),
-			f.Duration(msDuration(lock.P50WaitMs)),
 			f.Duration(msDuration(lock.P99WaitMs)),
 		})
 	}

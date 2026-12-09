@@ -452,13 +452,13 @@ func TestLayerKindAndParamNames(t *testing.T) {
 
 // The wire carries the spec schema number, not a protocol version.
 func TestCheckSpecVersion(t *testing.T) {
-	require.Equal(t, uint16(5), CurrentSpecVersion)
+	require.Equal(t, uint16(1), CurrentSpecVersion)
 	require.NoError(t, CheckSpecVersion(0))
 	require.NoError(t, CheckSpecVersion(CurrentSpecVersion))
 
 	err := CheckSpecVersion(CurrentSpecVersion + 1)
 	require.ErrorIs(t, err, ErrSpecTooNew)
-	require.Contains(t, err.Error(), "5")
+	require.Contains(t, err.Error(), "1")
 }
 
 // Equal is presence-aware: a field set to zero differs from a field left unset.
@@ -556,8 +556,7 @@ func collectSessionLeaves(v reflect.Value, prefix string, out *[]string) {
 
 // collectSessionTypeLeaves walks a Session-shaped type, appending the dotted path of every leaf.
 func collectSessionTypeLeaves(typ reflect.Type, prefix string, out *[]string) {
-	for i := range typ.NumField() {
-		field := typ.Field(i)
+	for field := range typ.Fields() {
 		path := prefix + tagName(field.Tag.Get("yaml"))
 		if field.Type.Kind() == reflect.Struct {
 			collectSessionTypeLeaves(field.Type, path+".", out)

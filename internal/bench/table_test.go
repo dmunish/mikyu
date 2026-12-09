@@ -26,7 +26,7 @@ func TestParamNames(t *testing.T) {
 
 func TestTableKeyOrder(t *testing.T) {
 	want := []string{
-		"kind", "queues", "msg_size", "bytes", "duration", "rate", "rate_schedule",
+		"kind", "queues", "msg_size", "bytes", "duration", "rate", "schedule",
 		"workers", "batch", "keys", "preload", "ack_rate", "crash_after_bytes", "seed",
 	}
 	got := make([]string, len(Table))
@@ -96,7 +96,12 @@ func TestValidate(t *testing.T) {
 		{"valid bytes", func(w *Workload) { w.Duration, w.Bytes = 0, 4096 }, ""},
 		{"valid recovery", func(w *Workload) { w.Duration, w.CrashAfterBytes = 0, 4096 }, ""},
 		{"valid keyed log", func(w *Workload) { w.Keys = 16 }, ""},
-		{"valid schedule", func(w *Workload) { w.RateSchedule = []RatePoint{{At: 0, Rate: 10}, {At: time.Second, Rate: 20}} }, ""},
+		{"valid schedule", func(w *Workload) {
+			w.Schedule = []Step{{At: 0, Key: "rate", Value: "10"}, {At: time.Second, Key: "max_flush_wait", Value: "1ms"}}
+		}, ""},
+		{"rate and schedule together", func(w *Workload) {
+			w.Rate, w.Schedule = 10, []Step{{At: time.Second, Key: "rate", Value: "20"}}
+		}, ""},
 		{"bad kind", func(w *Workload) { w.Kind = "stream" }, "kind"},
 		{"no queues", func(w *Workload) { w.Queues = 0 }, "queues"},
 		{"zero msg_size", func(w *Workload) { w.MsgSize = 0 }, "msg_size"},
@@ -108,15 +113,12 @@ func TestValidate(t *testing.T) {
 		{"ack rate nan", func(w *Workload) { w.AckRate = nan() }, "ack_rate"},
 		{"no bound", func(w *Workload) { w.Duration = 0 }, "at least one"},
 		{"crash with duration", func(w *Workload) { w.CrashAfterBytes = 4096 }, "crash_after_bytes"},
-		{"rate and schedule", func(w *Workload) {
-			w.Rate, w.RateSchedule = 10, []RatePoint{{At: 0, Rate: 5}}
-		}, "either rate or rate_schedule"},
-		{"schedule not anchored", func(w *Workload) {
-			w.RateSchedule = []RatePoint{{At: time.Second, Rate: 10}}
-		}, "anchored at 0s"},
-		{"schedule not increasing", func(w *Workload) {
-			w.RateSchedule = []RatePoint{{At: 0, Rate: 10}, {At: time.Second, Rate: 20}, {At: time.Second, Rate: 30}}
-		}, "strictly increasing"},
+		{"schedule out of order", func(w *Workload) {
+			w.Schedule = []Step{{At: 2 * time.Second, Key: "rate", Value: "10"}, {At: time.Second, Key: "rate", Value: "20"}}
+		}, "times in order"},
+		{"schedule of a create-only key", func(w *Workload) {
+			w.Schedule = []Step{{At: time.Second, Key: "durability", Value: "async"}}
+		}, "fixed at queue creation"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,44 +150,6 @@ func TestAppliesTo(t *testing.T) {
 	}
 }
 
-func TestRateScheduleParse(t *testing.T) {
-	want := []RatePoint{
-		{At: 0, Rate: 0},
-		{At: 30 * time.Second, Rate: 100_000},
-		{At: time.Minute, Rate: 10_000},
-	}
-
-	fromString, err := ParseRateSchedule("0:0,30s:100k,60s:10k")
-	require.NoError(t, err)
-	assert.Equal(t, want, fromString)
-
-	fromYAML, err := DecodeRateScheduleYAML([]byte("- 0s: 0\n- 30s: 100000\n- 1m0s: 10000\n"))
-	require.NoError(t, err)
-	assert.Equal(t, want, fromYAML)
-}
-
-func TestRateScheduleRejectsGarbage(t *testing.T) {
-	for _, text := range []string{"0", "0:0,30", "soon:0", "0:fast", "0:0,,", "0:0,:0"} {
-		_, err := ParseRateSchedule(text)
-		require.ErrorIsf(t, err, ErrUsage, "text %q", text)
-	}
-
-	for _, doc := range []string{"- 0s: 0\n  - 1s: 1\n", "- {a: 0s, b: 1s}\n", "- soon: 1\n", "[[1]]"} {
-		_, err := DecodeRateScheduleYAML([]byte(doc))
-		require.Errorf(t, err, "doc %q", doc)
-	}
-}
-
-func TestRateSuffixes(t *testing.T) {
-	points, err := ParseRateSchedule("0:1.5k,1s:2M,2s:3G,3s:4")
-	require.NoError(t, err)
-	require.Len(t, points, 4)
-	assert.Equal(t, uint64(1500), points[0].Rate)
-	assert.Equal(t, uint64(2_000_000), points[1].Rate)
-	assert.Equal(t, uint64(3_000_000_000), points[2].Rate)
-	assert.Equal(t, uint64(4), points[3].Rate)
-}
-
 func TestParseRejectsBadText(t *testing.T) {
 	queues, ok := Lookup("queues")
 	require.True(t, ok)
@@ -200,7 +164,7 @@ func TestParseRejectsBadText(t *testing.T) {
 func TestWorkloadView(t *testing.T) {
 	w := DefaultWorkload()
 	w.Duration = 5 * time.Second
-	w.RateSchedule = []RatePoint{{At: 0, Rate: 1000}, {At: 30 * time.Second, Rate: 0}}
+	w.Schedule = []Step{{At: 0, Key: "rate", Value: "1k"}, {At: 30 * time.Second, Key: "max_cache", Value: "64MiB"}}
 	w.AckRate = 0
 
 	view := w.View()
@@ -209,7 +173,10 @@ func TestWorkloadView(t *testing.T) {
 	assert.Equal(t, 1024, view.MsgSize)
 	assert.Equal(t, 64, view.Batch)
 	assert.Equal(t, 8, view.Workers)
-	assert.Equal(t, "30s", view.RateSchedule[1].At)
+	require.Len(t, view.Schedule, 2)
+	assert.Equal(t, "30s", view.Schedule[1].At)
+	assert.Equal(t, "max_cache", view.Schedule[1].Key)
+	assert.Equal(t, "64MiB", view.Schedule[1].Value, "the envelope records the step as written")
 	assert.Zero(t, view.AckRate)
 
 	bare := Workload{Kind: KindLog}
@@ -233,8 +200,10 @@ func TestEveryRowAppliesItsDefault(t *testing.T) {
 func sampleFor(t *testing.T, p Param) string {
 	t.Helper()
 	switch p.Key {
-	case "rate_schedule":
-		return "0:0,1s:10"
+	case "schedule":
+		return "0s:rate=10"
+	case "rate":
+		return "1.5k"
 	case "kind":
 		return KindLog
 	}

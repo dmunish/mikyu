@@ -2,8 +2,10 @@ package result
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -50,11 +52,11 @@ func OpenSeries(dir string) (*SeriesWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := file.WriteString(seriesHeader); err != nil {
+	if _, err := file.WriteString(seriesHeader()); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
-	return &SeriesWriter{file: file, row: make([]byte, 0, 256)}, nil
+	return &SeriesWriter{file: file, row: make([]byte, 0, 512)}, nil
 }
 
 // Append writes one observation with a single unbuffered write, so a kill loses nothing already written.
@@ -62,23 +64,17 @@ func (w *SeriesWriter) Append(r SeriesRow) error {
 	b := strconv.AppendFloat(w.row[:0], r.T, 'f', 3, 64)
 	b = append(b, ',')
 	b = append(b, r.Phase...)
-	b = appendI64(b, r.Client.MsgsInFlight)
-	b = appendF64(b, r.Client.Throughput)
-	b = appendI64(b, r.Client.P50NS)
-	b = appendI64(b, r.Client.P90NS)
-	b = appendI64(b, r.Client.P99NS)
-	b = appendI64(b, r.System.QueueDepth)
-	b = appendI64(b, r.System.Segments)
-	b = appendI64(b, r.System.SizeBytes)
-	b = appendI64(b, r.System.CacheHits)
-	b = appendI64(b, r.System.CacheMisses)
-	b = appendI64(b, r.System.CacheBytes)
-	b = appendF64(b, r.System.WALChannelFill)
-	b = appendF64(b, r.System.WALByteFill)
-	b = appendI64(b, r.Host.RSSBytes)
-	b = appendF64(b, r.Host.CPUPercent)
-	b = appendI64(b, r.Host.OpenFDs)
-	b = appendI64(b, r.Host.Threads)
+	for c := range numColumns {
+		b = append(b, ',')
+		v, ok := r.Get(c)
+		switch {
+		case !ok:
+		case Columns[c].Unit.integral():
+			b = strconv.AppendInt(b, int64(math.Round(v)), 10)
+		default:
+			b = strconv.AppendFloat(b, v, 'f', 3, 64)
+		}
+	}
 	w.row = append(b, '\n')
 
 	_, err := w.file.Write(w.row)
@@ -88,14 +84,9 @@ func (w *SeriesWriter) Append(r SeriesRow) error {
 // Close closes the series file.
 func (w *SeriesWriter) Close() error { return w.file.Close() }
 
-func appendI64(b []byte, v int64) []byte {
-	b = append(b, ',')
-	return strconv.AppendInt(b, v, 10)
-}
-
-func appendF64(b []byte, v float64) []byte {
-	b = append(b, ',')
-	return strconv.AppendFloat(b, v, 'f', 3, 64)
+// seriesHeader renders the CSV header from the column table.
+func seriesHeader() string {
+	return "t,phase," + strings.Join(ColumnKeys(), ",") + "\n"
 }
 
 // marshalIndent renders a document the way the envelope files store it: two-space indent, trailing newline.

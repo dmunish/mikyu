@@ -2,7 +2,7 @@ package config
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +24,7 @@ server:
 defaults:                        # Session defaults inherited by new queues
   storage:
     durability: sync             # sync fsyncs before the offset returns; async flushes in the background
-    encryption: none             # none, or os for OS directory encryption at rest
+    encryption: none             # none, os for OS directory encryption, or aes for sealed payloads
     compaction: none             # none, or keys to drop superseded keyed records at segment roll
     max_segment: 67108864        # 64 MiB: bytes per segment file before rolling
     max_segment_age: "1h"        # Max time before rolling the active segment
@@ -88,7 +88,7 @@ func Load(flagPath string) (*Config, string, error) {
 	}
 
 	if bootstrapped {
-		log.Printf("No config file found. Bootstrapped default config at %s", resolvedPath)
+		slog.Info("no config file found; bootstrapped the default config", "path", resolvedPath)
 	}
 
 	data, err := os.ReadFile(resolvedPath)

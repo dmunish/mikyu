@@ -9,6 +9,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/manager"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/node"
 	"github.com/dmunish/mikyu/internal/server"
 	"github.com/dmunish/mikyu/internal/spec"
@@ -76,11 +77,11 @@ func TestRemoteMetricsRoundTrip(t *testing.T) {
 
 	snap, err := c.Metrics(ctx)
 	require.NoError(t, err)
-	assert.GreaterOrEqual(t, snap.Totals.Messages, uint64(1))
+	assert.GreaterOrEqual(t, snap.Storage.Queues, 1)
 	qv, ok := snap.Queue("q")
 	require.True(t, ok, "queue view missing from snapshot")
-	assert.Positive(t, qv.Counters["appends"])
-	assert.Equal(t, int64(1), qv.Gauges["messages"])
+	assert.Positive(t, qv.Counters["records_in"])
+	assert.Equal(t, int64(1), qv.Records())
 	assert.Zero(t, qv.Gauges["min_offset"])
 }
 
@@ -114,6 +115,8 @@ func TestEmbeddedMetricsMatchesRemote(t *testing.T) {
 	require.NoError(t, err)
 
 	embSnap.Timestamp, remSnap.Timestamp = time.Time{}, time.Time{}
+	require.NotEmpty(t, remSnap.Server.Ops, "the remote node reports the server that answered")
+	remSnap.Server = metrics.ServerView{} // an embedded node serves no wire clients
 	assert.Equal(t, jsonKeys(t, embSnap), jsonKeys(t, remSnap), "top-level snapshot shape differs")
 	embQ, embOK := embSnap.Queue("q")
 	remQ, remOK := remSnap.Queue("q")
@@ -239,4 +242,3 @@ func jsonKeys(t *testing.T, v any) []string {
 	sort.Strings(keys)
 	return keys
 }
-

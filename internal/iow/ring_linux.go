@@ -10,17 +10,18 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
-	uringEntries = 4096 // power of two; bounds outstanding SQEs
-	uringSqeSize = 64
-	uringCqeSize = 16
-	uringCqBatch = 256 // CQEs drained per reaper pass
+	uringEntries    = 4096 // power of two; bounds outstanding SQEs
+	uringSqeSize    = 64
+	uringCqeSize    = 16
+	uringCqBatch    = 256              // CQEs drained per reaper pass
+	uringBrokenPoll = time.Millisecond // idle wait once the ring can no longer be entered
 
 	uringOffSQRing = 0
 	uringOffCQRing = 0x8000000
@@ -128,7 +129,7 @@ type ring struct {
 	cqMask  uint32
 	cqBase  unsafe.Pointer
 
-	submitMu sync.Mutex
+	gate ringGate
 
 	mu      sync.Mutex
 	handles []*ringHandle
@@ -153,17 +154,13 @@ func newRingWriter(files []*os.File, opts Options) (Writer, bool) {
 
 // newRingWriterOn binds one Writer to an existing ring, which the caller owns.
 func newRingWriterOn(r *ring, files []*os.File, opts Options) *ringWriter {
-	outstanding := opts.Outstanding
-	if outstanding <= 0 {
-		outstanding = opts.Workers * 4
-	}
 	return &ringWriter{
 		files:   files,
 		syncSet: opts.SyncFiles,
 		durable: opts.Durability == DataSync,
 		order:   newOrder(),
 		handle:  r.register(),
-		slots:   make(chan struct{}, max(outstanding, 1)),
+		slots:   make(chan struct{}, outstandingDepth(opts)),
 	}
 }
 
@@ -251,13 +248,19 @@ func uringKernelSupported() bool {
 	return major > uringMinKernelMajor || (major == uringMinKernelMajor && minor >= uringMinKernelMinor)
 }
 
-// submit writes the SQEs and issues one io_uring_enter per chunk, holding submitMu so concurrent producers never interleave their SQE writes.
+// submit publishes ops to the ring. A failed enter retires the ring for good:
+// published SQEs may still be unconsumed, and nothing may ever submit them again.
 func (r *ring) submit(ops []op) error {
 	if len(ops) == 0 {
 		return nil
 	}
-	r.submitMu.Lock()
-	defer r.submitMu.Unlock()
+	return r.gate.run(func() error { return r.publish(ops) })
+}
+
+// publish writes the SQEs and hands them to the kernel. The gate guarantees a
+// single publisher, so a failed enter retires the ring before anyone else
+// publishes.
+func (r *ring) publish(ops []op) error {
 	for i := 0; i < len(ops); {
 		tail := atomic.LoadUint32(r.sqTail)
 		head := atomic.LoadUint32(r.sqHead)
@@ -333,8 +336,7 @@ func (r *ring) register() *ringHandle {
 		id = uint32(len(r.handles))
 		r.handles = append(r.handles, nil)
 	}
-	h := &ringHandle{ring: r, id: id, pend: make(map[uint32]int32), res: make(map[uint32]int64), dones: make(map[uint32]func(error))}
-	h.cond = sync.NewCond(&h.mu)
+	h := &ringHandle{ring: r, id: id, tags: newOutcomes()}
 	r.handles[id] = h
 	return h
 }
@@ -369,6 +371,9 @@ func (r *ring) wakeReaper() {
 	_ = r.submit([]op{{Kind: opNop, Sink: uringSinkIDNone}})
 }
 
+// loop reaps completions for the life of the ring. It reads the shared CQ ring
+// without syscalls and only enters when idle and healthy, so a ring that can no
+// longer be entered still delivers everything already in flight.
 func (r *ring) loop() {
 	defer close(r.done)
 	cqes := make([]rawCQE, uringCqBatch)
@@ -378,32 +383,62 @@ func (r *ring) loop() {
 			return
 		default:
 		}
-		n, err := r.waitCQEs(cqes)
-		if err != nil {
-			return
+		if n := r.drain(cqes); n > 0 {
+			for i := range n {
+				r.dispatch(cqes[i])
+			}
+			continue
 		}
-		for i := range n {
-			r.dispatch(cqes[i])
+		if r.gate.isBroken() {
+			if !sleepOrStop(r.stop, uringBrokenPoll) {
+				return
+			}
+			continue
+		}
+		if err := r.enter(0, 1, uringEnterGetEvents); err != nil {
+			if r.stopping() {
+				return
+			}
+			r.gate.fail(err)
 		}
 	}
 }
 
-// waitCQEs blocks until at least one CQE is available, copies out up to one batch, and advances the consumer head.
-func (r *ring) waitCQEs(dst []rawCQE) (int, error) {
-	for {
-		ready := atomic.LoadUint32(r.cqTail) - atomic.LoadUint32(r.cqHead)
-		if ready > 0 {
-			n := min(int(ready), len(dst), int(r.entries))
-			head := atomic.LoadUint32(r.cqHead)
-			for i := range n {
-				dst[i] = *(*rawCQE)(unsafe.Add(r.cqBase, uintptr((head+uint32(i))&r.cqMask)*uringCqeSize))
-			}
-			atomic.StoreUint32(r.cqHead, head+uint32(n))
-			return n, nil
-		}
-		if err := r.enter(0, 1, uringEnterGetEvents); err != nil {
-			return 0, err
-		}
+// drain copies up to one batch of ready CQEs out of the shared ring and advances
+// the consumer head. It never blocks and needs no syscall.
+func (r *ring) drain(dst []rawCQE) int {
+	ready := atomic.LoadUint32(r.cqTail) - atomic.LoadUint32(r.cqHead)
+	if ready == 0 {
+		return 0
+	}
+	n := min(int(ready), len(dst), int(r.entries))
+	head := atomic.LoadUint32(r.cqHead)
+	for i := range n {
+		dst[i] = *(*rawCQE)(unsafe.Add(r.cqBase, uintptr((head+uint32(i))&r.cqMask)*uringCqeSize))
+	}
+	atomic.StoreUint32(r.cqHead, head+uint32(n))
+	return n
+}
+
+// sleepOrStop parks for d and reports whether the ring is still running.
+func sleepOrStop(stop <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// stopping reports whether close has signalled the reaper.
+func (r *ring) stopping() bool {
+	select {
+	case <-r.stop:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -421,18 +456,12 @@ func (r *ring) dispatch(cqe rawCQE) {
 	}
 }
 
-// ringHandle tracks one Writer's outstanding tags. A tag submitted with a nil callback is waited on through cond; a tag submitted with a callback is driven by the reaper.
+// ringHandle tracks one Writer's outstanding tags. A tag submitted with a nil callback is waited on through wait; a tag submitted with a callback is driven by the reaper.
 type ringHandle struct {
 	ring *ring
 	id   uint32
 	next atomic.Uint32
-
-	mu     sync.Mutex
-	cond   *sync.Cond
-	pend   map[uint32]int32
-	res    map[uint32]int64
-	dones  map[uint32]func(error)
-	closed bool
+	tags *outcomes
 }
 
 // nextTag returns a fresh tag for the next submission.
@@ -440,90 +469,31 @@ func (h *ringHandle) nextTag() uint32 { return h.next.Add(1) - 1 }
 
 // submit registers the tag and its completion callback before the ring takes the ops, rolls the registration back if submission fails, and never calls done itself: the caller owns completion exactly once.
 func (h *ringHandle) submit(ops []op, done func(error)) error {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return ErrClosed
-	}
 	if len(ops) == 0 {
-		h.mu.Unlock()
+		if h.tags.isClosed() {
+			return ErrClosed
+		}
 		return nil
 	}
 	for i := range ops {
 		ops[i].Sink = h.id
 	}
 	tag := ops[0].Tag
-	h.pend[tag] += int32(len(ops))
-	if done != nil {
-		h.dones[tag] = done
+	if err := h.tags.register(tag, int32(len(ops)), done); err != nil {
+		return err
 	}
-	h.mu.Unlock()
 	if err := h.ring.submit(ops); err != nil {
-		h.mu.Lock()
-		h.pend[tag] -= int32(len(ops))
-		if h.pend[tag] <= 0 {
-			delete(h.pend, tag)
-			delete(h.res, tag)
-			delete(h.dones, tag)
-		}
-		h.mu.Unlock()
+		h.tags.rollback(tag, int32(len(ops)))
 		return err
 	}
 	return nil
 }
 
-// wait blocks until every completion for tag has arrived, then reports the first error recorded for it, if any.
-func (h *ringHandle) wait(tag uint32) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for h.pend[tag] > 0 && !h.closed {
-		h.cond.Wait()
-	}
-	if h.closed {
-		return ErrClosed
-	}
-	e := h.res[tag]
-	delete(h.pend, tag)
-	delete(h.res, tag)
-	if e != 0 {
-		return syscall.Errno(-e)
-	}
-	return nil
-}
+// wait blocks until every completion for tag has arrived, then reports the first error recorded for it.
+func (h *ringHandle) wait(tag uint32) error { return h.tags.wait(tag) }
 
-// complete is called by the reaper once per CQE; the first error for a tag wins.
-func (h *ringHandle) complete(tag uint32, res int64) {
-	h.mu.Lock()
-	n, ok := h.pend[tag]
-	if !ok {
-		h.mu.Unlock()
-		return
-	}
-	if n > 0 {
-		h.pend[tag] = n - 1
-	}
-	if res < 0 && h.res[tag] == 0 {
-		h.res[tag] = res
-	}
-	if h.pend[tag] != 0 {
-		h.mu.Unlock()
-		return
-	}
-	var err error
-	if e := h.res[tag]; e != 0 {
-		err = syscall.Errno(-e)
-	}
-	delete(h.pend, tag)
-	delete(h.res, tag)
-	done := h.dones[tag]
-	delete(h.dones, tag)
-	h.mu.Unlock()
-	if done != nil {
-		done(err)
-		return
-	}
-	h.cond.Broadcast()
-}
+// complete is called by the reaper once per CQE; the tag's last completion fires its callback or wakes its waiter.
+func (h *ringHandle) complete(tag uint32, res int64) { h.tags.complete(tag, res) }
 
 // fsync submits a data-sync-only fsync and waits for it.
 func (h *ringHandle) fsync(f *os.File) error {
@@ -536,15 +506,9 @@ func (h *ringHandle) fsync(f *os.File) error {
 
 // close marks the handle closed, wakes every waiter with ErrClosed, and deregisters it from the ring.
 func (h *ringHandle) close() error {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil
+	if h.tags.close() {
+		h.ring.unregister(h)
 	}
-	h.closed = true
-	h.cond.Broadcast()
-	h.mu.Unlock()
-	h.ring.unregister(h)
 	return nil
 }
 
@@ -616,13 +580,15 @@ func (w *ringWriter) Write(ctx context.Context, batch []Write, done func(error))
 	return nil
 }
 
-// Sync waits for outstanding batches, then submits a data-sync fsync over the sync targets.
+// Sync waits for outstanding batches, then fsyncs every file the writer owns.
+func (w *ringWriter) kind() string { return "ring" }
+
 func (w *ringWriter) Sync() error {
 	if err := w.currentError(); err != nil {
 		return err
 	}
 	w.order.waitDrained()
-	for _, f := range w.syncTargets(nil) {
+	for _, f := range w.files {
 		if err := w.handle.fsync(f); err != nil {
 			w.setError(err)
 			return err

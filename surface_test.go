@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -130,7 +131,7 @@ func startDaemon(t *testing.T, target, configPath, dataDir string) func() {
 	t.Helper()
 	exited := make(chan error, 1)
 	go func() {
-		exited <- daemon.Run([]string{"--config", configPath, "--target", target, "--data-dir", dataDir})
+		exited <- daemon.Run([]string{"--config", configPath, "--target", target, "--data-dir", dataDir}, io.Discard)
 	}()
 	require.Eventually(t, func() bool { return daemon.IsDaemonAlive(target) }, 10*time.Second, 25*time.Millisecond,
 		"daemon never came online")
@@ -207,11 +208,11 @@ func TestParityEndToEnd(t *testing.T) {
 			name := func(surface string) string { return surface + "-" + p.Key }
 			opt := mikyu.QueueOption(func(s *mikyu.Spec) { *s = specWith(t, p) })
 
-			_, err = emb.CreateLogQueue(ctx, name("emb"), opt)
+			_, err = emb.CreateLog(ctx, name("emb"), opt)
 			require.NoError(t, err)
-			_, err = rem.CreateLogQueue(ctx, name("rem"), opt)
+			_, err = rem.CreateLog(ctx, name("rem"), opt)
 			require.NoError(t, err)
-			_, err = rem.CreateLogQueue(ctx, name("yml"))
+			_, err = rem.CreateLog(ctx, name("yml"))
 			require.NoError(t, err)
 
 			// Bool flags take their value with =, as the flag package requires.
@@ -311,7 +312,6 @@ func TestNamingLaw(t *testing.T) {
 	// spec/call lease and max-attempts keys.
 	compositionHelpers := map[string]bool{
 		"WithSessionSpec":     true,
-		"WithAutoStart":       true,
 		"WithKey":             true,
 		"WithRecordKey":       true,
 		"WithTaskLease":       true,
@@ -442,6 +442,7 @@ func TestSentinelUniqueness(t *testing.T) {
 		"ErrRecordTooLarge":          mikyu.ErrRecordTooLarge,
 		"ErrRecordCompacted":         mikyu.ErrRecordCompacted,
 		"ErrDiskFull":                mikyu.ErrDiskFull,
+	"ErrEncryptionKey":           mikyu.ErrEncryptionKey,
 		"ErrWrongKind":               mikyu.ErrWrongKind,
 		"ErrQueueFull":               mikyu.ErrQueueFull,
 		"ErrProtocol":                mikyu.ErrProtocol,

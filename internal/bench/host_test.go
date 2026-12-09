@@ -3,22 +3,23 @@ package bench
 import (
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestReadHostStats(t *testing.T) {
-	stats := readHostStats()
-	assert.GreaterOrEqual(t, stats.RSSBytes, int64(0))
-	assert.GreaterOrEqual(t, stats.VSZBytes, int64(0))
-	assert.GreaterOrEqual(t, stats.OpenFDs, int64(0))
-	assert.GreaterOrEqual(t, stats.Threads, int64(0))
-	assert.GreaterOrEqual(t, stats.CPUPercent, 0.0)
+	before := readHostStats()
+	for deadline := time.Now().Add(50 * time.Millisecond); time.Now().Before(deadline); {
+		runtime.Gosched()
+	}
+	after := readHostStats()
 
 	switch runtime.GOOS {
-	case "linux", "darwin":
-		assert.Positive(t, stats.RSSBytes, "RSS must be readable on %s", runtime.GOOS)
-	case "windows":
-		assert.Positive(t, stats.RSSBytes, "RSS must be readable on windows")
+	case "linux", "darwin", "windows":
+		assert.Positive(t, after.PeakRSSBytes, "peak RSS must be readable on %s", runtime.GOOS)
+		assert.Greater(t, after.CPUSeconds, before.CPUSeconds, "CPU time is cumulative and a busy loop advances it")
+	default:
+		assert.Zero(t, after)
 	}
 }

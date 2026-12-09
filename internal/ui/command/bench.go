@@ -49,6 +49,7 @@ func BenchFlagSet(a *BenchArgs) *flag.FlagSet {
 	}
 	fs.Var(&modeValue{mode: &a.Options.Mode}, "mode", bench.ModeDoc)
 	fs.StringVar(&a.Options.Dir, "dir", a.Options.Dir, "data directory (embedded and daemon access)")
+	fs.StringVar(&a.Options.KeyFile, "encryption-key-file", a.Options.KeyFile, "file of hex AES-256 master keys for --encryption aes")
 	fs.StringVar(&a.Options.Target, "target", a.Options.Target, "remote target to dial")
 	fs.Var(&accessValue{access: &a.Options.Access}, "access", "how to reach mikyu: embedded, daemon, or remote")
 	fs.StringVar(&a.Options.Out, "out", a.Options.Out, "directory the run is written under")
@@ -58,10 +59,6 @@ func BenchFlagSet(a *BenchArgs) *flag.FlagSet {
 	fs.BoolVar(&a.Options.Verify, "verify", false, "verify every payload the run reads")
 	fs.BoolVar(&a.Options.Cold, "cold", false, "drop the page cache before measuring")
 	fs.IntVar(&a.Options.CPU, "cpu", 0, "GOMAXPROCS override; 0 leaves it alone")
-	fs.Func("metric", "series metric to retain; repeatable", func(text string) error {
-		a.Options.Metrics = append(a.Options.Metrics, splitCSV(text)...)
-		return nil
-	})
 	fs.StringVar(&a.File, "file", "", "scenario YAML file (mode, spec, workload); --mode overrides its mode")
 	return fs
 }
@@ -81,7 +78,7 @@ func (a *BenchArgs) checkModeScope(mode bench.Mode) error {
 // PlotFlagSet binds the --metric flag for bench plot.
 func PlotFlagSet(metrics *[]string) *flag.FlagSet {
 	fs := NewFlagSet("bench plot")
-	fs.Func("metric", "metric to chart; repeatable", func(text string) error {
+	fs.Func("metric", "series column to chart, e.g. produce_p99_ns; repeatable", func(text string) error {
 		*metrics = append(*metrics, splitCSV(text)...)
 		return nil
 	})
@@ -141,7 +138,7 @@ func PlotRun(w io.Writer, dir string, metrics []string) error {
 
 // resolveBench computes the run options from flags, a scenario file, and the environment.
 func resolveBench(args []string, sess spec.Session, lookup func(string) string) (bench.Options, error) {
-	probe := BenchArgs{Options: bench.Options{Dir: sess.DataDir}}
+	probe := BenchArgs{Options: bench.Options{Dir: sess.DataDir, KeyFile: sess.Encryption.KeyFile}}
 	rest, err := ParseAnywhere(BenchFlagSet(&probe), args)
 	if err != nil {
 		return bench.Options{}, fmt.Errorf("%w: %v", bench.ErrUsage, err)
@@ -163,10 +160,14 @@ func resolveBench(args []string, sess spec.Session, lookup func(string) string) 
 		Mode:     mode,
 		Access:   bench.AccessEmbedded,
 		Dir:      sess.DataDir,
+		KeyFile:  sess.Encryption.KeyFile,
 		Out:      "bench",
 		Workload: bench.DefaultWorkload(),
 	}
 	applyBenchEnv(&opts, lookup)
+	if opts.KeyFile == "" {
+		opts.KeyFile = lookup("MIKYU_ENCRYPTION_KEY_FILE")
+	}
 	if err := applyScenario(doc, &opts); err != nil {
 		return bench.Options{}, err
 	}
@@ -324,7 +325,7 @@ func benchPresentation(w io.Writer) (style.Theme, human.Formatter) {
 // splitCSV splits a comma-separated flag value into its trimmed parts.
 func splitCSV(text string) []string {
 	var out []string
-	for _, part := range strings.Split(text, ",") {
+	for part := range strings.SplitSeq(text, ",") {
 		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)
 		}

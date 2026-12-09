@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Scope is a named attachment point for instruments.
@@ -19,30 +20,68 @@ type Scope struct {
 
 // Registry owns every scope and the collector configuration.
 type Registry struct {
-	mu     sync.RWMutex
 	cfg    Config
+	prefix string
+	store  *scopeStore
+}
+
+// scopeStore holds the scopes every view of one registry shares.
+type scopeStore struct {
+	mu     sync.RWMutex
 	scopes map[string]*Scope
 }
 
 // NewRegistry creates an empty registry.
 func NewRegistry(cfg Config) *Registry {
-	return &Registry{cfg: cfg, scopes: make(map[string]*Scope)}
+	return &Registry{cfg: cfg, store: &scopeStore{scopes: make(map[string]*Scope)}}
+}
+
+// QueueScope names the scope that instruments one queue: its kind, a slash, and its name.
+func QueueScope(kind, name string) string { return kind + "/" + name }
+
+// SplitQueueScope parses a scope name built by QueueScope; ok is false for a non-queue scope.
+func SplitQueueScope(scope string) (kind, name string, ok bool) {
+	return strings.Cut(scope, "/")
+}
+
+// Labeled names one series of a labeled instrument: the name, then its label values in braces.
+func Labeled(name string, values ...string) string {
+	return name + "{" + strings.Join(values, ",") + "}"
+}
+
+// SplitLabeled parses a name built by Labeled; a plain name has no values.
+func SplitLabeled(key string) (name string, values []string) {
+	name, rest, ok := strings.Cut(key, "{")
+	if !ok || !strings.HasSuffix(rest, "}") {
+		return key, nil
+	}
+	return name, strings.Split(strings.TrimSuffix(rest, "}"), ",")
 }
 
 // Config returns the registry's configuration.
 func (r *Registry) Config() Config { return r.cfg }
 
+// Prefixed returns a view of the registry whose scope names are QueueScope(kind, name).
+func (r *Registry) Prefixed(kind string) *Registry {
+	if r == nil {
+		return nil
+	}
+	return &Registry{cfg: r.cfg, prefix: kind + "/", store: r.store}
+}
+
 // Scope returns the named scope, creating it on first use.
 func (r *Registry) Scope(name string) *Scope {
-	r.mu.RLock()
-	s := r.scopes[name]
-	r.mu.RUnlock()
+	name = r.prefix + name
+	st := r.store
+	st.mu.RLock()
+	s := st.scopes[name]
+	st.mu.RUnlock()
 	if s != nil {
 		return s
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if s = r.scopes[name]; s != nil {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if s = st.scopes[name]; s != nil {
 		return s
 	}
 	s = &Scope{
@@ -51,15 +90,24 @@ func (r *Registry) Scope(name string) *Scope {
 		gauges:     make(map[string]*Gauge),
 		histograms: make(map[string]*Histogram),
 	}
-	r.scopes[name] = s
+	st.scopes[name] = s
 	return s
+}
+
+// Drop forgets the named scope, so a deleted queue stops reporting.
+func (r *Registry) Drop(name string) {
+	st := r.store
+	st.mu.Lock()
+	delete(st.scopes, r.prefix+name)
+	st.mu.Unlock()
 }
 
 // Scopes yields every scope in name order.
 func (r *Registry) Scopes() iter.Seq[*Scope] {
-	r.mu.RLock()
-	scopes := slices.Collect(maps.Values(r.scopes))
-	r.mu.RUnlock()
+	st := r.store
+	st.mu.RLock()
+	scopes := slices.Collect(maps.Values(st.scopes))
+	st.mu.RUnlock()
 	slices.SortFunc(scopes, func(a, b *Scope) int {
 		return strings.Compare(a.name, b.name)
 	})
@@ -120,13 +168,13 @@ func (s *Scope) Histogram(name string, bounds []float64) *Histogram {
 }
 
 // read copies every instrument reading held by the scope.
-func (s *Scope) read() (map[string]int64, map[string]int64, map[string]HistogramSnapshot) {
+func (s *Scope) read(now time.Time) (map[string]int64, map[string]int64, map[string]HistogramView) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	counters := make(map[string]int64, len(s.counters))
 	gauges := make(map[string]int64, len(s.gauges))
-	histograms := make(map[string]HistogramSnapshot, len(s.histograms))
+	histograms := make(map[string]HistogramView, len(s.histograms))
 
 	for name, c := range s.counters {
 		counters[name] = c.Load()
@@ -135,7 +183,7 @@ func (s *Scope) read() (map[string]int64, map[string]int64, map[string]Histogram
 		gauges[name] = g.Load()
 	}
 	for name, h := range s.histograms {
-		histograms[name] = h.Snapshot()
+		histograms[name] = h.View(now)
 	}
 	return counters, gauges, histograms
 }

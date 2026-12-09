@@ -11,8 +11,8 @@ import (
 // rssUnitBytes converts getrusage's Maxrss unit (bytes on Darwin) to bytes.
 const rssUnitBytes int64 = 1
 
-// readProcessVSZ is unavailable without cgo on Darwin.
-func readProcessVSZ() int64 { return 0 }
+// readProcessRSS is unavailable without cgo on Darwin; peak RSS still is.
+func readProcessRSS() int64 { return 0 }
 
 // readProcessThreads is unavailable without cgo on Darwin.
 func readProcessThreads() int64 { return 0 }

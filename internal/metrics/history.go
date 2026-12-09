@@ -42,6 +42,19 @@ func (r *RingBuffer[T]) Snapshot() []T {
 	return out
 }
 
+// First returns the oldest buffered value matching pred, without copying the rest.
+func (r *RingBuffer[T]) First(pred func(*T) bool) (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.size {
+		if v := &r.buf[(r.head+i)%len(r.buf)]; pred(v) {
+			return *v, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
 // Latest returns the most recently pushed value.
 func (r *RingBuffer[T]) Latest() (T, bool) {
 	r.mu.Lock()

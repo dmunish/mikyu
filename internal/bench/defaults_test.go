@@ -43,5 +43,4 @@ func TestNormalizeOptionsAppliesDefaultsToAnEmptySpec(t *testing.T) {
 	assert.Equal(t, spec.DurabilityAsync, *got.Spec.Storage.Durability)
 	assert.Equal(t, AccessEmbedded, got.Access)
 	assert.Equal(t, "bench", got.Out)
-	assert.Equal(t, defaultMetrics, got.Metrics)
 }

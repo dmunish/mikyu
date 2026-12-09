@@ -38,6 +38,11 @@ func ValidateSession(s Session) error {
 			return fmt.Errorf("%w: metrics_listen must be host:port, got %q", ErrInvalidConfig, s.Metrics.Listen)
 		}
 	}
+	switch s.LogLevel {
+	case "", "debug", "info", "warn", "error":
+	default:
+		return errInvalid("log_level", "one of debug|info|warn|error", s.LogLevel)
+	}
 	switch s.Auth.Method {
 	case "", "none", "none-insecure", "token", "mtls":
 	default:
@@ -73,7 +78,7 @@ func validate(s Spec) error {
 		return errInvalid("durability", "one of sync|async", *st.Durability)
 	}
 	if st.Encryption != nil && !st.Encryption.Valid() {
-		return errInvalid("encryption", "one of none|os", *st.Encryption)
+		return errInvalid("encryption", "one of none|os|aes", *st.Encryption)
 	}
 	if st.Compaction != nil && !st.Compaction.Valid() {
 		return errInvalid("compaction", "one of none|keys", *st.Compaction)

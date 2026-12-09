@@ -27,6 +27,8 @@ components:
   enginetest: { in: internal/enginetest }
   protocol:   { in: internal/transport/protocol }
   ipc:        { in: internal/transport/ipc }
+  credentials: { in: internal/credentials }
+  logtap:     { in: internal/logtap }
   group:      { in: internal/queue/group }
   logqueue:   { in: internal/queue/logqueue }
   taskqueue:  { in: internal/queue/taskqueue }
@@ -68,6 +70,10 @@ deps:
     anyVendorDeps: true
   group:
     anyVendorDeps: true
+  credentials:
+    anyVendorDeps: true
+  logtap:
+    anyVendorDeps: true
   enginetest:
     mayDependOn: [engine]          # in-memory Storage for driver tests only
 
@@ -85,7 +91,7 @@ deps:
 
   # ---- node: registry, pool, driver cache, retention wiring ----
   node:
-    mayDependOn: [spec, engine, manager, logqueue, taskqueue, retention, metrics]
+    mayDependOn: [spec, engine, manager, logqueue, taskqueue, retention, metrics, logtap]
 
   # ---- errs: the shared sentinel<->wire-code taxonomy ----
   errs:
@@ -93,7 +99,7 @@ deps:
 
   # ---- remote/embedded adapters; client and server never meet ----
   client:
-    mayDependOn: [spec, engine, node, group, logqueue, taskqueue, ipc, protocol, metrics, daemon, errs]
+    mayDependOn: [spec, engine, node, group, logqueue, taskqueue, ipc, protocol, metrics, errs]
   server:
     mayDependOn: [spec, engine, node, logqueue, taskqueue, ipc, protocol, metrics, errs]
 
@@ -101,7 +107,7 @@ deps:
   config:
     mayDependOn: [spec, manager]
   daemon:
-    mayDependOn: [spec, config, engine, manager, node, server, protocol, metrics]
+    mayDependOn: [spec, config, engine, manager, node, server, protocol, metrics, credentials, logtap]
 
   # ---- bench: the workload engine and the envelope it streams ----
   result:
@@ -124,7 +130,7 @@ deps:
   metricsview:
     mayDependOn: [metrics, human, style, spec]
   command:
-    mayDependOn: [mikyu, client, daemon, spec, style, human, metricsview, bench, benchview, result]
+    mayDependOn: [mikyu, client, daemon, spec, style, human, metricsview, bench, benchview, result, credentials]
   cli:
     mayDependOn: [mikyu, client, daemon, command, spec, metricsview, bench, benchview]
   repl:

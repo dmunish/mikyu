@@ -15,7 +15,7 @@
   FLAGS
     STORAGE
       --durability           <enum>      Ack policy: sync fsyncs before the offset returns, async flushes in the background (default async)
-      --encryption           <enum>      Use the OS directory encryption at rest (default none)
+      --encryption           <enum>      At-rest protection: none, os directories, or aes-sealed payloads (create-only) (default none)
       --compaction           <enum>      Drop superseded keys when a segment closes (default none)
       --max-segment          <bytes>     Bytes per segment file (default 256 MiB)
       --max-segment-age      <duration>  Maximum age before a segment rolls (default 1h0m0s)
@@ -43,18 +43,19 @@
       --msg-size             <bytes>     Payload size in bytes (default 1 KiB)
       --bytes                <bytes>     Total bytes to write before stopping
       --duration             <duration>  Total measure-phase duration (default 1m0s)
-      --rate                 <uint32>    Target messages/s; 0 = unthrottled (produce|mix only) (default 0)
-      --rate-schedule        <string>    Rate schedule: '0:0,30s:100k,60s:10k' (produce|mix only)
+      --rate                 <rate>      Offered messages/s (100k, 1.5M); 0 runs closed-loop unless the schedule sets a rate (produce|mix only) (default 0)
+      --schedule             <schedule>  Timeline of rate and mutable queue-parameter changes: '60s:rate=150k,60s:max_flush_wait=1ms' (produce|consume|mix only)
       --workers              <int>       Concurrent client workers (default 8)
       --batch                <int>       Messages per API call (default 64)
       --keys                 <int>       Distinct key cardinality; 0 = unkeyed (produce|mix only) (default 0)
-      --preload              <bytes>     Bytes written before measurement (populate phase) (consume|mix only) (default unlimited)
+      --preload              <bytes>     Bytes written before measurement (populate phase) (consume only) (default unlimited)
       --ack-rate             <float>     Fraction of task dequeues that Ack (rest Nack) (consume|mix only) (default 0.9)
       --crash-after-bytes    <bytes>     Bytes written before simulated crash (recovery only)
       --seed                 <uint32>    PRNG seed for payload generation and ack decisions (default 0)
 
     OPTIONS
       --dir                  <string>    Data directory (embedded and daemon access) (default mikyu-bench)
+      --encryption-key-file  <string>    File of hex AES-256 master keys for --encryption aes
       --target               <string>    Remote target to dial
       --access               <string>    How to reach mikyu: embedded, daemon, or remote (default embedded)
       --out                  <string>    Directory the run is written under (default bench)
@@ -64,10 +65,10 @@
       --verify               <bool>      Verify every payload the run reads
       --cold                 <bool>      Drop the page cache before measuring
       --cpu                  <int>       GOMAXPROCS override; 0 leaves it alone
-      --metric               <string>    Series metric to retain; repeatable
       --file                 <string>    Scenario YAML file; --mode overrides its mode
 
   EXAMPLES
     > mikyu bench run --dir ./data --bytes 1GiB
+    > mikyu bench run --mode mix --duration 3m --rate 40k --schedule 60s:rate=150k,120s:max_flush_wait=1ms
     > mikyu bench run --mode consume --preload 512MiB --verify
 

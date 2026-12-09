@@ -31,7 +31,7 @@ func Run(ctx context.Context, opts Options) (result.Result, error) {
 	if err := validateMode(opts); err != nil {
 		return result.Result{}, err
 	}
-	if err := validateMetrics(opts.Metrics); err != nil {
+	if err := validateScheduledSpecs(opts); err != nil {
 		return result.Result{}, err
 	}
 
@@ -67,12 +67,9 @@ func Run(ctx context.Context, opts Options) (result.Result, error) {
 		}()
 	}
 
-	r := &runner{opts: opts, client: handle.Client, queueNames: names, measure: NewMeasure()}
-	if err := r.openQueues(); err != nil {
+	r := newRunner(opts, handle.Client, names)
+	if err := r.openQueues(ctx); err != nil {
 		return result.Result{}, err
-	}
-	if opts.Verify {
-		r.measure.MarkVerified()
 	}
 
 	env, err := newEnvelope(opts.Out, result.Result{
@@ -81,7 +78,7 @@ func Run(ctx context.Context, opts Options) (result.Result, error) {
 		Mode:         string(opts.Mode),
 		Access:       string(opts.Access),
 		AccessTarget: handle.Target,
-		StartedAt:    time.Now(),
+		StartedAt:    r.origin,
 		Spec:         opts.Spec,
 		Workload:     opts.Workload.View(),
 		Environment:  buildEnvironment(opts),
@@ -92,34 +89,78 @@ func Run(ctx context.Context, opts Options) (result.Result, error) {
 
 	var obs *observer
 	if !opts.DisableObservation && opts.Mode != ModeRecovery {
-		obs = newObserver(handle.Client, env, r.measure, r.phaseOf, names, opts.Workload.Kind, opts.Stderr)
+		obs = newObserver(r, env, opts.Stderr)
 		obs.Start(ctx)
 	}
 
 	stopProgress := r.startProgress(ctx)
 	runErr := r.dispatch(ctx)
+	r.stopTimeline() // a mode that failed mid-window never reached endMeasure
 	stopProgress()
 	if obs != nil {
 		obs.Stop()
 	}
-
-	snap := r.measure.Snapshot()
-	snap.BoundFired = r.boundFired()
-	snap.Verified = opts.Verify
-	snap.Recovery = r.recovery
-	if secs := r.measureSpan().Seconds(); secs > 0 {
-		snap.ThroughputMsgs = float64(snap.Messages) / secs
-		snap.ThroughputBytes = snap.ThroughputMsgs * float64(opts.Workload.MsgSize)
+	if r.skippedSteps > 0 {
+		env.AddNote(fmt.Sprintf("%d schedule steps fell after the measured window and were not applied", r.skippedSteps))
 	}
 
 	aborted := ""
 	if runErr != nil {
 		aborted = runErr.Error()
 	}
-	if err := env.Finish(&snap, r.phasesCopy(), aborted); err != nil && runErr == nil {
+	metrics := r.metrics()
+	if metrics.Resources != nil && !r.separateClient() {
+		env.AddNote("broker resources include the load generator; use --access daemon to separate them")
+	}
+	if err := env.Finish(metrics, r.phasesCopy(), r.events, aborted); err != nil && runErr == nil {
 		runErr = err
 	}
 	return env.result(), runErr
+}
+
+// metrics renders the run's outcome: each side the mode drove, and the delivery age of a mix run.
+func (r *runner) metrics() *result.MetricsView {
+	span, size := r.measureSpan(), r.opts.Workload.MsgSize
+	m := &result.MetricsView{
+		BoundFired: r.boundFired(),
+		Verified:   r.opts.Verify,
+		Recovery:   r.recovery,
+	}
+	if r.drivesProduce() {
+		m.Producers = r.producers.Summary(span, size)
+	}
+	if r.drivesConsume() {
+		m.Consumers = r.consumers.Summary(span, size)
+	}
+	if r.tracksDelivery() && r.e2e.h.Len() > 0 {
+		view := r.e2e.view()
+		m.EndToEnd = &view
+	}
+	m.Resources = r.resources.view(r.costedMessages())
+	return m
+}
+
+// costedMessages is what the broker's CPU per message divides by: messages written, or read in a consume run.
+func (r *runner) costedMessages() int64 {
+	if r.drivesProduce() {
+		return r.producers.Messages()
+	}
+	return r.consumers.Messages()
+}
+
+// validateScheduledSpecs checks that every queue spec the schedule passes through is one a queue could be created with.
+func validateScheduledSpecs(opts Options) error {
+	s := opts.Spec
+	for _, step := range opts.Workload.Schedule {
+		if step.isRate() {
+			continue
+		}
+		step.patch(&s)
+		if err := spec.ValidateCreate(spec.Resolve(s)); err != nil {
+			return fmt.Errorf("%w: schedule %s=%s at %s: %w", ErrUsage, step.Key, step.Value, step.At, err)
+		}
+	}
+	return nil
 }
 
 // normalizeOptions fills the defaults the command layer leaves for the runner.
@@ -136,32 +177,11 @@ func normalizeOptions(opts Options) Options {
 	if opts.Stderr == nil {
 		opts.Stderr = io.Discard
 	}
-	if len(opts.Metrics) == 0 {
-		opts.Metrics = slices.Clone(defaultMetrics)
-	}
 	opts.Spec = opts.Spec.Merge(DefaultSpec())
 	if opts.CPU > 0 {
 		runtime.GOMAXPROCS(opts.CPU)
 	}
 	return opts
-}
-
-// defaultMetrics is the metric list a run reports when the caller names none.
-var defaultMetrics = []string{"throughput"}
-
-// knownMetrics names every series column a run may report.
-var knownMetrics = []string{
-	"throughput", "p50", "p90", "p99", "queue_depth", "size_bytes", "rss_bytes", "cpu_percent",
-}
-
-// validateMetrics rejects a metric the series does not carry.
-func validateMetrics(metrics []string) error {
-	for _, m := range metrics {
-		if !slices.Contains(knownMetrics, m) {
-			return fmt.Errorf("%w: unknown metric %q", ErrUsage, m)
-		}
-	}
-	return nil
 }
 
 // validateAccess enforces the flag combination each access mode needs.
@@ -186,8 +206,14 @@ func validateAccess(opts Options) error {
 
 // validateMode enforces the constraints a single mode adds on top of access.
 func validateMode(opts Options) error {
+	if opts.Mode == ModeConsume && slices.ContainsFunc(opts.Workload.Schedule, Step.isRate) {
+		return fmt.Errorf("%w: a consume run has no producers to pace; schedule rate in produce or mix mode", ErrUsage)
+	}
 	if opts.Mode != ModeRecovery {
 		return nil
+	}
+	if len(opts.Workload.Schedule) > 0 {
+		return fmt.Errorf("%w: recovery mode has no measured window to schedule", ErrUsage)
 	}
 	if opts.Workload.Queues > 1 {
 		return errRecoveryQueues
@@ -202,7 +228,11 @@ func validateMode(opts Options) error {
 type runner struct {
 	opts       Options
 	client     mikyu.Client
-	measure    *Measure
+	origin     time.Time // zero of the series clock
+	producers  *Measure
+	consumers  *Measure
+	e2e        track  // delivery age, mix runs only
+	pacer      *pacer // nil for a closed-loop run
 	recovery   *result.RecoveryMetrics
 	logQueues  []mikyu.LogQueue
 	taskQueues []mikyu.TaskQueue
@@ -212,18 +242,51 @@ type runner struct {
 	written    atomic.Int64
 	consumed   atomic.Int64
 	cursorPick atomic.Uint64
+	cursorsMu  sync.Mutex
 	cursors    []*queueCursor
 
 	measureMu    sync.Mutex
 	measureStart time.Time
 	measureBegin time.Time
 	measureEnd   time.Time
+	resources    resourceMeter
+	timeline     *timeline
+	events       []result.EventView
+	skippedSteps int
 
 	phasesMu sync.Mutex
 	phases   []result.PhaseView
 	current  Phase
 	bound    boundary
 }
+
+// newRunner builds the runner for one run; the series clock starts now.
+func newRunner(opts Options, client mikyu.Client, names []string) *runner {
+	r := &runner{
+		opts:       opts,
+		client:     client,
+		origin:     time.Now(),
+		queueNames: names,
+		producers:  NewMeasure(),
+		consumers:  NewMeasure(),
+	}
+	if opts.Workload.OpenLoop() {
+		r.pacer = newPacer(opts.Workload.Batch, opts.Workload.Rate)
+	}
+	return r
+}
+
+// clock places t on the series clock, in seconds.
+func (r *runner) clock(t time.Time) float64 { return t.Sub(r.origin).Seconds() }
+
+// drivesProduce reports whether the mode measures producers.
+func (r *runner) drivesProduce() bool { return r.opts.Mode == ModeProduce || r.opts.Mode == ModeMix }
+
+// drivesConsume reports whether the mode measures consumers.
+func (r *runner) drivesConsume() bool { return r.opts.Mode == ModeConsume || r.opts.Mode == ModeMix }
+
+// tracksDelivery reports whether consumers read what the run's own producers just wrote, so a record's age is its delivery latency.
+func (r *runner) tracksDelivery() bool { return r.opts.Mode == ModeMix }
 
 // dispatch routes the run to its mode.
 func (r *runner) dispatch(ctx context.Context) error {
@@ -242,10 +305,10 @@ func (r *runner) dispatch(ctx context.Context) error {
 }
 
 // openQueues resolves a driver handle for every queue the run created.
-func (r *runner) openQueues() error {
+func (r *runner) openQueues(ctx context.Context) error {
 	if r.isLog() {
 		for _, name := range r.queueNames {
-			q, err := r.client.LogQueue(name)
+			q, err := r.client.Log(ctx, name)
 			if err != nil {
 				return err
 			}
@@ -254,7 +317,7 @@ func (r *runner) openQueues() error {
 		return nil
 	}
 	for _, name := range r.queueNames {
-		q, err := r.client.TaskQueue(name)
+		q, err := r.client.Task(ctx, name)
 		if err != nil {
 			return err
 		}
@@ -265,12 +328,6 @@ func (r *runner) openQueues() error {
 
 // isLog reports whether the run targets log queues.
 func (r *runner) isLog() bool { return r.opts.Workload.Kind == KindLog }
-
-// openLoop reports whether the workload is rate-throttled.
-func (r *runner) openLoop() bool {
-	w := r.opts.Workload
-	return w.Rate > 0 || len(w.RateSchedule) > 0
-}
 
 // limitReached reports whether a byte budget or the measure-phase duration bound has fired.
 func (r *runner) limitReached(moved int64) bool {
@@ -368,20 +425,46 @@ func (r *runner) phasesCopy() []result.PhaseView {
 	return slices.Clone(r.phases)
 }
 
-// beginMeasure starts the measured window.
-func (r *runner) beginMeasure() {
+// beginMeasure starts the measured window, its resource reading, and the schedule that runs across it.
+func (r *runner) beginMeasure(ctx context.Context) {
+	r.resources.begin(r.usage(ctx))
 	now := time.Now()
 	r.measureMu.Lock()
 	r.measureStart = now
 	r.measureBegin = now
 	r.measureMu.Unlock()
+	if len(r.opts.Workload.Schedule) > 0 {
+		r.timeline = r.startTimeline(ctx, now)
+	}
 }
 
-// endMeasure closes the measured window.
-func (r *runner) endMeasure(now time.Time) {
+// endMeasure closes the measured window, takes its closing resource reading, and stops the schedule.
+func (r *runner) endMeasure(ctx context.Context) {
 	r.measureMu.Lock()
-	r.measureEnd = now
+	r.measureEnd = time.Now()
 	r.measureMu.Unlock()
+	r.resources.finish(r.usage(context.WithoutCancel(ctx)))
+	r.stopTimeline()
+}
+
+// usage reads the resource counters now; a failed snapshot is an invalid reading.
+func (r *runner) usage(ctx context.Context) usage {
+	snapshot, err := r.client.Metrics(ctx)
+	if err != nil {
+		return usage{}
+	}
+	return readUsage(snapshot, r.separateClient())
+}
+
+// separateClient reports whether the bench runs in its own process, apart from the broker.
+func (r *runner) separateClient() bool { return r.opts.Access != AccessEmbedded }
+
+// stopTimeline ends a running schedule and keeps what it applied; it is safe to call again.
+func (r *runner) stopTimeline() {
+	if r.timeline != nil {
+		r.events, r.skippedSteps = r.timeline.Stop()
+		r.timeline = nil
+	}
 }
 
 // measureSpan returns how long the measured window was.
@@ -419,9 +502,9 @@ func createQueues(ctx context.Context, client mikyu.Client, names []string, opts
 	for _, name := range names {
 		var err error
 		if opts.Workload.Kind == KindTask {
-			_, err = client.CreateTaskQueue(ctx, name, opt)
+			_, err = client.CreateTask(ctx, name, opt)
 		} else {
-			_, err = client.CreateLogQueue(ctx, name, opt)
+			_, err = client.CreateLog(ctx, name, opt)
 		}
 		if err != nil {
 			return err

@@ -2,7 +2,8 @@ package engine
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
+	"time"
 )
 
 // keyIndexWarnLimit is the documented target size of the key index; exceeding
@@ -26,7 +27,7 @@ func (q *Queue) buildKeyIndex() error {
 			}
 			_, _, group, _, err := decodeRecord(rec[recordLengthSize:])
 			if err != nil {
-				log.Printf("mikyu: queue %q: skipping corrupt record at offset %d during key index build", q.name, off)
+				slog.Warn("key index build skipped a corrupt record", "queue", q.name, "offset", off)
 				continue
 			}
 			if len(group) > 0 {
@@ -40,9 +41,9 @@ func (q *Queue) buildKeyIndex() error {
 
 // warnKeyIndexSizeLocked updates the key index gauge and warns past the target.
 func (q *Queue) warnKeyIndexSizeLocked() {
-	q.m.keyIndexSize.Set(int64(len(q.keyIndex)))
 	if len(q.keyIndex) > keyIndexWarnLimit {
-		log.Printf("mikyu: queue %q key index holds %d groups (target %d); consider reducing keyed records", q.name, len(q.keyIndex), keyIndexWarnLimit)
+		slog.Warn("key index holds more groups than the warn limit; consider reducing keyed records",
+			"queue", q.name, "groups", len(q.keyIndex), "limit", keyIndexWarnLimit)
 	}
 }
 
@@ -86,6 +87,7 @@ func (q *Queue) compactSegmentLocked(seg *segment) error {
 	if count == 0 {
 		return nil
 	}
+	start := time.Now()
 
 	type keepRec struct {
 		slot int
@@ -164,12 +166,15 @@ func (q *Queue) compactSegmentLocked(seg *segment) error {
 	if err := seg.idxFile.Sync(); err != nil {
 		return err
 	}
+	q.m.compactedRecords.Add(int64(len(evicted)))
+	q.m.compactedBytes.Add(seg.pos - int64(len(buf)))
 	seg.pos = int64(len(buf))
 
 	if err := seg.enableMMap(); err != nil {
 		return err
 	}
 	q.cache.Evict(evicted...)
+	q.m.compactionDur.Observe(time.Since(start).Seconds())
 	return nil
 }
 

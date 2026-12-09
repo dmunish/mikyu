@@ -35,10 +35,11 @@ func TestCOCorrection(t *testing.T) {
 	past := time.Now().Add(-time.Second)
 	for range 1000 {
 		obs := m.Start(past)
-		m.Finish(obs)
+		m.Finish(obs, 1)
 	}
-	view := m.Snapshot()
-	assert.Greater(t, view.LatencyCorrected.P99, view.LatencyUncorrected.P99, "a scheduled backlog must inflate corrected latency")
+	view := m.Summary(time.Second, 1)
+	assert.Greater(t, view.Latency.P99, view.Service.P99, "a scheduled backlog must inflate latency over service time")
+	assert.Greater(t, view.Latency.P99, (990 * time.Millisecond).Nanoseconds(), "within one histogram bucket of the second it waited")
 }
 
 func TestConcurrentRecord(t *testing.T) {
@@ -47,17 +48,26 @@ func TestConcurrentRecord(t *testing.T) {
 	for range 100 {
 		wg.Go(func() {
 			for i := range 1000 {
-				m.Record(time.Duration(i+1) * time.Microsecond)
-				m.AddMessages(1)
+				m.Record(time.Duration(i+1)*time.Microsecond, 1)
 			}
 		})
 	}
 	wg.Wait()
 
-	view := m.Snapshot()
+	view := m.Summary(2*time.Second, 100)
 	assert.Equal(t, int64(100_000), view.Messages)
-	assert.Positive(t, view.LatencyUncorrected.P50)
+	assert.InDelta(t, 50_000.0, view.ThroughputMsgs, 1e-9)
+	assert.InDelta(t, 5_000_000.0, view.ThroughputBytes, 1e-6)
+	assert.Positive(t, view.Latency.P50)
 	assert.NotEmpty(t, view.TailSamplesNS)
+}
+
+func TestSummaryWithoutAWindowHasNoThroughput(t *testing.T) {
+	m := NewMeasure()
+	m.Record(time.Millisecond, 4)
+	view := m.Summary(0, 100)
+	assert.Equal(t, int64(4), view.Messages)
+	assert.Zero(t, view.ThroughputMsgs)
 }
 
 func TestHistogramMerge(t *testing.T) {
@@ -71,18 +81,37 @@ func TestHistogramMerge(t *testing.T) {
 	assert.Greater(t, a.Max(), time.Millisecond)
 }
 
-func TestSnapshotSinceDeltas(t *testing.T) {
+func TestTickReportsOnlyTheInterval(t *testing.T) {
 	m := NewMeasure()
-	m.Record(10 * time.Microsecond)
-	m.AddMessages(1)
-	first := m.SnapshotSince(time.Now())
-	assert.Equal(t, int64(1), first.Messages)
-	second := m.SnapshotSince(time.Now())
+	m.Record(10*time.Microsecond, 64)
+	first := m.Tick()
+	assert.Equal(t, int64(64), first.Messages)
+	assert.Equal(t, int64(1), first.Samples, "one call covered the batch")
+	assert.Positive(t, first.Latency.P99)
+
+	second := m.Tick()
 	assert.Zero(t, second.Messages)
-	m.Record(20 * time.Microsecond)
-	m.AddMessages(3)
-	third := m.SnapshotSince(time.Now())
-	assert.Equal(t, int64(3), third.Messages)
+	assert.Zero(t, second.Samples)
+	assert.Zero(t, second.Latency.P99, "an idle interval has no latency, not the last one's")
+
+	m.Record(20*time.Microsecond, 3)
+	m.Record(30*time.Microsecond, 3)
+	third := m.Tick()
+	assert.Equal(t, int64(6), third.Messages)
+	assert.Equal(t, int64(2), third.Samples)
+	assert.Equal(t, int64(70), m.Messages())
+}
+
+func TestTrackTickAndView(t *testing.T) {
+	var tr track
+	tr.record(time.Millisecond)
+	view, n := tr.tick()
+	assert.Equal(t, int64(1), n)
+	assert.Positive(t, view.P50)
+	_, n = tr.tick()
+	assert.Zero(t, n)
+	tr.record(2 * time.Millisecond)
+	assert.Greater(t, tr.view().Max, view.Max, "the cumulative view keeps every observation")
 }
 
 func TestTimerOverhead(t *testing.T) {

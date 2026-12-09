@@ -26,6 +26,10 @@ type Param struct {
 	Doc      string
 	Default  string
 	Apply    func(*Workload, spec.Value)
+
+	// typeName and parse override Kind's generic text form for rows with their own syntax.
+	typeName string
+	parse    func(string) (spec.Value, error)
 }
 
 // Workload is the resolved, validated description of what a run puts through a queue.
@@ -36,7 +40,7 @@ type Workload struct {
 	Bytes           int64
 	Duration        time.Duration
 	Rate            uint64
-	RateSchedule    []RatePoint
+	Schedule        []Step
 	Workers         int
 	Batch           int
 	Keys            int
@@ -44,12 +48,6 @@ type Workload struct {
 	AckRate         float64
 	CrashAfterBytes int64
 	Seed            uint32
-}
-
-// RatePoint is one step of a time-varying offered rate.
-type RatePoint struct {
-	At   time.Duration
-	Rate uint64
 }
 
 // Table is the canonical workload parameter list, in help order.
@@ -73,12 +71,14 @@ func buildTable() []Param {
 		{Key: "duration", Kind: spec.KindDuration,
 			Doc:   "Total measure-phase duration",
 			Apply: func(w *Workload, v spec.Value) { w.Duration = v.Duration() }},
-		{Key: "rate", Kind: spec.KindUint32, Modes: []Mode{ModeProduce, ModeMix}, Default: "0",
-			Doc:   "Target messages/s; 0 = unthrottled",
-			Apply: func(w *Workload, v spec.Value) { w.Rate = uint64(v.Uint32()) }},
-		{Key: "rate_schedule", Kind: spec.KindString, Modes: []Mode{ModeProduce, ModeMix},
-			Doc:   "Rate schedule: '0:0,30s:100k,60s:10k'",
-			Apply: func(w *Workload, v spec.Value) { w.RateSchedule, _ = ParseRateSchedule(v.Text()) }},
+		{Key: "rate", Kind: spec.KindInt, Modes: []Mode{ModeProduce, ModeMix}, Default: "0",
+			Doc:      "Offered messages/s (100k, 1.5M); 0 runs closed-loop unless the schedule sets a rate",
+			typeName: "rate", parse: parseRateValue,
+			Apply: func(w *Workload, v spec.Value) { w.Rate = uint64(v.Int()) }},
+		{Key: "schedule", Kind: spec.KindString, Modes: []Mode{ModeProduce, ModeConsume, ModeMix},
+			Doc:      "Timeline of rate and mutable queue-parameter changes: '60s:rate=150k,60s:max_flush_wait=1ms'",
+			typeName: "schedule", parse: parseScheduleValue,
+			Apply: func(w *Workload, v spec.Value) { w.Schedule, _ = ParseSchedule(v.Text()) }},
 		{Key: "workers", Kind: spec.KindInt, Default: "8",
 			Doc:   "Concurrent client workers",
 			Apply: func(w *Workload, v spec.Value) { w.Workers = v.Int() }},
@@ -88,7 +88,7 @@ func buildTable() []Param {
 		{Key: "keys", Kind: spec.KindInt, Modes: []Mode{ModeProduce, ModeMix}, Default: "0",
 			Doc:   "Distinct key cardinality; 0 = unkeyed",
 			Apply: func(w *Workload, v spec.Value) { w.Keys = v.Int() }},
-		{Key: "preload", Kind: spec.KindBytes, Modes: []Mode{ModeConsume, ModeMix}, Default: "0",
+		{Key: "preload", Kind: spec.KindBytes, Modes: []Mode{ModeConsume}, Default: "0",
 			Doc:   "Bytes written before measurement (populate phase)",
 			Apply: func(w *Workload, v spec.Value) { w.Preload = v.Bytes() }},
 		{Key: "ack_rate", Kind: spec.KindFloat, Modes: []Mode{ModeConsume, ModeMix}, Default: "0.9",
@@ -130,8 +130,19 @@ func (p Param) ScopeNames() []string {
 	return names
 }
 
+// TypeName names the row's value syntax for help.
+func (p Param) TypeName() string {
+	if p.typeName != "" {
+		return p.typeName
+	}
+	return p.Kind.String()
+}
+
 // Parse converts flag or env text into a Value of the row's kind.
 func (p Param) Parse(text string) (spec.Value, error) {
+	if p.parse != nil {
+		return p.parse(text)
+	}
 	v, err := spec.ParseValue(p.Kind, text)
 	if err != nil {
 		return spec.Value{}, fmt.Errorf("%w: %s: %w", ErrUsage, p.Key, err)
@@ -171,7 +182,7 @@ func (w *Workload) EnsureBound(mode Mode) {
 		w.Duration = DefaultDuration
 		w.Bytes = DefaultByteCap
 	}
-	if w.Preload == 0 && (mode == ModeConsume || mode == ModeMix) {
+	if w.Preload == 0 && mode == ModeConsume {
 		w.Preload = DefaultPreload
 	}
 }
@@ -195,10 +206,8 @@ func (w Workload) Validate() error {
 		return errRule("keys", "0 for a task queue", w.Keys)
 	case !(w.AckRate >= 0 && w.AckRate <= 1):
 		return errRule("ack_rate", "between 0 and 1", w.AckRate)
-	case w.Rate > 0 && len(w.RateSchedule) > 0:
-		return fmt.Errorf("%w: set either rate or rate_schedule, not both", ErrUsage)
 	}
-	if err := w.validateSchedule(); err != nil {
+	if err := validateSchedule(w.Schedule); err != nil {
 		return err
 	}
 	return w.validateBound()
@@ -218,36 +227,28 @@ func (w Workload) validateBound() error {
 	return nil
 }
 
-// validateSchedule requires a schedule anchored at zero with strictly rising timestamps.
-func (w Workload) validateSchedule() error {
-	for i, p := range w.RateSchedule {
-		switch {
-		case i == 0 && p.At != 0:
-			return errRule("rate_schedule", "anchored at 0s", p.At)
-		case i > 0 && p.At <= w.RateSchedule[i-1].At:
-			return errRule("rate_schedule", "strictly increasing timestamps", p.At)
-		}
-	}
-	return nil
+// OpenLoop reports whether the run paces its producers: a rate, or a schedule that sets one.
+func (w Workload) OpenLoop() bool {
+	return w.Rate > 0 || slices.ContainsFunc(w.Schedule, Step.isRate)
 }
 
 // View renders the workload into the envelope's shape.
 func (w Workload) View() result.WorkloadView {
 	view := result.WorkloadView{
-		Kind:         w.Kind,
-		Queues:       w.Queues,
-		MsgSize:      w.MsgSize,
-		Bytes:        w.Bytes,
-		Duration:     w.Duration.String(),
-		Rate:         w.Rate,
-		RateSchedule: rateScheduleView(w.RateSchedule),
-		Workers:      w.Workers,
-		Batch:        w.Batch,
-		Keys:         w.Keys,
-		Preload:      w.Preload,
-		AckRate:      w.AckRate,
-		CrashAfter:   w.CrashAfterBytes,
-		Seed:         w.Seed,
+		Kind:       w.Kind,
+		Queues:     w.Queues,
+		MsgSize:    w.MsgSize,
+		Bytes:      w.Bytes,
+		Duration:   w.Duration.String(),
+		Rate:       w.Rate,
+		Schedule:   scheduleView(w.Schedule),
+		Workers:    w.Workers,
+		Batch:      w.Batch,
+		Keys:       w.Keys,
+		Preload:    w.Preload,
+		AckRate:    w.AckRate,
+		CrashAfter: w.CrashAfterBytes,
+		Seed:       w.Seed,
 	}
 	if w.Duration == 0 {
 		view.Duration = ""
@@ -255,13 +256,19 @@ func (w Workload) View() result.WorkloadView {
 	return view
 }
 
-func rateScheduleView(points []RatePoint) []result.RatePoint {
-	if len(points) == 0 {
-		return nil
+// parseRateValue reads a rate row's text.
+func parseRateValue(text string) (spec.Value, error) {
+	n, err := parseRate(text)
+	if err != nil {
+		return spec.Value{}, err
 	}
-	out := make([]result.RatePoint, len(points))
-	for i, p := range points {
-		out[i] = result.RatePoint{At: p.At.String(), Rate: p.Rate}
+	return spec.NewInt(int(n)), nil
+}
+
+// parseScheduleValue checks a schedule row's text; Apply decodes it again from the same text.
+func parseScheduleValue(text string) (spec.Value, error) {
+	if _, err := ParseSchedule(text); err != nil {
+		return spec.Value{}, err
 	}
-	return out
+	return spec.NewString(text), nil
 }

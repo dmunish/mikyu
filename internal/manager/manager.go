@@ -35,16 +35,24 @@ func Open(dir string, defaultCfg engine.Config, perQueue map[Key]engine.Config, 
 			taskCfg[key.Name] = cfg
 		}
 	}
-	logMgr, err := engine.OpenManager(filepath.Join(dir, KindLog.String()), defaultCfg, logCfg, regs...)
+	logMgr, err := engine.OpenManager(filepath.Join(dir, KindLog.String()), defaultCfg, logCfg, kindRegistry(regs, KindLog)...)
 	if err != nil {
 		return nil, err
 	}
-	taskMgr, err := engine.OpenManager(filepath.Join(dir, KindTask.String()), defaultCfg, taskCfg, regs...)
+	taskMgr, err := engine.OpenManager(filepath.Join(dir, KindTask.String()), defaultCfg, taskCfg, kindRegistry(regs, KindTask)...)
 	if err != nil {
 		_ = logMgr.Close()
 		return nil, err
 	}
 	return &Manager{dir: dir, log: logMgr, task: taskMgr}, nil
+}
+
+// kindRegistry scopes the optional registry to one kind, so log/x and task/x never share instruments.
+func kindRegistry(regs []*metrics.Registry, kind Kind) []*metrics.Registry {
+	if len(regs) == 0 || regs[0] == nil {
+		return nil
+	}
+	return []*metrics.Registry{regs[0].Prefixed(kind.String())}
 }
 
 // Dir returns the data directory the manager owns.
@@ -160,6 +168,7 @@ func (m *Manager) Collect(ctx context.Context, dst *metrics.Snapshot) {
 		dst.Queues[i].Kind = KindTask.String()
 	}
 	dst.Storage.DataDir = m.dir
+	dst.Storage.DiskFreeBytes, dst.Storage.DiskTotalBytes = diskSpace(m.dir)
 }
 
 // Close shuts down the task root first (final checkpoints), then the log root.

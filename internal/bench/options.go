@@ -64,6 +64,7 @@ type Options struct {
 	Access             Access
 	Target             string
 	Dir                string
+	KeyFile            string
 	Out                string
 	RunID              string
 	Persist            bool
@@ -72,7 +73,6 @@ type Options struct {
 	Verify             bool
 	Cold               bool
 	CPU                int
-	Metrics            []string
 	Workload           Workload
 	Spec               spec.Spec
 	Progress           func(ProgressEvent)

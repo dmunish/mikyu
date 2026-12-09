@@ -2,10 +2,25 @@
 
 package node
 
-import "syscall"
+import (
+	"math"
+	"syscall"
+)
 
-// readProcessRSS returns the process peak resident set size in bytes.
-func readProcessRSS() int64 {
+// readProcessMaxFDs returns the soft descriptor limit, or 0 when it is unlimited or unreadable.
+func readProcessMaxFDs() int64 {
+	var rl syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err != nil {
+		return 0
+	}
+	if uint64(rl.Cur) >= math.MaxInt64 {
+		return 0
+	}
+	return int64(rl.Cur)
+}
+
+// readProcessPeakRSS returns the largest resident set size the process has reached, in bytes.
+func readProcessPeakRSS() int64 {
 	ru, ok := readRusage()
 	if !ok {
 		return 0

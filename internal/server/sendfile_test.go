@@ -54,7 +54,8 @@ func TestStreamRecordSpansMatchesWriteRecordList(t *testing.T) {
 	defer pw.Close()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- streamRecordSpans(pw, protocol.OpFetch, spans)
+		_, err := streamRecordSpans(pw, protocol.OpFetch, spans)
+		errCh <- err
 	}()
 
 	op, body, err := protocol.ReadFrame(bufio.NewReader(pr))
@@ -142,12 +143,15 @@ func TestFetchOverTCPPrefersSendfile(t *testing.T) {
 	}
 	hookMu.Lock()
 	defer hookMu.Unlock()
+	zeroCopy := srv.metrics.zeroCopy.Load()
 	if !sendfileSupported() {
 		assert.Empty(t, sent)
+		assert.Zero(t, zeroCopy)
 		return
 	}
 	assert.Len(t, sent, count)
 	for _, sn := range sent {
 		assert.Equal(t, 64<<10, sn)
 	}
+	assert.EqualValues(t, count*64<<10, zeroCopy, "every streamed payload counts as zero-copy bytes")
 }

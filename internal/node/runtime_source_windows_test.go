@@ -11,7 +11,7 @@ import (
 // TestRuntimeSourcePlatform asserts the Windows readers return live values.
 func TestRuntimeSourcePlatform(t *testing.T) {
 	require.Positive(t, readProcessRSS())
-	require.Positive(t, readProcessVSZ())
+	require.GreaterOrEqual(t, readProcessPeakRSS(), readProcessRSS())
 	require.Positive(t, readProcessThreads())
 	require.Positive(t, readProcessFDs())
 	require.GreaterOrEqual(t, readProcessUserSeconds(), 0.0)

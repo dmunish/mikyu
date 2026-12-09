@@ -3,12 +3,15 @@ package iow
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 )
@@ -16,6 +19,7 @@ import (
 func TestMain(m *testing.M) {
 	// The process-wide ring and completion port are singletons that production
 	// never closes, so their reapers outlive the test binary by design.
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 	goleak.VerifyTestMain(m,
 		goleak.IgnoreAnyFunction("github.com/dmunish/mikyu/internal/iow.(*iocpPort).loop"),
 		goleak.IgnoreAnyFunction("github.com/dmunish/mikyu/internal/iow.(*ring).loop"),
@@ -189,6 +193,14 @@ func TestWriterSyncOnIdleWriterIsANoop(t *testing.T) {
 	require.NoError(t, w.Close())
 }
 
+// Every implementation must derive the same backpressure depth so the same
+// Options produce the same producer blocking point on every host.
+func TestOutstandingDepth(t *testing.T) {
+	require.Equal(t, 9, outstandingDepth(Options{Outstanding: 9, Workers: 2}))
+	require.Equal(t, 12, outstandingDepth(Options{Workers: 3}))
+	require.Equal(t, runtime.GOMAXPROCS(0)*4, outstandingDepth(Options{}))
+}
+
 func TestWriterFiresDoneOnceForEveryAcceptedBatch(t *testing.T) {
 	dir := t.TempDir()
 	f := testFile(t, dir, "once.bin")
@@ -239,4 +251,14 @@ func TestParityEveryImplementation(t *testing.T) {
 		require.ErrorIs(t, w.Write(context.Background(), []Write{{F: f, Buf: []byte("late"), Off: 0}}, func(err error) { after = err }), ErrClosed)
 		require.ErrorIs(t, after, ErrClosed)
 	})
+}
+
+// TestKindNamesEveryImplementation: Kind reports which implementation a writer is, and nothing for a foreign one.
+func TestKindNamesEveryImplementation(t *testing.T) {
+	for _, f := range hostFactories(t) {
+		w := f.new(t, Options{Workers: 1})
+		assert.Equal(t, f.name, Kind(w))
+		require.NoError(t, w.Close())
+	}
+	assert.Empty(t, Kind(nil))
 }

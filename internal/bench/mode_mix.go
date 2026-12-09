@@ -10,11 +10,11 @@ import (
 // runMix drives producers and consumers concurrently: a measured window, then drain.
 func runMix(ctx context.Context, r *runner) error {
 	r.beginPhase(PhaseMeasure)
-	r.beginMeasure()
+	r.beginMeasure(ctx)
 	if err := r.mix(ctx, func() bool { return r.limitReached(r.written.Load()) }); err != nil {
 		return err
 	}
-	r.endMeasure(time.Now())
+	r.endMeasure(ctx)
 	r.endPhase(time.Now())
 
 	r.beginPhase(PhaseDrain)

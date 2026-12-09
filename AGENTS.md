@@ -1,6 +1,6 @@
 # Mikyu — Architecture & Implementation Specification
 
-Mikyu is a log-structured message queue written from scratch in Go. It presents **two structurally distinct queue kinds over one shared storage engine**:
+Mikyu is a log-structured message queue in Go that presents **two structurally distinct queue kinds over one shared storage engine**:
 
 - **Log queues** (`log/<name>`) — append-only streams with consumer-group offsets, replay, streaming, tailing, keyed compaction, per-queue retention.
 - **Task queues** (`task/<name>`) — at-least-once delivery with visibility leases, exponential backoff, scheduling, stale-lease protection, a durable per-queue DLQ, an optional archive log, chunked checkpoint recovery, and per-queue in-flight/DLQ bounds.
@@ -26,6 +26,8 @@ A queue's **kind is structural**: it is the name of its parent directory under t
 13. **The bench harness is a client, not a driver.** `internal/bench` opens embedded nodes, spawns daemons, or dials remotes through the public SDK and measures only what the SDK exposes. The engine and drivers carry no bench-specific code paths.
 14. **Reader gate on the ring cache.** Task-style drivers that read back their own appends leave `GateCache` off; log-queue writes only populate the cache after the first read, saving the per-append copy on produce-only workloads.
 15. **One writer goroutine per batch, ordered completion.** A batch is written by exactly one writer — an `iow.Writer` pool worker (`GOMAXPROCS` under `Buffered`, 1 under `DataSync`) or the io_uring ring reaper on hosts that have it — and completions arrive in submission order, which is what lets the WAL advance a byte watermark without a reorder buffer of its own. Producers stage via `push`/`pushBatch` (sync) or `pushAsyncBatch` (async). Test hooks assert the invariant.
+16. **One writer per batch, bounded by `iow.slots`.** The async path's slot channel is the *only* backpressure point producers observe; the writer's internal queue is at least as deep so producers never stall inside the writer.
+17. **The public surface is designed, not re-exported.** The root `mikyu` package owns its contract: interfaces, value types, and the option vocabulary are declared there with consumer-facing godoc, and adapters bridge to the internals. Schema and telemetry data contracts (`Spec`, `Param`, `Session`, `Metrics`) are the deliberate alias exception: they are versioned artifacts shared with the wire format.
 
 ### Guarantees
 
@@ -35,6 +37,7 @@ A queue's **kind is structural**: it is the name of its parent directory under t
 - **Byte-budgeted ring cache** sized from `max_cache`; slots hold `atomic.Pointer[Record]` so readers never take the cache mutex and never observe torn records.
 - **Long-poll tailing** via `Fetch` on the `notify` channel.
 - **Keyed compaction (log only)**: records carry an optional `Group`; when `compaction: keys`, `roll()` rewrites closed segments dropping superseded group versions.
+- **Sealed payloads (`encryption: aes`)**: record payloads are AES-256-GCM (28 B/record); the ciphertext *is* the payload, so CRC, WAL, segments, mmap, and compaction treat it as opaque bytes. Master keys live outside the data dir; each queue owns a wrapped data key in `keys.dat`.
 - **Chunked, self-describing task checkpoints** (`recordCPStart/Chunk/Commit`); newest valid commit wins on recovery.
 - **Deterministic payloads**: bench harness payloads are a function of `(seed, offset)`, so a consumer verifies every record byte for byte.
 - **Reservation FIFO on async appends**: `segment.pos` and `publishedOffset` advance only over committed reservations in order, so a rolled segment is only sealed after every in-flight reservation has resolved.
@@ -45,7 +48,7 @@ A queue's **kind is structural**: it is the name of its parent directory under t
 |---|---|---|
 | Embedded engine | `mikyu.Open(dir, opts...)` | In-process `node.Node`, no network, ref-counted per data dir. |
 | Remote client | `mikyu.Dial(target, opts...)` | Pooled TCP / Unix / Named-Pipe wire client. |
-| Daemon | `mikyu daemon` | Long-lived server over TCP, Unix socket, or Windows named pipe. |
+| Daemon | `mikyu daemon run` | Long-lived foreground server over TCP, Unix socket, or Windows named pipe; `mikyu daemon status|stop|logs` manage a running one. |
 | CLI / REPL | `mikyu <cmd>`, `mikyu shell` | Stateless one-shot CLI and styled interactive REPL. |
 | Bench harness | `mikyu bench run` | Spawns its own client, writes a run directory, renders the summary. |
 
@@ -56,8 +59,14 @@ A queue's **kind is structural**: it is the name of its parent directory under t
 ```
 github.com/dmunish/mikyu/
 ├── .go-arch-lint.yml
-├── mikyu.go / options.go / spec.go / typed.go   # Public SDK facade
-├── cmd/mikyu/main.go                            # Entry: run, exitCode
+├── mikyu.go                                        # Package narrative; Open and Dial
+├── client.go / logqueue.go / taskqueue.go         # Designed contract: Client, LogQueue, Group, TaskQueue
+├── types.go / spec.go                              # Public value types; schema and telemetry data contracts
+├── errors.go                                       # Error taxonomy and the Is helpers
+├── options.go                                      # Option aliases and the With constructors
+├── typed.go                                        # Generic layer over the designed interfaces
+├── adapter.go                                      # Adapters implementing the contract over internal/client
+├── cmd/mikyu/main.go                              # Entry: run, exitCode
 └── internal/
     ├── audit/                     # Source gates: TestNoLegacyNames, TestInternalCommentStyle
     ├── bench/                     # Benchmark harness (modes, phases, measure, envelope, verify)
@@ -67,10 +76,10 @@ github.com/dmunish/mikyu/
     ├── config/config.go           # mikyu.yaml loader, legacy-key/env rejection, bootstrap
     ├── engine/                    # Storage engine (storage, manager, queue, append, read, fetch,
     │                              # wal, segment, compaction, cache, offsets, metrics, sync_*, encrypt_*,
-    │                              # pool, sendfile, handle_*, prealloc_*)
+    │                              # keys, aead, pool, sendfile, handle_*, prealloc_*)
     ├── enginetest/memstorage.go   # In-memory engine.Storage for synctest bubbles
     ├── metrics/                   # THE telemetry model (instruments, registry, snapshot, state,
-    │                              # history, collector, prometheus, lock, source)
+    │                              # history, collector, exposition, lock, source)
     ├── queue/
     │   ├── group/group.go         # Base: HighWater, Mark, Commit, Close, CommitFn
     │   ├── logqueue/              # api, logqueue, group, retention, stream, spans
@@ -88,7 +97,9 @@ github.com/dmunish/mikyu/
     ├── server/                    # Wire server (server, dispatch, errors, auth, tls, handlers_*,
     │                              # metrics, sendfile_*)
     ├── client/                    # Embedded + remote clients
-    ├── daemon/                    # daemon, enum, detach_*, metrics_http
+    ├── credentials/               # per-target token store (user config dir)
+    ├── logtap/                    # log fan-out: bounded ring + live followers
+    ├── daemon/                    # daemon run|status|stop|logs, enum, detach_*, metrics_http
     └── ui/
         ├── style/                 # Theme, Palette, components (TitledBox, Gauge, ...)
         ├── human/                 # Bytes/Count/Duration/Percent/Rate formatters
@@ -114,15 +125,14 @@ retention      →  engine, metrics
 bench          →  mikyu, daemon, spec, engine, metrics
 bench/result   →  spec
 errs           →  spec, engine, manager, node, logqueue, taskqueue, protocol
-node           →  spec, engine, manager, logqueue, taskqueue, retention, metrics
+node           →  spec, engine, manager, logqueue, taskqueue, retention, metrics, logtap
 config         →  spec, manager
 client, server →  spec, engine, node, logqueue, taskqueue, ipc, protocol, metrics, errs
-                 (client also → group, daemon;  client and server never import each other)
-daemon         →  spec, config, engine, manager, node, server, protocol, metrics
+daemon         →  spec, config, engine, manager, node, server, protocol, metrics, credentials, logtap
 mikyu          →  spec, client, engine, node, logqueue, taskqueue, metrics, protocol
 metricsview    →  metrics, human, style, spec
 benchview      →  bench/result, spec, human, style
-command        →  mikyu, client, daemon, spec, style, human, metricsview, bench, bench/result, benchview
+command        →  mikyu, client, daemon, spec, style, human, metricsview, bench, bench/result, benchview, credentials
 cli, repl      →  mikyu, client, daemon, command, spec, style, metricsview, bench, bench/result
 cmd            →  mikyu, daemon, cli, repl, bench
 audit          →  (source-level; imports only stdlib + testify)
@@ -140,7 +150,7 @@ flowchart TB
   end
   subgraph L5["L5 — Process Core & Presentation"]
     DAEMON["daemon"]:::core
-    MIKYU["mikyu (facade)"]:::core
+    MIKYU["mikyu (public SDK)"]:::core
     STYLE["ui/style"]:::leaf
     HUMAN["ui/human"]:::leaf
     MVIEW["ui/metricsview"]:::leaf
@@ -163,8 +173,9 @@ flowchart TB
     GROUP["queue/group"]:::bottom
     MGR["manager"]:::driver
   end
-  subgraph L1["L1 — Engine & Transport"]
+  subgraph L1["L1 — Engine, Transport, Write Primitives"]
     ENG["engine"]:::bottom
+    IOW["iow"]:::bottom
     MET["metrics"]:::bottom
     PROTO["transport/protocol"]:::bottom
     IPC["transport/ipc"]:::driver
@@ -184,7 +195,7 @@ flowchart TB
   LOGQ --> ENG & GROUP
   TASKQ --> ENG & MET
   RET --> ENG & MET
-  ENG --> MET & SPEC
+  ENG --> MET & SPEC & IOW
   MET --> SPEC
   MGR --> ENG
   CONFIG --> SPEC & MGR
@@ -201,47 +212,340 @@ flowchart TB
 
 ---
 
-## 3. Public SDK — `mikyu` Package
+## 3. `internal/iow` — Bounded, Ordered, Concurrent Writes
+
+`iow` is the durable-write primitive used by the engine's WAL. It owns one contract: *a batch is written by exactly one writer; completions arrive in submission order; a caller can therefore advance a monotonic durable watermark without its own reorder buffer.*
+
+```go
+type Write struct {
+    F   *os.File
+    Buf []byte
+    Off int64
+}
+
+type Durability int
+const ( Buffered Durability = iota; DataSync )
+
+type Options struct {
+    Workers     int          // writer goroutines; 0 = GOMAXPROCS
+    Outstanding int          // submitted-but-incomplete batches; 0 = Workers*4
+    Durability  Durability
+    SyncFiles   []*os.File   // files a DataSync batch fsyncs; empty = files in the batch
+}
+
+type Writer interface {
+    Write(ctx context.Context, batch []Write, done func(error)) error
+    Sync() error
+    Close() error
+}
+
+var ErrClosed = errors.New("iow: writer is closed")
+
+func New(files []*os.File, opts Options) (Writer, error)
+```
+
+**Contract.** Every accepted submission gets a sequence number and its `done` callback fires exactly once, in submission order. A submission that returns an error (closed, failed, or cancelled) still has its `done` called with that error. `Close` is idempotent. A failed submission retires the platform engine (`ErrRingBroken`): no SQE is published afterwards, so bytes from a batch the caller was told failed can never be handed to the kernel later.
+
+**`New` picks the best writer the host offers**, in this order:
+
+1. The io_uring ring (`ring_linux.go`) unless `MIKYU_DISABLE_URING` is set — Linux only, kernel ≥ 5.13, serves every mode.
+2. The IOCP port (`iocp_windows.go`) under `Buffered` unless `MIKYU_DISABLE_IOCP` is set — Windows only. Under `DataSync` a Windows batch serializes on its own fsync, so overlapped submission costs more than it saves; `New` skips the port.
+3. The pool (`pool.go`) on every platform.
+
+`MIKYU_FORCE_SYSCALL_WAL` disables both kernel paths.
+
+### 3.1 `order` — submission-order completion
+
+```go
+type completion struct {
+    err  error
+    done func(error)
+}
+
+type order struct {
+    mu        sync.Mutex
+    cond      *sync.Cond
+    reserved  uint64
+    delivered uint64
+    pending   map[uint64]completion
+}
+
+func newOrder() *order
+func (o *order) reserve() uint64
+func (o *order) settle(seq uint64, err error, done func(error))
+func (o *order) waitDrained()
+```
+
+`reserve` takes the next delivery slot before submission. `settle` records one outcome and delivers every callback the frontier has reached — `pump` invokes a callback *before* advancing the frontier, so no later batch's callback can start before an earlier one's. That is what turns out-of-order kernel completions (io_uring's CQ, IOCP's completion queue) back into a monotonic durable prefix for the WAL.
+
+### 3.2 `pool` — portable worker pool
+
+```go
+type pool struct {
+    files     []*os.File
+    syncFiles []*os.File
+    durable   bool
+    jobs      chan *job
+    workers   int
+    order     *order
+    mu        sync.Mutex
+    cond      *sync.Cond
+    submitted uint64
+    err       error
+    closing   chan struct{}
+    submitWG  sync.WaitGroup
+    wg        sync.WaitGroup
+}
+
+type job struct {
+    seq    uint64
+    writes []Write
+    done   func(error)
+}
+
+var (
+    syncData = syncDataDefault
+    writeAt  = func(f *os.File, buf []byte, off int64) (int, error) { return f.WriteAt(buf, off) }
+)
+```
+
+- `Write` takes the next order slot, blocks on the `jobs` channel (bounded by `Outstanding`), or settles inline on a closed/failed/cancelled writer.
+- `execute(j)` runs `writeAt` for each buffer, then — under `DataSync` — fsyncs each of `syncTargets(j.writes)` (from `SyncFiles` if set, otherwise the batch's files, deduplicated first-seen).
+- `run` drains `jobs` until the `closing` channel fires, then drains whatever is already queued before exiting.
+- `Sync` waits for the ordered frontier to drain, then fsyncs every owned file.
+- `Close` waits for accepted submissions, drains, fsyncs, and closes the files exactly once.
+
+### 3.3 `ring_linux.go` — process-wide io_uring
+
+```go
+type op struct {
+    Kind     opKind   // opWrite, opFsync, opNop
+    File     *os.File
+    Buf      []byte
+    Off      int64
+    DataSync bool
+    Link     bool
+    Drain    bool
+    Sink     uint32   // handle id
+    Tag      uint32   // batch id within the handle
+}
+
+type ring struct {
+    fd      int
+    entries uint32
+    sqRing  []byte
+    cqRing  []byte
+    sqes    []byte
+
+    sqHead, sqTail *uint32
+    sqMask         uint32
+    sqArray        *uint32
+    cqHead, cqTail *uint32
+    cqMask         uint32
+    cqBase         unsafe.Pointer
+
+    submitMu sync.Mutex
+
+    mu      sync.Mutex
+    handles []*ringHandle
+    free    []uint32
+    stop    chan struct{}
+    done    chan struct{}
+}
+
+type ringHandle struct {
+    ring *ring
+    id   uint32
+    next atomic.Uint32
+
+    mu     sync.Mutex
+    cond   *sync.Cond
+    pend   map[uint32]int32
+    res    map[uint32]int64
+    dones  map[uint32]func(error)
+    closed bool
+}
+```
+
+- One ring per process (`sharedRing = sync.OnceValue(newRing)`), one reaper goroutine (`r.loop`).
+- `newRing` opens the ring via `SYS_IO_URING_SETUP`, maps the SQ ring/CQ ring/SQE array at their protocol offsets, and returns nil on any failure — callers fall back to the pool.
+- Kernel support is checked by reading `/proc/sys/kernel/osrelease` and comparing major/minor against 5.13. (An earlier `uname`-based parser split only on the first `.` and silently declined every 3-component release like `5.15.0-generic`.)
+- `submit` publishes SQEs through a sticky gate (concurrent producers never interleave their SQE writes), issuing one `io_uring_enter` per chunk when the ring is full. A failed enter retires the gate (`ErrRingBroken`): nothing is published afterwards, so the orphaned SQEs die in the ring instead of being submitted later with recycled buffers or fds.
+- `loop` drains the shared CQ ring without syscalls and dispatches CQEs by `Sink` to the registered `ringHandle`; it only enters when idle and healthy, and a retired ring switches to a timed poll so in-flight completions still fire. A completion whose sink id is no longer registered is dropped — no one is listening.
+- A `ringHandle` tracks per-tag outstanding count, per-tag first error, and a completion callback. A tag submitted with a nil callback is waited on through the cond var; a tag submitted with a callback is driven by the reaper.
+- `wakeReaper` submits an `opNop` with `uringSinkIDNone` so a reaper parked in `enter` returns and observes the stop signal.
+- `close` stops the reaper, closes the fd, unmaps the rings.
+
+### 3.4 `iocp_windows.go` — process-wide completion port
+
+```go
+type iocpPort struct {
+    handle   windows.Handle
+    mu       sync.Mutex
+    inflight map[*iocpOp]struct{}
+    writers  map[uintptr]*iocpWriter
+    keys     uintptr
+    stop     chan struct{}
+    done     chan struct{}
+    once     sync.Once
+}
+
+type iocpOp struct {
+    overlapped windows.Overlapped
+    batch      *iocpBatch
+    length     int
+}
+
+type iocpBatch struct {
+    writer  *iocpWriter
+    seq     uint64
+    syncs   []*os.File
+    done    func(error)
+    mu      sync.Mutex
+    writes  int
+    err     error
+    settled bool
+}
+```
+
+- One port per process (`sharedPort = sync.OnceValue(newPort)`), one reaper goroutine (`p.loop`).
+- `newPort` loads `SetFileCompletionNotificationModes` and opens the port. `newIOCPWriter` returns false when `MIKYU_DISABLE_IOCP` is set or the host has no usable port.
+- `Write` submits one batch, one overlapped op per buffer, using `windows.WriteFile` with a `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`-mode handle. A synchronous success completes the batch inline (the kernel posts no packet); a synchronous failure is recorded but the overlapped stays rooted until the reaper sees the failure packet.
+- `attach` associates a file handle with the port once and enables the skip modes; a handle that refuses overlapped I/O falls back to `WriteAt` on that buffer.
+- `advance` moves the batch toward completion; when nothing is outstanding, `syncs` are flushed with `FlushFileBuffers` and the batch settles through `order.settle`.
+- `max` in a saturated run is device writeback latency, not steady-state append latency; it does not rank writers.
+
+### 3.5 Sync primitives
+
+| OS | `syncDataDefault` |
+|---|---|
+| Linux | `unix.Fdatasync(int(f.Fd()))` |
+| Darwin | `F_FULLFSYNC` fcntl, falling back to `File.Sync()` |
+| Windows | `File.Sync()` |
+| Other | `File.Sync()` |
+
+---
+
+## 4. Public SDK — `mikyu` Package
+
+The root package is a **designed port with adapters**, not a mirror of internals. It owns the public contract — interfaces, value types, option vocabulary, and the error taxonomy — declared there with consumer-facing godoc, and a thin adapter layer implements the contract over `internal/client`. The design line is *behavior is designed, data contracts are aliased*: interfaces and value types crossing the boundary are declared at the root and converted by adapters, while `Spec`, `Param`, `Session`, and `Metrics` are re-exported by alias because they are versioned artifacts shared with the wire, YAML, and storage formats.
+
+### Facade (`mikyu.go`)
+
+```go
+func Open(dir string, opts ...ClientOption) (Client, error)
+func Dial(target string, opts ...ClientOption) (Client, error)
+const SpecVersion = spec.CurrentSpecVersion   // 1
+```
+
+- `Open` embeds the engine in-process. The data directory is held under an exclusive lock (`ErrLocked`), clients are ref-counted per absolute dir, and a second `Open` must agree on session defaults and the encryption key file (`ErrSessionDefaultsMismatch`).
+- `Dial` is lazy: `tcp://`, `unix://`, `pipe://`, or bare `host:port`; the first operation connects. Daemons are started explicitly with `mikyu daemon run`; nothing spawns one implicitly.
+
+### Designed contract (`client.go`, `logqueue.go`, `taskqueue.go`)
 
 ```go
 type Client interface {
     io.Closer
-    CreateLogQueue(ctx context.Context, name string, opts ...QueueOption) (LogQueue, error)
-    CreateTaskQueue(ctx context.Context, name string, opts ...QueueOption) (TaskQueue, error)
-    LogQueue(name string) (LogQueue, error)
-    TaskQueue(name string) (TaskQueue, error)
-    UpdateQueue(ctx context.Context, name string, opts ...QueueOption) error
-    DescribeQueue(ctx context.Context, name string) (QueueDescription, error)
-    DeleteQueue(ctx context.Context, name string) error
-    ListQueues(ctx context.Context) ([]QueueInfo, error)
-    Truncate(ctx context.Context, name string, minOffset uint64) (int64, error)
-    Metrics(ctx context.Context) (Metrics, error)
-    Schema(ctx context.Context) ([]Param, error)
-    SubscribeSnapshots() (<-chan Metrics, func())
+    QueueAccess      // OpenLog/OpenTask get-or-create; Log/Task resolve-only
+    QueueAdmin       // CreateLog/CreateTask strict; Update, Describe, Delete, List, Truncate
+    Telemetry        // Metrics, Schema, SubscribeSnapshots
 }
-func Open(dir string, opts ...ClientOption) (Client, error)
-func Dial(target string, opts ...ClientOption) (Client, error)
-const SpecVersion = spec.CurrentSpecVersion   // 5
+
+type LogQueue interface {
+    Name() string
+    Append(ctx, payload, ...AppendOption) (uint64, error)
+    AppendBatch(ctx, payloads, ...AppendOption) ([]uint64, error)
+    Read(ctx, offset) (Record, error)
+    ReadBatch(ctx, start, count) ([]Record, error)
+    Fetch(ctx, offset, maxCount, maxWait) ([]Record, error)
+    Stream(ctx, start) iter.Seq2[Record, error]   // drains history, then stops
+    Tail(ctx, start) iter.Seq2[Record, error]     // drains, then follows until ctx is done
+    LastOffset(ctx) (uint64, error)               // next-append offset; readable range is [MinOffset, LastOffset)
+    MinOffset(ctx) (uint64, error)
+    Group(name string) Group
+}
+
+type Group interface {    // offsets are group state, not queue state
+    io.Closer
+    Name() string
+    Mark(offset uint64)               // high-water advances to offset+1, monotonic
+    Commit(ctx) error                 // persists the high-water
+    Committed(ctx) (uint64, error)
+    Close() error                     // idempotent; commits the final position
+}
+
+type TaskQueue interface {
+    Name() string
+    Enqueue(ctx, payload, ...EnqueueOption) (Task, error)
+    Dequeue(ctx) (Task, error)                 // blocks until a task is due or ctx is done
+    TryDequeue(ctx) (Task, error)              // ErrTaskNotAvailable when nothing is due
+    Ack(ctx, ref Ref) error
+    Nack(ctx, ref Ref, ...NackOption) error    // default backoff 1s doubling to 5m; budget exhausted → DLQ
+    Extend(ctx, ref Ref, timeout) error        // forward-only lease renewal, never a new attempt
+    DeadLetters(ctx) ([]Task, error)
+    AckDeadLetter(ctx, ref Ref) error
+    Archive(ctx, ref Ref) error                // moves the task to the `<queue>-archive` log queue
+}
 ```
 
-**Type aliases** (`mikyu.go`): `LogQueue = logqueue.Log`, `TaskQueue = client.TaskQueue`, `Record = engine.Record`, `Group = logqueue.Group`, `Task = taskqueue.Task`, `TaskRef = taskqueue.Ref`, `TaskID = taskqueue.ID`, `QueueKind = node.Kind`, `QueueInfo = node.QueueInfo`, `QueueDescription = client.QueueDescription`, `Metrics = metrics.Snapshot`, `Param/Kind/Layer/Scope/Session = spec.*`.
+**Semantics the designed surface pins** (the adapters make these true on both transports):
 
-**Typed wrapper** (`typed.go`):
+- **Three queue-access verbs per kind.** `Log`/`Task` resolve an existing queue and never create (`ErrQueueNotFound`, `ErrWrongKind`); `OpenLog`/`OpenTask` get-or-create, with options applying only at creation; `CreateLog`/`CreateTask` are strict creates (`ErrQueueExists`). Separate verbs instead of a create flag because booleans are unreadable at the call site (`os.Open`/`os.Create` precedent).
+- **Honest resolution.** The internal remote client resolves lazily; the adapter verifies through `DescribeQueue` plus a kind check, so `Log`/`Task` are truthful over the wire too. A bare name that exists under both kinds resolves log-first, matching `Update`/`Delete`/`Describe`.
+- **Handle stability.** Adapters memoize handles per name, so repeated resolution returns the identical handle; `DeleteQueue` invalidates the cache, and `Create*` always passes through so the duplicate-create error survives.
+- **`Dequeue` blocks until ctx is done.** The internal drivers already re-arm; the contract surfaces that instead of a hidden poll window. `TryDequeue` is the explicit non-blocking form.
+- **Offsets belong to `Group`.** `CommitOffset`/`Committed` are not on `LogQueue`; `SetDefaults`, `TruncateFloor`, and `MaxAppendPayloadBytes` never surface.
+
+### Value types (`types.go`)
+
+`Record` and `Task` are root-designed structs converted at the boundary, not aliases of `engine.Record`/`taskqueue.Task`. `Ref` is a **sealed union**:
+
+```go
+type Ref interface{ taskRef() }   // implemented only by Task and TaskID
+type Task struct { ID, Payload, Attempts, MaxAttempts, Lease, ScheduledAt, DeliveryID, Offset, Key, Stalled ... }
+type TaskID string
+type TaskRef = Ref                // retained name
+```
+
+`Task` carries the full delivery identity for the strict stale-lease check; `TaskID` skips it for admin flows, with visibility still enforced. `QueueInfo` and `QueueDescription` are designed structs; `QueueKind = node.Kind` with `QueueKindLog`/`QueueKindTask`.
+
+### Errors (`errors.go`)
+
+Every wire sentinel is re-exported with a doc, grouped as configuration/node, queue/record/task, and transport. Predicates over `errors.Is`:
+
+```go
+func IsNotFound(err error) bool   // ErrQueueNotFound, ErrTaskNotFound, ErrDeadLetterNotFound (not ErrOffsetNotFound)
+func IsStale(err error) bool      // ErrTaskStale, ErrDeadLetterStale
+func IsFull / IsClosed / IsTooLarge / IsCorrupt
+```
+
+### Options (`options.go`)
+
+The option types are aliases of the internal func types (`ClientOption = client.Option`, `QueueOption = client.QueueOption`, `AppendOption`/`EnqueueOption`/`NackOption`); every `With*` constructor is designed at the root. The naming rule: no prefix means a queue-level setting, the `Task` prefix a per-task enqueue value, `Key`/`ScheduledAt` the remaining per-task values, the `Record` prefix a per-record append value, and `RetryAfter` the per-nack delay. Where a concept exists at two layers the queue-level option is the default and the per-call option overrides it.
+
+### Typed layer (`typed.go`)
+
 ```go
 type Codec[T any] struct { Marshal func(T) ([]byte, error); Unmarshal func([]byte, *T) error }
-type Typed[T any] struct { queue LogQueue; codec Codec[T] }
+func JSONCodec[T any]() Codec[T]
 func NewTyped[T any](q LogQueue, codec Codec[T]) *Typed[T]
-func (t *Typed[T]) Append(ctx context.Context, val T) (uint64, error)
-func (t *Typed[T]) Read(ctx context.Context, offset uint64) (T, error)
+func NewTypedTask[T any](q TaskQueue, codec Codec[T]) *TypedTask[T]
+type Delivered[T any] struct { Task Task; Value T }
 ```
 
-**Schema surface** (`spec.go`): `Schema() []Param`, `Lookup(key) (Param, bool)`, `EncodeSpec`, `EncodeSpecYAML`, `DecodeSpec`, `DecodeSpecYAML`, `ValidateCreate`, `ValidateUpdate`, `ValidateSession`, `Builtin()`, `BuiltinSession()`.
+`Typed[T]` mirrors the log surface (Append, AppendBatch, Read, ReadBatch, Fetch, Stream, Tail, LastOffset, MinOffset) over plain values; `Queue()` is the escape hatch back to the `LogQueue`. Decode failures surface as the iteration error in `Stream`/`Tail` and as ordinary errors in the batch reads. `TypedTask[T]` pairs `Dequeue`/`TryDequeue` results as `Delivered[T]` so `Ack`/`Nack`/`Extend` take the pair; `DeadLetters` returns raw `Task` values because dead-letter payloads may predate the current codec, and a task that fails to decode still returns its `Task` so the caller can `Nack` it rather than lose it.
 
-**Options** (`options.go`): every `With*` constructor re-exports `client.With*` / `taskqueue.With*` / `logqueue.With*`. Notable ones not derived from `spec.Table`: `WithSessionSpec`, `WithAutoStart`, `WithKey` (task), `WithRecordKey` (log), `WithTaskLease`, `WithTaskMaxAttempts`.
+### Adapters (`adapter.go`)
+
+`clientAdapter` wraps `internal/client.Client` — embedded and remote both flow through it — and owns handle memoization, create/delete cache invalidation, and the `DescribeQueue`-based resolution. The `logQueue` and `taskQueue` adapters convert value types at the boundary: the log side owns record conversion, the task side owns task and ref conversion. Satisfaction is pinned at compile time:
+
+```go
+var _ Client = (*clientAdapter)(nil)
+```
 
 ---
 
-## 4. Configuration & Schema — `internal/spec`
+## 5. Configuration & Schema — `internal/spec`
 
 `spec.Table` is the canonical parameter list (`internal/spec/table.go`).
 
@@ -266,6 +570,7 @@ type Param struct {
 **Kinds:** `KindInt, KindUint32, KindDuration, KindBytes, KindBool, KindString, KindTime, KindEnum, KindFloat`. **Layers:** `LayerCall, LayerSpec, LayerSession`. **Scopes:** `ScopeClient, ScopeServer, ScopeBoth`. **Mutability:** `MutMutable, MutCreateOnly, MutNotApplicable`.
 
 **Spec types** (sparse, pointer fields):
+
 ```go
 type Spec struct {
     Storage   StorageSpec   `json:"storage,omitzero"`
@@ -284,16 +589,19 @@ type TaskSpec      struct { Lease *Duration; MaxAttempts, MaxInFlight, MaxDeadLe
 ```
 
 **Session type** (server-scoped, no `json`):
+
 ```go
 type Session struct {
     Target, DataDir string
     MaxConnections  int
     TLS     TLSConfig
     Auth    AuthConfig
+    Encryption EncryptionConfig
     Metrics MetricsConfig
 }
 type TLSConfig     struct { Enabled bool; Cert, Key, ClientCA string }
 type AuthConfig    struct { Method, Token, TokenFile string }
+type EncryptionConfig struct { KeyFile string }
 type MetricsConfig struct {
     Enabled bool; Interval Duration; History int; Listen string
     PerQueuePrometheus, Histograms bool
@@ -302,7 +610,7 @@ type MetricsConfig struct {
 
 **Effective spec:** `effective = stored.Merge(session).Merge(spec.Builtin())` then `Resolve` fills every nil field.
 
-**Codec:** `CurrentSpecVersion = 5`, `MaxSpecPayload = 1<<20`. `Duration` accepts Go duration strings or int64 nanos. `DecodeSpec` uses `DisallowUnknownFields` + trailing-data rejection. `CheckSpecVersion(version) error` returns `ErrSpecTooNew`.
+**Codec:** `CurrentSpecVersion = 1`, `MaxSpecPayload = 1<<20`. `Duration` accepts Go duration strings or int64 nanos. `DecodeSpec` uses `DisallowUnknownFields` + trailing-data rejection. `CheckSpecVersion(version) error` returns `ErrSpecTooNew`.
 
 **Byte units** (`codec.go`): every suffix is a binary step, so `1G`, `1GB`, and `1GiB` all mean `1<<30`. A space or `_` between digits and suffix is optional, and parsing is case-insensitive. This matches the rendering side, where `human.Bytes` only ever emits binary units.
 
@@ -316,20 +624,21 @@ type MetricsConfig struct {
 | `max_retention_age` / `max_retention_bytes` | 0 / 0 (unlimited) |
 | `lease` / `max_attempts` / `max_in_flight` / `max_dead_letters` | 30 s / 5 / 100 000 / 100 000 |
 | `target` / `max_connections` | `tcp://127.0.0.1:7420` / 10 |
-| `auth_method` / `tls_enabled` | `none` / `false` |
+| `auth_method` / `tls_enabled` / `encryption_key_file` | `none` / `false` / `""` |
 | `metrics_enabled` / `interval` / `history` / `histograms` | `true` / 1 s / 300 / `true` |
+| `log_level` | `info` (`debug|info|warn|error`) |
 
 **Naming rule:** `EnvName = "MIKYU_" + UPPER(key)`, `FlagName = key` with `_→-`, `OptionName = "With" + PascalCase(key)` (with `tls→TLS`, `ca→CA` initialisms).
 
-**Validation** (`validate.go`): positive-byte/duration/uint32 rules; non-negative for retention; `max_payload ≤ max_segment − RecordOverhead (36)`; `max_cache ≥ min(builtinMaxCache, max_segment)`. Session: `max_connections ≥ 1`, `metrics_interval > 0` when enabled, `metrics_history ≥ 1`, `metrics_listen` host:port, `auth_method ∈ {"", none, none-insecure, token, mtls}`, token mode needs ≥16-byte token/file, `mtls` needs TLS.
+**Validation** (`validate.go`): positive-byte/duration/uint32 rules; non-negative for retention; `max_payload ≤ max_segment − RecordOverhead (36)`; `max_cache ≥ min(builtinMaxCache, max_segment)`. Session: `max_connections ≥ 1`, `metrics_interval > 0` when enabled, `metrics_history ≥ 1`, `metrics_listen` host:port, `auth_method ∈ {"", none, none-insecure, token, mtls}`, token mode needs ≥16-byte token/file, `mtls` needs TLS, and `log_level` ∈ `debug|info|warn|error`. The spec-layer `encryption` enum accepts `none|os|aes`; the cross-check "a queue wants `aes` but the node holds no master keys" lives at the node boundary (`node.toEngineConfigWithKeys`), like `mtls`-needs-TLS.
 
 **Derived:** `RecordOverhead = 36`; `FlushLinger(s) = max(0, MaxWait/8)`.
 
 ---
 
-## 5. Storage Engine — `internal/engine`
+## 6. Storage Engine — `internal/engine`
 
-### `Storage` interface
+### 6.1 `Storage` interface
 
 ```go
 type Storage interface {
@@ -351,7 +660,7 @@ type Storage interface {
 }
 ```
 
-### `Record` / `Config`
+### 6.2 `Record` / `Config`
 
 ```go
 type Record struct { Offset uint64; ID string; Timestamp time.Time; Group, Payload []byte }
@@ -368,18 +677,20 @@ type Config struct {
     MaxFlushWait     time.Duration
     FlushLinger      time.Duration
     CompactionPolicy CompactionPolicy
-    GateCache        bool   // ring-cache only after first read
+    MasterKeys       MasterKeySet
+    GateCache        bool
 }
-func (c Config) Async() bool            { return c.Durability == spec.DurabilityAsync }
-func (c Config) KeyedCompaction() bool  { return c.Compaction == spec.CompactionKeys }
-func (c Config) EncryptedStorage() bool { return c.Encryption == spec.EncryptionOS }
+func (c Config) Async() bool             { return c.Durability == spec.DurabilityAsync }
+func (c Config) KeyedCompaction() bool   { return c.Compaction == spec.CompactionKeys }
+func (c Config) EncryptedStorage() bool  { return c.Encryption == spec.EncryptionOS }
+func (c Config) EncryptedPayloads() bool { return c.Encryption == spec.EncryptionAES }
 ```
 
-### Sentinels
+### 6.3 Sentinels
 
-`ErrQueueExists, ErrQueueNotFound, ErrOffsetNotFound, ErrMessageTooLarge, ErrRecordTooLarge, ErrOffsetTruncated, ErrQueueClosed, ErrNoData, ErrRecordCompacted, ErrDiskFull, ErrCorruptRecord`.
+`ErrQueueExists, ErrQueueNotFound, ErrOffsetNotFound, ErrMessageTooLarge, ErrRecordTooLarge, ErrOffsetTruncated, ErrQueueClosed, ErrNoData, ErrRecordCompacted, ErrDiskFull, ErrCorruptRecord, ErrEncryptionKey`.
 
-### `Manager` (per kind)
+### 6.4 `Manager` (per kind)
 
 ```go
 type Manager struct {
@@ -402,7 +713,7 @@ func (m *Manager) Close() error
 
 `manager-offsets.dat` is per root, so consumer groups on `log/events` and `task/events` are independent.
 
-### `Queue` (updated)
+### 6.5 `Queue` (updated)
 
 ```go
 type Queue struct {
@@ -430,6 +741,7 @@ type Queue struct {
     closed            bool
     notify            chan struct{}
     keyIndex          map[string]uint64
+    cipher            *queueCipher
     m                 *queueMetrics
     scope             *metrics.Scope
     mu                sync.RWMutex
@@ -444,24 +756,24 @@ type reservation struct {
 }
 ```
 
-`openQueue(parentDir, name, cfg, store, scopes...)` opens the queue directory through `os.Root` scoped to `parentDir`, so a hostile name cannot escape. The initial preallocation is `min(8 MiB, MaxSegment)`.
+`openQueue(parentDir, name, cfg, store, scopes...)` opens the queue directory through `os.Root` scoped to `parentDir`, so a hostile name cannot escape. The initial preallocation is `min(8 MiB, MaxSegment)`. When `EncryptedPayloads()`, `openQueueCipher` loads the queue's `keys.dat` (or mints the first data key for a fresh queue) after `loadSegments`; on failure it stops the WAL and closes the loaded segments, leaving no resource behind — `keys.dat` missing while sealed data exists is unrecoverable and fails closed.
 
-### Append Path
+### 6.6 Append Path
 
 `Append` delegates to `AppendBatch`. It stages per-segment sub-batches so a WAL write never straddles a roll:
 
-1. Validate `len(payload) ≤ MaxPayload`; encode with `uuid.NewV7()`; reject `recLen > MaxSegment` with `ErrRecordTooLarge`.
-2. **Choose encodings**: sync or produce-only path uses pooled buffers (`getBuf(recLen)` and `encodeRecord(bb.b, …)`); async + cacheable path allocates fresh `rec []byte` so the ring cache can hold `rec[offBody+groupLen:]` by reference.
-3. Stage into a per-segment `stagedBatch{w, seg, recs, bufs, positions, recLens, offsets, ids, totalLen, startIdx}`.
+1. Validate the append limit (`MaxPayload`, minus `gcmOverhead` when payloads are sealed); encode with `newRecordID()`; reject `recLen > MaxSegment` with `ErrRecordTooLarge`.
+2. **Choose encodings**: sync or produce-only path uses pooled buffers (`getBuf(recLen)` and `encodeRecord(bb.b, …)`); async + cacheable path allocates fresh `rec []byte` so the ring cache can hold `rec[offBody+groupLen:]` by reference. Sealed queues encode via `frameRecord(dst, id, ts, group, len(payload)+gcmOverhead)` then `cipher.seal` into the payload region (outside `q.mu`) and `stampCRC` — zero new allocations.
+3. Stage into a per-segment `stagedBatch{w, seg, recs, bufs, positions, recLens, offsets, ids, plains, totalLen, startIdx}`.
 4. On roll or flush budget:
    - **Sync commit (`commitSync`)** — `wal.pushBatch`, release the pooled bufs (with a keep limit), then `seg.writeIndexBatchAt(idxPos, positions, lengths)`; the segment's `pos` advances immediately under the queue lock.
-   - **Async commit (`commitAsyncGroup`)** — `q.reserveLocked` grabs contiguous segment space and per-record positions under the lock; `q.mu` is released and `wal.pushAsyncBatch(ctx, entries)` hand the slice to the flusher as one channel slot; cacheable payloads are `Put` into the ring cache by reference; then `q.mu` is retaken and `commitReservationLocked` (or `abortReservationLocked` on error/close) resolves the reservation.
+   - **Async commit (`commitAsyncGroup`)** — `q.reserveLocked` grabs contiguous segment space and per-record positions under the lock; `q.mu` is released and `wal.pushAsyncBatch(ctx, entries)` hand the slice to the flusher as one channel slot; cacheable payloads are `Put` into the ring cache by reference (sealed queues `Put` a plaintext copy, so cache hits stay decrypt-free); then `q.mu` is retaken and `commitReservationLocked` (or `abortReservationLocked` on error/close) resolves the reservation.
 5. Sync path wakes the flusher (`select { case staged.w.wake <- struct{}{}: default: }`) and blocks on `wal.wait(seq)` (byte-based sequencing). The async path returns once the reservation is committed.
 6. Final staged group committed after the loop; `broadcastLocked()` wakes parked readers.
 
 `roll()` never seals the active segment while any reservation is pending (`hasPendingReservation()` polls under the lock until the frontier drains). It also doubles/halves `nextPreallocBytes` by fill speed and truncates the sealed segment to `pos` before `enableMMap`.
 
-### Reservation Frontier (`queue.go`)
+### 6.7 Reservation Frontier (`queue.go`)
 
 ```go
 func (q *Queue) reserveLocked(b *stagedBatch) *reservation
@@ -473,11 +785,11 @@ func (q *Queue) hasPendingReservation() bool
 
 `drainReservationsLocked` walks the FIFO from the head while the front is resolved: for each committed node it advances `node.seg.pos` if the node's end is beyond it, and raises `q.publishedOffset` to `node.lastOffset+1`. An aborted node consumes offsets (they were already handed out) but contributes no bytes — its reserved region becomes a hole in the segment.
 
-### Read Path
+### 6.8 Read Path
 
 1. `q.cache.Get(offset)` — lock-free through `atomic.Pointer[Record]`; returns only if `rec.Offset == offset && !rec.Timestamp.IsZero()`.
 2. `q.locateSegment(offset)` — `slices.BinarySearchFunc` over `q.segments`; `offset < minOffset` → `ErrOffsetTruncated`; `offset ≥ publishedOffset` → `ErrOffsetNotFound`.
-3. `readFromSegment` — reads from `seg.mmapData` when mapped, else `seg.logFile.ReadAt`; `decodeRecord` validates CRC and length. A zeroed slot in a compactable queue returns `ErrRecordCompacted`.
+3. `readFromSegment` — reads from `seg.mmapData` when mapped, else `seg.logFile.ReadAt`; `decodeRecord` validates CRC and length; when the queue seals payloads, `cipher.open` decrypts the payload after decode (failure → `ErrCorruptRecord`). A zeroed slot in a compactable queue returns `ErrRecordCompacted`.
 4. `q.superseded(group, offset)` when compaction is on → `ErrRecordCompacted`.
 
 `ReadBatch` walks segment by segment. For each run it calls `readBatchRun`:
@@ -490,24 +802,26 @@ func (q *Queue) hasPendingReservation() bool
 
 `batchReadAtHook func(n int)` (test) receives each bulk log read's byte count.
 
-### Fetch
+### 6.9 Fetch
 
 ```go
 func (q *Queue) Fetch(ctx, offset uint64, maxCount int, maxWait time.Duration) ([]Record, error)
 ```
+
 - `maxCount ≤ 0` → `nil, nil`; `offset < minOffset` → `ErrOffsetTruncated`.
 - `offset < publishedOffset` → `ReadBatch`; if the window held only compacted records, advance past it; else `ErrNoData`.
 - `maxWait ≤ 0` → `ErrNoData` immediately.
-- Otherwise parks on `ctx.Done()`, `notify`, or `timer.C`; `broadcastLocked()` swaps `q.notify` and closes the old one. `fetch_park_events` and `parked_fetch` are updated around the park.
+- Otherwise parks on `ctx.Done()`, `notify`, or `timer.C`; `broadcastLocked()` swaps `q.notify` and closes the old one. `fetch_parks` and `parked_fetches` are updated around the park.
 
-### Segment Rolling & Preallocation
+### 6.10 Segment Rolling & Preallocation
 
 `nextPreallocBytes` starts at `min(8 MiB, MaxSegment)` and adapts inside `roll()`:
+
 - Filled in under 10 s → double, capped at `min(256 MiB, MaxSegment)`.
 - Filled after 5 min → halve, floored at 8 MiB.
 - Active segment truncated to written `pos` before `enableMMap`.
 
-### Compaction (log only)
+### 6.11 Compaction (log only)
 
 When `KeyedCompaction()` is true, `keyIndex map[string]uint64` maps group → newest offset; `buildKeyIndex` walks every record on open. After each `roll()`, `compactClosedLocked` rewrites each closed segment in place:
 
@@ -519,15 +833,13 @@ When `KeyedCompaction()` is true, `keyIndex map[string]uint64` maps group → ne
 
 Key index warn limit is `keyIndexWarnLimit = 1_000_000`; over the limit logs a warning and the `key_index` gauge reports the live size.
 
-### WAL (updated)
+### 6.12 WAL (updated for `iow`)
 
 The WAL writes through an `iow.Writer` (`internal/iow`): a small sink adapter in `wal.go` renders a batch as the flat `[]iow.Write` the writer consumes, and the writer owns bounded concurrency, ordered completion, and the fsync boundary. `newWAL` passes no files — the segment owns its handles — and names the log in `SyncFiles`, because the index is rebuilt from the log on crash. `Workers` is `GOMAXPROCS` under `Buffered` and **1** under `DataSync`, since the kernel serializes fsyncs per file anyway.
 
 Which writer runs is `iow.New`'s business, never the WAL's: the portable pool everywhere; on Linux a process-wide io_uring ring (kernel ≥ 5.13, `MIKYU_DISABLE_URING` unset) whose single reaper completes every queue's batches; on Windows a process-wide completion port (`MIKYU_DISABLE_IOCP` unset) whose handles join on first use and whose synchronous completions settle inline. The ring gates on the kernel version read from `/proc/sys/kernel/osrelease`, splitting on `.` and comparing major/minor — an earlier `uname`-based parser cut only on the first dot and so declined every 3+ component release like `5.15.0-generic`, silently leaving Linux on the pool. Both reapers deliver through the shared `order` layer, which advances its frontier only after each callback starts, so batch *N*'s done can never start before batch *N-1*'s — that is what turns out-of-order kernel completions back into the byte-based `wait(seq)` guarantee. A submission that fails partway settles the batch through the same frontier with the recorded error and returns nil, matching the pool's "done carries the outcome" contract.
 
-**The ring serves both modes; the completion port serves `Buffered` only.** On Linux the ring wins outright, so `New` hands it every batch: 8 GiB async runs reach 121–147k msg/s at p99 12–15ms against the pool's 93–113k at 23–31ms, and sync runs reach 25–27k msg/s at p50 13.5–15.2ms against the pool's 24–27k at 17.9–21.5ms — the fsync rides in-band as an SQE instead of a user-space flush on the completion path. On Windows a `DataSync` batch serializes on its own fsync, so overlapped submission buys nothing and the measurements say it costs: ~55k msg/s at p50 8.6–9.6ms against the pool's ~63–67k at 6.8–7.1ms, so `New` skips the port under `DataSync`. Under `Buffered` the port is the best Windows writer: ~250k msg/s against the pool's ~183–193k, with p90 1.1ms against 3.0–3.3ms and p99 1.7–1.8ms against 7.4–8.7ms.
-
-**The port's `max` is device writeback, not steady state.** Every configuration shows multi-second worst-case appends in a saturating run, because a segment roll flushes a sealed 256 MiB segment while the device has whatever else queued: ~30 such events per 8 GiB run (32 rolls) in every writer. `max` is one sample of 8.4M and swings 5.9s–8.7s across identical binaries, so it does not rank the writers. The counts that do: per 8.4M appends the port has ~205 samples over 100ms against the pool's ~260 and the pre-Phase-1 sink's ~280, and the best p99 (1.7–1.8ms against 7.4–8.7ms and 10.3ms) and p999 (790–807ms against 683–958ms and ~915ms). Capping the async slot budget to shrink the kernel queue was measured and rejected: it left `max` untouched and moved p90/p99 from 1.1ms/1.8ms to 1.6ms/3.6ms.
+**The ring serves both modes; the completion port serves `Buffered` only.** On Linux the ring wins outright, so `New` hands it every batch. On Windows a `DataSync` batch serializes on its own fsync, so overlapped submission buys nothing and the measurements say it costs, so `New` skips the port under `DataSync`.
 
 ```go
 type wal struct {
@@ -576,11 +888,11 @@ var indexWriteHook func(off, n int)// receives every index write
 
 **Platform `syncData`:** Darwin uses `F_FULLFSYNC`; Linux uses `Fdatasync`; Windows and other platforms use `File.Sync()` (the iow package owns these; the engine keeps its own copy for segment-level syncs).
 
-### Rolling Segments (updated)
+### 6.13 Rolling Segments (updated)
 
 `roll()` waits for pending async reservations, then **re-checks the condition**: waiting releases the lock, so a concurrent producer may have rolled in the meantime, and rolling again would seal a fresh segment behind it. It seals only when the active segment can no longer hold a full record (`minRecordSize + MaxPayload`). Symmetrically, a producer that was unlocked pushing its committed group re-stages the rest of its append against whatever segment is active now (`append.go`), or its offsets would land in the new segment's coordinate space while its bytes went to the old one.
 
-### Segment (updated)
+### 6.14 Segment (updated)
 
 ```go
 type segment struct {
@@ -612,15 +924,17 @@ type segment struct {
 - `indexCount()` and `lastTimestamp()` walk the tail via mapping-or-`ReadAt`.
 - `unmap()` releases both mappings; `destroy()` unmaps, closes, unlinks through `os.Root`; `Close()` unmaps first, then truncates the active segment to `pos`, `syncData`, `syncDir`, closes files.
 
-### Record Format
+### 6.15 Record Format
 
 ```
-[4B Body Length][4B CRC32][2B ID Length=16][16B Raw UUID v7][8B Unix Nanos][2B Group Length][Group][Payload]
+[4B Body Length][4B CRC32][2B ID Length=16][16B Raw ID][8B Unix Nanos][2B Group Length][Group][Payload]
 ```
 
-CRC-32/IEEE covers the body (`rec[8:]`). Fixed offsets in `encode.go`: `offLength=0, offCRC=4, offIDLen=8, offUUID=10, offTS=26, offGroupLen=34, offBody=36`.
+The 16-byte raw ID is `[8B random prefix][8B counter]` — process-stable prefix (from `crypto/rand` at init), monotonically increasing counter per process. Not a UUID; `formatRecordID` renders it in the canonical 8-4-4-4-12 hex layout. CRC-32/IEEE covers the body (`rec[8:]`). Fixed offsets in `encode.go`: `offLength=0, offCRC=4, offIDLen=8, offUUID=10, offTS=26, offGroupLen=34, offBody=36`.
 
-### Ring Cache (updated)
+When `encryption: aes` seals payloads, the payload region holds `nonce(12) ‖ ciphertext ‖ tag(16)` — 28 B of GCM overhead — and the CRC covers the sealed bytes, so every downstream consumer (WAL, index, mmap, compaction) treats the payload as opaque.
+
+### 6.16 Ring Cache (updated)
 
 ```go
 type cacheSlot struct { rec atomic.Pointer[Record] }
@@ -641,11 +955,11 @@ type ringCache struct {
 - `EvictBefore(minOffset)` and `Evict(offsets...)` adjust `curBytes` and clear slots for evicted offsets.
 - `SetMaxBytes` moves the budget and evicts from head.
 
-### Offset Store
+### 6.17 Offset Store
 
 One `manager-offsets.dat` per engine root persists `(queue:group) → uint64` as `[2B keyLen][key][8B offset]`. `Commit` writes, flushes, `Sync`s; every `compactAppendsThreshold = 5000` appends triggers `compactLocked`, which rewrites atomically via `os.Rename` from `manager-offsets.dat.tmp` and `syncDir(root)`.
 
-### Buffer Pool (`pool.go`)
+### 6.18 Buffer Pool (`pool.go`)
 
 ```go
 const maxIndexKeepBytes = 1 << 20
@@ -657,7 +971,7 @@ func (pb *pooledBuf) release(maxKeep int)
 
 `getBuf` grows or reuses a `pooledBuf`; `release` skips returning oversized buffers, so the pool cannot grow past `maxKeep`.
 
-### Zero-copy Sends (`sendfile.go`)
+### 6.19 Zero-copy Sends (`sendfile.go`)
 
 ```go
 const sendfileMinPayload = 16 << 10
@@ -681,19 +995,19 @@ func (q *Queue) PayloadSpans(start uint64, count int) ([]PayloadSpan, error)
 func payloadSpan(segs []*segment, off uint64) (PayloadSpan, bool)
 ```
 
-`PayloadSpans` declines (returns `nil, nil`) when the queue has keyed compaction, when the request cannot be fully served from closed segments, when no span reaches `sendfileMinPayload`, or when the requested prefix extends past `publishedOffset`. On a hit it decodes each small record inline (via `readBytes`) and resolves each large one as a `File`/`FileOff`/`SendMu` tuple drawn from `seg.sendFD()`.
+`PayloadSpans` declines (returns `nil, nil`) when the queue has keyed compaction, when payloads are sealed (`encryption: aes`), when the request cannot be fully served from closed segments, when no span reaches `sendfileMinPayload`, or when the requested prefix extends past `publishedOffset`. On a hit it decodes each small record inline (via `readBytes`) and resolves each large one as a `File`/`FileOff`/`SendMu` tuple drawn from `seg.sendFD()`.
 
-### Retention Primitives
+### 6.20 Retention Primitives
 
 - `FloorOlderThan(ctx, olderThan)` walks **closed** segments oldest→newest; a segment qualifies only if its last record is strictly before `olderThan`. Active segment never included.
 - `FloorForSize(ctx, maxBytes)` drops whole oldest closed segments while total size > `maxBytes`.
 - `TruncateBefore(ctx, targetOffset)` unlinks closed segments with `nextOffset ≤ targetOffset`; stops at the first straddling segment; updates `minOffset`; calls `cache.EvictBefore`.
 
-### Durability Sites
+### 6.21 Durability Sites
 
-`SyncDirHook` fires at four sites: new segment file, offset-store compaction rename, `queues.json` rename, active-segment close-time truncation.
+`SyncDirHook` fires at five sites: new segment file, offset-store compaction rename, `queues.json` rename, active-segment close-time truncation, queue key-store rename (encrypted queues only).
 
-### Kernel Directory Encryption
+### 6.22 Kernel Directory Encryption
 
 | OS | Mechanism |
 |---|---|
@@ -701,9 +1015,32 @@ func payloadSpan(segs []*segment, off uint64) (PayloadSpan, bool)
 | Windows | `EncryptFileW` from `advapi32.dll` (NTFS EFS). |
 | Other | Logs a warning and returns `nil`. |
 
+### 6.23 Application-Level Payload Encryption (`keys.go`, `aead.go`)
+
+`encryption: aes` seals every record payload with AES-256-GCM (`cipher.NewGCMWithRandomNonce` — stdlib-managed random nonce prepended by `Seal`, 28 B overhead, no per-record nonce bookkeeping of our own). Envelope encryption, because offset-derived nonces would collide across queues sharing one master key:
+
+```go
+type MasterKey struct { ID [8]byte; Key [32]byte }   // ID = SHA-256(key)[:8], travels with wraps
+type MasterKeySet []MasterKey
+func LoadMasterKeys(path string) (MasterKeySet, error) // one hex key per line; last line wraps new data keys
+func (s MasterKeySet) wrap(aad, data []byte) ([]byte, error)   // newest key; output = id ‖ Seal(random-nonce)
+func (s MasterKeySet) unwrap(aad, wrapped []byte) ([]byte, error) // dispatch by ID prefix
+
+type queueCipher struct { gens []keyGen }   // keyGen{aead cipher.AEAD; wrapped []byte}, age-ordered
+func openQueueCipher(root *os.Root, name string, masters MasterKeySet, hasData bool) (*queueCipher, error)
+func (c *queueCipher) seal(dst, plaintext []byte)              // into dst's free capacity, no alloc
+func (c *queueCipher) open(ciphertext []byte) ([]byte, error)  // tries each generation; failure → ErrCorruptRecord
+func (c *queueCipher) rotate(root *os.Root, name string, masters MasterKeySet) error
+```
+
+- **Data key per queue**: 32 random bytes, wrapped under the newest master with the **queue name as AAD** (copying `keys.dat` between queues fails authentication), stored in `<queue>/keys.dat` as `magic ‖ version ‖ count ‖ {u32 len ‖ wrapped}…`, written atomically before any record exists. `keys.dat` missing while sealed data exists → `ErrEncryptionKey` (fail closed).
+- **Rotation without re-encryption**: appending a master-key line makes new data keys wrap under it; old generations still unwrap. `rotate()` mints a fresh generation in place (not yet wired to an admin verb).
+- **Group/ID/timestamp stay plaintext** — keyed compaction, `formatRecordID`, and metrics depend on them; only the payload is confidential.
+- **Decryption dispatch** tries generations in age order; with a single generation a wrong key is indistinguishable from corruption and surfaces as `ErrCorruptRecord` at read time.
+
 ---
 
-## 6. Log Queue — `internal/queue/logqueue`
+## 7. Log Queue — `internal/queue/logqueue`
 
 ```go
 type Log interface {
@@ -747,7 +1084,7 @@ The driver type-asserts its `engine.Storage` to `engine.SpanSource` and forwards
 
 ---
 
-## 7. Task Queue — `internal/queue/taskqueue`
+## 8. Task Queue — `internal/queue/taskqueue`
 
 ```go
 type Queue interface {
@@ -798,6 +1135,7 @@ type ArchiveLogFor func(ctx, source string) (ArchiveAppender, error)
 Lifecycle: `New` opens storage, `loadCheckpointLocked`, `scanNext = MinOffset()`, `refreshLocked` replays post-checkpoint records. `Close` stops any checkpoint work, writes a final checkpoint if dirty, marks closed. The node's `catalog.go` sweeps dirty task queues every `checkpointSweepInterval = 5s` via `taskqueue.Checkpoint`.
 
 **Types** (`task.go`):
+
 ```go
 type Task struct {
     ID, DeliveryID string
@@ -810,6 +1148,7 @@ type Task struct {
 type Ref interface { taskRef(); taskID() string }
 type ID string
 ```
+
 Constants: `defaultLease=30s`, `defaultMaxAttempts=5`, `defaultRetryDelay=1s`, `defaultMaxRetryDelay=5min`, `checkpointEvery=128`, `checkpointChunkBytes=64KiB`.
 
 **Enqueue** appends `recordTask`, installs a `taskState{task, nextAt: scheduledAt, lease: visibilityTimeout}`, pushes onto schedule, sets `scanNext = offset+1`, `dirty++`, broadcasts.
@@ -817,9 +1156,11 @@ Constants: `defaultLease=30s`, `defaultMaxAttempts=5`, `defaultRetryDelay=1s`, `
 **Dequeue** loops on `takeDueLocked(ctx, now)`: pop stale entries, dead-letter a final-attempt in-flight task, else assign a fresh `DeliveryID`, `Attempts++`, `Lease=now+lease`, bump version, re-push, broadcast, return. `TryDequeue` is one non-blocking pass.
 
 **Lease resolution** (`lease.go`):
+
 ```go
 func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 ```
+
 - `nil` → `ErrInvalidTask`; not in `active` → `ErrTaskNotFound`; not `inFlight` → `ErrTaskNotInflight`; visibility expired → `ErrTaskStale`.
 - **Strict mode** (`ref` is `Task`): requires `Offset`, `Attempts`, non-empty `DeliveryID` to match exactly.
 - **Loose mode** (`ref` is `TaskID`): skips strict comparison; visibility still applies.
@@ -827,17 +1168,19 @@ func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 `broadcastLocked()` closes `q.notify` and allocates a fresh channel.
 
 **Ack / Nack / Extend / DLQ / Archive:**
+
 - **Ack** — `resolveLeaseLocked`, delete from `active`, `dirty++`, broadcast, prune, `acks++`.
 - **Nack** — `resolveLeaseLocked`; on `Attempts ≥ MaxAttempts` → dead-letter (with DLQ overflow drop of the oldest when `MaxDLQ` exceeded); else reset `inFlight`, clear `DeliveryID`, `nextAt = now + retryAfter`, bump version, re-push.
 - **Extend** — extends `Lease` forward only; never increments `Attempts`.
-- **DeadLetters** — offset-sorted snapshot; **AckDeadLetter** verifies `Offset`/`Attempts` in strict mode, appends `recordDLQAck`, deletes, `dlq_acks++`.
+- **DeadLetters** — offset-sorted snapshot; **AckDeadLetter** verifies `Offset`/`Attempts` in strict mode, appends `recordDLQAck`, deletes, `dead_letter_acks++`.
 - **Archive** — resolves against `active` first (strict), then `dlq`. Encodes an `archiveEnvelope`, appends to `<queue>-archive` (created lazily via `ArchiveLogFor`), removes from source. On failure task stays put; returns `ErrArchiveFailed`.
 
 **Scheduler** (`scheduler.go`): binary min-heap ordered by `(due, seq)`. `pushScheduleLocked` bumps `q.sequence`; `pruneScheduleLocked` rebuilds when `len(schedule) > len(active)*3 + 1024`.
 
-**Checkpointing** (`checkpoint.go`): record kinds `recordTask=1`, `recordCPStart=2`, `recordCPChunk=3`, `recordCPCommit=4`, `recordDLQ=5`, `recordDLQAck=6`. `checkpointVersion=3`, `maxCheckpointChunks=1<<20`, `maxCheckpointBytes=512<<20`.
+**Checkpointing** (`checkpoint.go`): record kinds `recordTask=1`, `recordCPStart=2`, `recordCPChunk=3`, `recordCPCommit=4`, `recordDLQ=5`, `recordDLQAck=6`. `checkpointVersion=1`, `maxCheckpointChunks=1<<20`, `maxCheckpointBytes=512<<20`.
 
 `checkpointLocked`:
+
 1. `refreshLocked`; snapshot `active` (offset-sorted) + `dlq`.
 2. Append `recordCPStart(coveredThrough)`.
 3. Split snapshot into ≤ `min(MaxAppendPayloadBytes()-header, checkpointChunkBytes)` chunks; append `recordCPChunk(i, data)`.
@@ -849,11 +1192,13 @@ func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 
 **Archive envelope** (`archive.go`): `ArchivePrefix = "-archive"`. Fields: `sourceQueue(string) + key(string) + taskPayload(bytes) + attempts(u32) + stalled(u32) + deliveryID(string) + offset(u64) + archivedFrom(string) + timestamp(u64)`.
 
-**Task metrics** (`metrics.go`): `enqueues, dequeues, acks, nacks, extends, dlq_acks, dlq_overflow, task_stalls, dequeue_park_events, queue_full_events, retry_budget_drops, enqueue_duration, dequeue_wait, in_flight_enqueue, parked_dequeue, active, in_flight, scheduled, dead_letters, uncheckpointed, schedule_heap, checkpoint_lsn, dirty, checkpoint_lag`. `publishLocked()` mirrors `viewLocked()` into the scope.
+**Task metrics** (`metrics.go`): counters `enqueues, dequeues, acks, nacks, extends, lease_expirations, enqueue_rejections, dead_lettered, dead_letters_dropped, dead_letter_acks, dequeue_parks`; gauges `parked_dequeues, active, in_flight, ready, delayed, oldest_ready_age, dead_letters, checkpoint_lag` (plus debug-only `schedule_heap, uncheckpointed`); histograms `enqueue_duration, delivery_delay, hold_duration` (delivery to ack or nack, from `taskState.deliveredAt`). `publishLocked()` mirrors `viewLocked()` into the scope; `publishDue(now)` refreshes `ready`/`delayed`/`oldest_ready_age` each collector tick by walking only the schedule heap's due prefix.
+
+**Truncate floor** (`compaction.go`): `TruncateFloor` reports the highest offset this task queue allows `Storage.TruncateBefore` to reach: the checkpoint, lowered by every in-flight task and every uncheckpointed dead letter that still anchors its record.
 
 ---
 
-## 8. Cross-Driver Retention — `internal/queue/retention`
+## 9. Cross-Driver Retention — `internal/queue/retention`
 
 ```go
 type FloorProvider interface { TruncateFloor(ctx) (floor uint64, constrained bool, err error) }
@@ -881,7 +1226,7 @@ func (c *Coordinator) Start(ctx)
 
 ---
 
-## 9. Transport — `internal/transport`
+## 10. Transport — `internal/transport`
 
 ### Frames
 
@@ -890,6 +1235,7 @@ func (c *Coordinator) Start(ctx)
 | Length (uint32) | Opcode (u8) | Payload (Length-1)   |
 +-----------------+-------------+----------------------+
 ```
+
 `MaxFrameBytes = 256 MiB`. `WriteFrame` grabs a pooled `[]byte` (32 KiB seed), grows in-place while retaining the pointer, writes, returns to pool. `ReadFrame` validates length, allocates exactly `length-1` bytes, reads in one `io.ReadFull`. `ReadFrameInto` supports buffer reuse.
 
 ### Bytes
@@ -900,7 +1246,7 @@ func (c *Coordinator) Start(ctx)
 
 | Subsystem | Range | Ops |
 |---|---|---|
-| Admin | `0x0X` | Create(0x00), Delete(0x01), List(0x02), Update(0x03), Describe(0x04), Truncate(0x05), Metrics(0x07), Schema(0x08), Shutdown(0x0C) |
+| Admin | `0x0X` | Create(0x00), Delete(0x01), List(0x02), Update(0x03), Describe(0x04), Truncate(0x05), Metrics(0x07), Schema(0x08), Shutdown(0x0C), Logs(0x0D) |
 | Log | `0x1X` | Append(0x10), AppendBatch(0x11), Read(0x12), ReadBatch(0x13), LastOffset(0x14), MinOffset(0x15), Commit(0x16), Committed(0x17), Fetch(0x18) |
 | Task | `0x2X` | Enqueue(0x20), Dequeue(0x21), Ack(0x22), Nack(0x23), Extend(0x24), Archive(0x25) |
 | Dead-letter | `0x3X` | DeadLetters(0x30), DeadLetterAck(0x31) |
@@ -911,7 +1257,7 @@ func (c *Coordinator) Start(ctx)
 
 ### Error Codes
 
-Blocked by subsystem nibble: `0x01–0x0F` admin, `0x11–0x1F` storage, `0x21–0x2F` task, `0x31–0x3F` dead-letter, `0x41–0x4F` server. Includes `ErrCodeUnknown=0x01`, `QueueNotFound=0x02`, `QueueExists=0x03`, `InvalidConfig=0x04`, `ImmutableField=0x05`, `SpecTooNew=0x06`, `SpecTooLarge=0x07`, `Unauthorized=0x09`, `OffsetNotFound=0x11`, `OffsetTruncated=0x12`, `MessageTooLarge=0x13`, `QueueClosed=0x14`, `NoData=0x15`, `DiskFull=0x16`, `CorruptRecord=0x17`, `RecordTooLarge=0x18`, `RecordCompacted=0x19`, `TaskNotAvailable=0x21`, `TaskNotFound=0x22`, `TaskNotInflight=0x23`, `TaskStale=0x24`, `TaskInvalid=0x25`, `CheckpointCorrupt=0x26`, `QueueFull=0x27`, `DeadLetterNotFound=0x31`, `DeadLetterStale=0x32`, `ArchiveFailed=0x33`, `TooManyConnections=0x41`, `WrongKind=0x42`.
+Blocked by subsystem nibble: `0x01–0x0F` admin, `0x11–0x1F` storage, `0x21–0x2F` task, `0x31–0x3F` dead-letter, `0x41–0x4F` server. Includes `ErrCodeUnknown=0x01`, `QueueNotFound=0x02`, `QueueExists=0x03`, `InvalidConfig=0x04`, `ImmutableField=0x05`, `SpecTooNew=0x06`, `SpecTooLarge=0x07`, `Unauthorized=0x09`, `OffsetNotFound=0x11`, `OffsetTruncated=0x12`, `MessageTooLarge=0x13`, `QueueClosed=0x14`, `NoData=0x15`, `DiskFull=0x16`, `CorruptRecord=0x17`, `RecordTooLarge=0x18`, `RecordCompacted=0x19`, `EncryptionKey=0x1A`, `TaskNotAvailable=0x21`, `TaskNotFound=0x22`, `TaskNotInflight=0x23`, `TaskStale=0x24`, `TaskInvalid=0x25`, `CheckpointCorrupt=0x26`, `QueueFull=0x27`, `DeadLetterNotFound=0x31`, `DeadLetterStale=0x32`, `ArchiveFailed=0x33`, `TooManyConnections=0x41`, `WrongKind=0x42`.
 
 ### Auth Frames
 
@@ -950,7 +1296,7 @@ func EncodeTaskRef / DecodeTaskRef / WriteMode / ReadMode
 
 ---
 
-## 10. Server — `internal/server`
+## 11. Server — `internal/server`
 
 ```go
 type Server struct {
@@ -979,9 +1325,9 @@ If the first frame is not `OpAuth` and the server requires auth, the connection 
 
 Over-limit connections are answered with `OpError(ErrCodeTooManyConnections)` after waiting up to `rejectGrace = 1s` for the first frame, then closed.
 
-### Dispatch and Handlers (updated)
+### Dispatch and Handlers
 
-`dispatch` returns `(respOp byte, respBody []byte, shouldShutdown bool, streamed bool)`. When `streamed` is true the handler has already written its own response frame — used by the zero-copy send path in `handleReadBatch` and `handleFetch`. Otherwise the dispatcher writes the frame.
+`dispatch` returns `(respOp byte, respBody []byte, shouldShutdown bool, streamed bool)`. When `streamed` is true the handler has already written its own response frame — used by the zero-copy send path in `handleReadBatch`/`handleFetch` and by the log stream in `handleLogs`. Otherwise the dispatcher writes the frame.
 
 - `handleCreate` reads `u8 kind, bytes(name), u16 specVersion, bytes(json)` and dispatches to `node.CreateLogQueue`/`node.CreateTaskQueue`.
 - `handleFetch` clamps the client's wait at `maxFetchWait = 5 min`. It calls `s.streamSpans(conn, q, protocol.OpFetch, start, count)` first; if the span source resolves, the handler streams the response itself and returns `streamed=true`; otherwise it falls back to `q.Fetch` and returns a `OpFetch` record-list body.
@@ -1042,7 +1388,7 @@ type serverMetrics struct {
 
 ---
 
-## 11. Node — `internal/node`
+## 12. Node — `internal/node`
 
 ```go
 type Node struct {
@@ -1063,26 +1409,31 @@ type Node struct {
     lock     *dirLock
     openedAt time.Time
     metrics  *metrics.Collector
+    keyFile  string
+    keys     engine.MasterKeySet
 }
 ```
 
-**Catalog** (`catalog.go`): `logEntry{ready chan struct{}; q logqueue.Log; err error}` and `taskEntry{ready chan struct{}; q taskqueue.Queue; err error}`. Install builds the driver **outside** `n.mu` and `close(e.ready)` when done. `logEntryFor`/`taskEntryFor` wait on `ready`. Faults are recorded via `recordFault(name, err)`, incrementing `queue_faults` and logging — one bad queue does not fail the node.
+**Catalog** (`catalog.go`): `logEntry{ready chan struct{}; q logqueue.Log; err error}` and `taskEntry{ready chan struct{}; q taskqueue.Queue; err error}`. Install builds the driver **outside** `n.mu` and `close(e.ready)` when done. `logEntryFor`/`taskEntryFor` wait on `ready`. Faults are recorded via `recordFault(name, err)`, incrementing the queue's `faults` counter and logging — one bad queue does not fail the node.
 
 **Lifecycle** (`openNode`):
-1. `MkdirAll` the data directory; acquire the directory lock (`flock`/`LockFileEx`).
-2. `loadRegistry(dir)` + `reconcileRegistry` against the filesystem.
-3. Build per-queue engine configs from the effective spec, keyed by `manager.Key`; set `cfg.GateCache = (kind == KindLog)`.
-4. `manager.Open`.
-5. `List` on-disk queues; reconcile the registry.
-6. Build metrics registry, collector, register runtime source + manager + `configSource{n}`.
-7. `preregisterServerMetrics`.
-8. `installAll(infos)` — one driver per queue.
-9. Start retention loop, checkpoint maintenance loop, collector.
 
-`Acquire(dir, defaults, opts...)` in `pool.go` — ref-counted process pool keyed by absolute path. `ErrSessionDefaultsMismatch` for mismatched defaults; release is `sync.Once`-guarded.
+1. `MkdirAll` the data directory; acquire the directory lock (`flock`/`LockFileEx`).
+2. Load master keys from `encryption_key_file` when set (`engine.LoadMasterKeys`).
+3. `loadRegistry(dir)` + `reconcileRegistry` against the filesystem.
+4. Build per-queue engine configs from the effective spec, keyed by `manager.Key`, via `toEngineConfigWithKeys` — fail-closed with `engine.ErrEncryptionKey` when a queue wants `encryption: aes` but no keys are loaded; set `cfg.GateCache = (kind == KindLog)`.
+5. `manager.Open`.
+6. `List` on-disk queues; reconcile the registry.
+7. Build metrics registry, collector, register runtime source + manager + `configSource{n}`.
+8. `preregisterServerMetrics`.
+9. `installAll(infos)` — one driver per queue.
+10. Start retention loop, checkpoint maintenance loop, collector.
+
+`Acquire(dir, defaults, opts...)` in `pool.go` — ref-counted process pool keyed by absolute path. `ErrSessionDefaultsMismatch` for mismatched defaults **or a different `encryption_key_file`**; release is `sync.Once`-guarded.
 
 **Queue operations:**
-- **`CreateLogQueue`** — validate, refuse duplicates, create engine queue under `log/`, persist spec to `queues.json`, cache the driver, register retention target, set policy.
+
+- **`CreateLogQueue`** — validate, refuse duplicates, create engine queue under `log/`, persist spec to `queues.json`, cache the driver, register retention target, set policy. `toEngineConfigWithKeys` fails closed when the spec wants `encryption: aes` without loaded keys.
 - **`CreateTaskQueue`** — same, under `task/`. Rejects `compaction=keys` with `spec.ErrInvalidConfig`. Wires `archiveLogFor()` and the per-queue metrics scope.
 - **`UpdateQueue`** — validate, merge patch over stored, persist, apply mutable engine config, sync cached driver + retention target, push updated defaults into a live task queue, and launch a bounded immediate reconcile when the policy shrank.
 - **`DescribeQueue`** — returns `{Name, Kind, Spec, Derived, Effective, Defaults}`.
@@ -1092,37 +1443,45 @@ type Node struct {
 **Archive wiring** (`archiveLogFor`): looks up `<source>-archive`; if log → wraps as `archiveAppender`; if task → `ErrWrongKind`; if absent → `CreateLogQueue` with empty spec.
 
 **Registry** (`queues.json`):
+
 ```go
 type QueueEntry struct { Name string; Kind manager.Kind; Spec spec.Spec }
 type registry    struct { Version int; Queues map[string]QueueEntry } // keyed "kind/name"
 ```
+
 `loadRegistry` uses `DisallowUnknownFields`; missing file → empty; corrupt → `ErrRegistryCorrupt`. `saveRegistry` writes atomically via temp + rename + `SyncDir`. `reconcileRegistry` purges missing entries, adopts orphan directories with the kind their path declares, rewrites cached kinds that disagree with the path.
 
 **Lock** (`lock.go`): `acquireDirLock(dir)` opens `<dir>/mikyu.lock` and tries an exclusive non-blocking flock; contention → `ErrLocked`.
 
-**Metrics config** (`metrics.go`):
+**Metrics config** (`metrics.go` + `pool.go`):
+
 ```go
 type MetricsConfig struct { Enabled bool; Interval time.Duration; History int; Histograms bool }
-type AcquireOption func(*MetricsConfig)
+type acquireOptions struct { metrics MetricsConfig; keyFile string }
+type AcquireOption func(*acquireOptions)
 func WithMetrics(cfg MetricsConfig) AcquireOption
+func WithEncryptionKeyFile(path string) AcquireOption
 func MetricsFromSession(s spec.Session) MetricsConfig
+func EncryptionKeyFileFromSession(s spec.Session) string
 func preregisterServerMetrics(reg *metrics.Registry)
 func newRegistry(mc MetricsConfig) *metrics.Registry
 func newCollector(reg *metrics.Registry, mc MetricsConfig, sources ...metrics.Source) *metrics.Collector
 ```
+
 `Acquire` applies `WithMetrics` only when opening a **new** node; a second `Acquire` on the same dir reuses the existing collector.
 
-**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats each tick. `cpuPercent` converts cumulative CPU into a percent against wall-clock delta; the first sample establishes the baseline and reports zero. Platform readers:
-- Unix: `getrusage(RUSAGE_SELF)`; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin.
-- Linux: `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s.
+**Runtime source** (`runtime_source.go`): filters the runtime metric names actually available in this Go build; reads scheduler/GC/memory stats, cumulative GC CPU seconds (`/cpu/classes/gc/total:cpu-seconds`, a runtime estimate advanced at the end of each cycle), cumulative process CPU seconds, and current and peak RSS. It keeps no rate baseline: the collector derives `CPUCores` per tick (§14). Platform readers:
+
+- Unix: `getrusage(RUSAGE_SELF)` for CPU time and peak RSS; `Maxrss` is 1 KiB on Linux/BSD and bytes on Darwin. `getrlimit(RLIMIT_NOFILE)` gives the soft descriptor limit (`MaxFDs`; 0 when unlimited); Windows has no per-process handle limit and reports 0.
+- Linux: current RSS from `/proc/self/statm` on every read; `/proc/self/stat`, `/proc/self/status`, `/proc/self/fd`, cached 5 s. Darwin and the BSDs cannot read the current RSS without cgo and report 0 (unavailable).
 - Darwin: `/dev/fd` cached 5 s.
-- Windows: `GetProcessMemoryInfo`, `GetProcessTimes`, `GetProcessHandleCount`, toolhelp thread snapshot cached 5 s.
+- Windows: `GetProcessMemoryInfo` (`WorkingSetSize` current, `PeakWorkingSetSize` peak), `GetProcessTimes`, `GetProcessHandleCount`, toolhelp thread snapshot cached 5 s.
 
 **Benchmark support** (`bench_test.go`): `BenchmarkLookupTaskQueue` (single-driver lookup) and `BenchmarkSharedCheckpointSweep` (`Node.sweepCheckpoints` over 10,000 installed task entries). Build-tagged `bench`.
 
 ---
 
-## 12. Client — `internal/client`
+## 13. Client — `internal/client`
 
 ### Session Config
 
@@ -1132,8 +1491,9 @@ type SessionConfig struct {
     Target, DataDir string
     MaxConnections  int
     TLSEnabled bool; TLSCert, TLSKey string
-    AutoStart  bool
     AuthMethod, AuthToken, AuthTokenFile, TLSClientCA string
+    LogLevel string
+    EncryptionKeyFile string
     MetricsEnabled bool; MetricsInterval time.Duration; MetricsHistory int
     MetricsListen string; MetricsPerQueuePrometheus, MetricsHistograms bool
     testFrameSent func(op byte)
@@ -1152,6 +1512,7 @@ func applyQueueOptions(opts []QueueOption) spec.Spec
 type embeddedClient struct{ node *node.Node; release func() error }
 func NewEmbedded(dir string, opts ...Option) (*embeddedClient, error)
 ```
+
 Every method delegates to the node. `Metrics` returns the node snapshot. `Schema` returns a fresh copy of `spec.Table`. `SubscribeSnapshots` delegates to the collector. `NewEmbedded` rejects `WithTarget` with `ErrModeMismatch`, validates resolved spec up front, and `rejectCompaction` enforces compaction is a log-queue setting at the SDK boundary.
 
 ### Remote Client
@@ -1177,6 +1538,7 @@ type clientConn struct{ conn net.Conn; r *bufio.Reader }
 ### Remote Log Queue
 
 `remoteLogQueue`'s internal `fetch(ctx, start, maxCount, maxWait)`:
+
 - Server budget `wait = min(maxWait, ctx deadline remaining)`.
 - Call deadline `wait + pollMargin` (5 s).
 - `Stream` calls `fetch(ctx, curr, 1024, 0)` (non-blocking) and returns on `ErrNoData`.
@@ -1186,6 +1548,7 @@ type clientConn struct{ conn net.Conn; r *bufio.Reader }
 ### Remote Task Queue
 
 `remoteTaskQueue.Dequeue` long-polls:
+
 - Server budget per call: `longPollTimeout = 30s`, capped by ctx.
 - Client deadline: `wait + longPollMargin` (5 s).
 - `ErrTaskNotAvailable` or client-side deadline → re-arm immediately.
@@ -1199,154 +1562,221 @@ type clientConn struct{ conn net.Conn; r *bufio.Reader }
 
 ---
 
-## 13. Metrics — `internal/metrics`
+## 14. Metrics — `internal/metrics`
+
+### One Table
+
+`metrics.Table` is the single instrument list, the telemetry twin of `spec.Table`: one `Def` per instrument drives registration names, snapshot routing, Prometheus family names and help, and UI labels.
+
+```go
+type Def struct {
+    Name   string
+    Type   Type     // TypeCounter | TypeGauge | TypeHistogram
+    Unit   Unit     // UnitCount | UnitBytes | UnitSeconds | UnitOffset | UnitNanos (a duration gauge, exported in seconds)
+    Owner  Owner    // OwnerQueue | OwnerLog | OwnerTask | OwnerServer: which scopes carry the row
+    Labels []string // label names of a Labeled instrument
+    Help   string
+    Sparse bool     // exported only while non-zero, so a healthy node stays silent
+    Debug  bool     // kept in the snapshot for diagnosis, never exported
+}
+func (d Def) PromName() string   // mikyu_queue_<name>[_total|_seconds] or mikyu_server_<name>…
+```
+
+`TestTableIsConsistent` keeps names and family names unique and every row documented, and `TestExpositionOnlyTableRows` keeps the exposition to table rows. Notable rows beyond the per-op basics:
+
+| Row | Owner | Meaning |
+|---|---|---|
+| `corrupt_reads` (sparse) | queue | Reads that found a record failing its checksum or decryption. `ReadBatch` stops silently at such a record, so this counter is the only trace. |
+| `torn_tails` (sparse) | queue | Segments whose recovery cut off a partial or corrupt tail at open. |
+| `open_duration` | queue | Time to open and recover the queue's segments. |
+| `segments_deleted`, `bytes_deleted` | queue | Retention and truncation work. |
+| `retention_pinned` (sparse) | queue | Records the retention policy would delete that a group or unsettled task still holds (set by the coordinator on each reconcile). |
+| `compacted_records`, `compacted_bytes`, `compaction_duration` | log | Keyed-compaction work, one duration sample per segment rewrite. |
+| `ready`, `delayed`, `oldest_ready_age` | task | Waiting tasks split by due time, and how long the oldest due one has waited (SQS's age-of-oldest-message). |
+| `hold_duration` | task | Delivery to ack/nack: how long workers hold a lease. |
+| `delivery_delay` | task | Due time to delivery. |
+| `zero_copy_bytes` | server | Payload bytes sent from segment files by sendfile/TransmitFile. |
 
 ### Instruments
 
 ```go
-type Counter struct{ v atomic.Int64 }         // nil-safe; Add, Inc, Load
-type Gauge   struct{ v atomic.Int64 }         // nil-safe; Set, Add, Load
-type Histogram struct{ bounds []float64; counts []atomic.Uint64; sum, total atomic.Uint64 }
+type Counter struct{ v atomic.Int64 }   // nil-safe; Add, Inc, Load
+type Gauge   struct{ v atomic.Int64 }   // nil-safe; Set, Add, Load
+type Histogram struct { bounds []float64; counts []atomic.Uint64; sum, total, max, half atomic.Uint64; mu sync.Mutex; window Window; prevMax float64 }
+var DurationBounds []float64             // 1-2-5 series, 1 µs … 3600 s (30 bounds), shared by every duration histogram
 func NewHistogram(bounds []float64) *Histogram
-func (h *Histogram) Observe(v float64)
+func (h *Histogram) Observe(v float64)   // also raises an exact atomic max
 func (h *Histogram) Snapshot() HistogramSnapshot
+func (h *Histogram) View(now time.Time) HistogramView
+
+type HistogramSnapshot struct { Bounds []float64; Counts []uint64; Sum float64; Total uint64; Max float64 }
+func (h HistogramSnapshot) Percentile(p float64) float64   // interpolates in-bucket; clamps the top bucket to Max
 ```
 
-`HistogramSnapshot` has `Bounds, Counts, Sum, Total` and `Percentile(p)`, `Max()`. `viewOf(s)` derives a `HistogramView` with `P50/P90/P95/P99/P999/Max`.
+Engine, task, and server histograms share `DurationBounds`; lock observers keep finer `lockWaitBounds` (100 ns … 100 ms).
+
+### Windows: cumulative for Prometheus, recent for people
+
+```go
+type HistogramView struct {
+    Bounds []float64; Counts []uint64; Sum float64; Total uint64; Max float64   // cumulative, exported
+    Recent RecentView                                                            // the last 30–60 s
+}
+type RecentView struct { Count uint64; P50, P90, P99, P999, Max float64 }
+type Window struct { /* two checkpoints of cumulative counts, rotated every HealthWindow/2 */ }
+func (w *Window) Recent(now time.Time, cumulative HistogramSnapshot) HistogramSnapshot
+const HealthWindow = time.Minute
+```
+
+Every snapshot percentile and max is windowed, so a spike ages out instead of pinning p99 forever; Prometheus gets raw cumulative buckets and does its own windowing. `Histogram.View` keeps a per-half max under `h.mu`; buckets-only sources (runtime GC pauses, scheduler latency) use a bare `Window`. The first read counts as a rotation, so recent counts and the recent max start together.
 
 ### Registry and Scopes
 
 ```go
-type Scope struct{ name string; mu sync.Mutex; counters, gauges, histograms map[string]*... }
-type Registry struct{ mu sync.RWMutex; cfg Config; scopes map[string]*Scope }
 func NewRegistry(cfg Config) *Registry
+func QueueScope(kind, name string) string        // "log/events", "task/events": the two kinds never share a scope
+func Labeled(name string, values ...string) string
 func (r *Registry) Scope(name string) *Scope
-func (r *Registry) Scopes() iter.Seq[*Scope]
-func (s *Scope) Counter/Gauge/Histogram(name string, ...) *...
+func (s *Scope) Counter/Gauge(name string) / Histogram(name string, bounds []float64)
 ```
 
-Scopes are named for the queue they instrument (`q.name`), plus two reserved names: `"server"` for wire-server per-op counters and `"internal"` for engine queues merged without a source-supplied kind.
+Queue scopes are keyed `kind/name`; `"server"` holds the wire server's instruments, per-op ones `Labeled` by op (and error code).
 
 ### Lock Observers (`lock.go`)
 
 ```go
 type LockViewSource interface { Name() string; LockViews() []LockView }
-type LockObserver   struct { name string; mu sync.Mutex; waits atomic.Int64; maxBits atomic.Uint64; hist *Histogram }
-type RWLockObserver struct { /* write + read halves */ }
 func NewLockObserver(name string, bounds []float64) *LockObserver
 func NewRWLockObserver(name string, bounds []float64) *RWLockObserver
 func RegisterLockObserver(src LockViewSource)
-func SnapshotLockObservers() []LockView
+type LockView struct { Name string; Waits int64; TotalWaitMs, MaxWaitMs, P99WaitMs float64 }
 ```
 
-`Lock()` uses `TryLock` on the fast path; only contended acquisitions are timed (`chargeWait`). `RWLockObserver` charges write contention and read contention separately (`name` and `name + ".read"`). `node.Node` registers `node.mu`, `engine.OffsetStore` registers `engine.offsets`, `retention.Coordinator` registers `retention.coordinator`.
+`Lock()` takes the `TryLock` fast path; only contended acquisitions are timed into one histogram, which is the whole state: `Waits` is its total, `TotalWaitMs` its sum, `MaxWaitMs`/`P99WaitMs` its recent window. `RWLockObserver` reports write and read contention apart (`name`, `name.read`). Registered: `node.mu`, `engine.offsets`, `retention.coordinator`.
 
 ### Snapshot
 
 ```go
 type Snapshot struct {
-    Disabled  bool      `json:"disabled,omitempty"`
-    Timestamp time.Time `json:"timestamp"`
-    Build     BuildView
-    Runtime   RuntimeView
-    Process   ProcessView
-    GC        GCView
-    Scheduler SchedulerView
-    Locks     LocksView
-    Session   spec.Spec `json:"session,omitzero"`
-    Storage   StorageView
+    Disabled  bool
+    Timestamp time.Time
+    Build     BuildView      // SpecVersion, GoVersion, OS, Arch
+    Runtime   RuntimeView    // Goroutines, GOMAXPROCS, GoroutineStates, Heap{Alloc,Sys,Inuse,Released,Objects,TotalAlloc}, StackBytes, MetadataBytes, UptimeSec
+    Process   ProcessView    // CPUCores (last tick), CPUSecondsUser/Sys, RSSBytes (0 = unavailable), PeakRSSBytes, Threads, OpenFDs, MaxFDs (0 = none)
+    GC        GCView         // Cycles, PauseTotalMs, CPUSeconds, NextGCBytes, MemLimitBytes, Pause{P50,P90,P99,Max}Ms over the window
+    Scheduler SchedulerView  // Latency{P50,P90,P99} over the window
+    Locks     LocksView      // GlobalWaitSec, Observers []LockView
+    Session   spec.Spec
+    Storage   StorageView    // DataDir, Queues, Segments, SizeBytes, Cache{Bytes,Limit,Hits,Misses}, WALBytes, UnflushedBytes, OffsetStoreBytes, DiskFreeBytes, DiskTotalBytes
+    Server    ServerView     // Connections, ConnectionsRejected, AuthFailures, ZeroCopyBytes, Ops []OpView{Op, Calls, Errors by code, Duration}
     Queues    []QueueView
-    Totals    TotalsView
+    RecentSec float64        // how long the Recent window actually spans
 }
-type BuildView struct{ SpecVersion uint16; GoVersion, OS, Arch string }
-type RuntimeView struct {
-    Goroutines, GOMAXPROCS int
-    GoroutineStates GoroutineStates
-    Heap            HeapView
-    Stack, Metadata MemoryClassView
-    UptimeSec       float64
-}
-type HeapView struct{ Alloc, Sys, Inuse, Idle, Released, Objects, TotalAlloc, TotalFree int64 }
-type ProcessView struct {
-    CPUPercent, CPUSecondsUser, CPUSecondsSys float64
-    RSSBytes, VSZBytes, Threads, OpenFDs      int64
-}
-type GCView struct {
-    Cycles int64; PauseTotalMs float64; NextGCBytes, MemLimitBytes int64
-    Pause PauseView
-}
-type SchedulerView struct{ Latency LatencyView }
-type LocksView   struct{ GlobalWaitSec float64; Observers []LockView }
-type StorageView struct {
-    DataDir string
-    Queues int; Segments, SizeBytes, CacheBytes, CacheLimit, CacheHits, CacheMisses int64
-    CommittedBytes, FlushedBytes, PendingBytes, OffsetStoreBytes int64
-}
+
 type QueueView struct {
     Name, Kind string
     Spec, Derived, Effective spec.Spec
     Counters   map[string]int64
     Gauges     map[string]int64
-    Rates      Rates
     Histograms map[string]HistogramView
-    Producers    ProducerView
-    Consumers    ConsumerView
-    Backpressure BackpressureView
-    Tasks        TaskView
-    Groups       []GroupView
+    Groups     []GroupView
+    WALWriter  string              // ring | iocp | pool (iow.Kind)
+    Rates      map[string]float64  // per-second increase over the last tick
+    Recent     map[string]int64    // increase over HealthWindow; counters that did not move are omitted
 }
-type Rates        struct{ AppendsPerSec, ReadsPerSec, EnqueuesPerSec, DequeuesPerSec, BytesInPerSec, BytesOutPerSec float64 }
-type TotalsView   struct{ Queues int; Messages uint64; Bytes int64 }
+func (q QueueView) Producers() ProducerView
+func (q QueueView) Consumers() ConsumerView
+func (q QueueView) Backpressure() BackpressureView
+func (q QueueView) Tasks() TaskView      // Active, InFlight, Ready, Delayed, OldestReady, DeadLetters, CheckpointLag, …
+
+type GroupView struct {
+    Name      string
+    Committed uint64        // next offset the group will read
+    Lag       uint64        // published records not committed
+    TimeLag   time.Duration // age of the record at Committed; 0 when caught up
+    Trend     GroupTrend    // keeping_up | falling_behind | stalled; empty until the window is half full
+}
 ```
 
-`Snapshot` methods: `IterQueues() iter.Seq[QueueView]`, `Queue(name) (QueueView, bool)`, `ResolveQueue(name)`, `ResolveQueues() iter.Seq[QueueView]`.
+The typed views are methods over the maps, so each reading has exactly one representation. The engine computes `TimeLag` by reading only the timestamp of the record at the committed offset (its index entry plus 8 bytes). There is no totals view: everything it held is a sum the reader can take.
+
+`Snapshot` methods: `IterQueues`, `Queue(name)`, `QueueOf(kind, name)`, `ResolveQueue(name)`, `ResolveQueues()` (effective spec derived over the session).
 
 ### Health (`state.go`)
 
 ```go
-type Health int
-const ( HealthOK Health = iota; HealthWarn; HealthCritical )
-func (h Health) String() string                          // "healthy"|"degraded"|"critical"
-func (q QueueView) IsLog/IsTask/IsInternal() bool
-func (q QueueView) Messages/SizeBytes/Segments/LastOffset/MinOffset() int64
-func (q QueueView) EffectiveSpec(session spec.Spec) spec.Spec
-func (q QueueView) MaxInFlight/MaxDeadLetters/MaxAttempts() int64
-func (q QueueView) Lease() time.Duration
-func (q QueueView) LagRatio/MaxLag() float64/uint64
-func GroupHealth(g GroupView) Health
+type Health int   // HealthOK | HealthWarn | HealthCritical → "healthy" | "degraded" | "critical"
+func GroupHealth(q QueueView, g GroupView) Health
 func QueueHealth(q QueueView) Health
-func NodeHealth(s Snapshot) Health
+func NodeHealth(s Snapshot) Health     // grades ResolveQueues, so it agrees with the rows a UI shows
+func (q QueueView) RetentionShare(g GroupView) float64   // time lag / max age, or lag / retained range under a byte bound
+func (q QueueView) LeaseUse() float64                    // recent p99 hold / lease
+func DiskUse(s StorageView) float64
 ```
 
-Queue signals: WAL channel/byte fill (≥0.5/0.9), queue-full events, retry-budget drops, blocked producers, task dead letters, task in-flight ratio (≥0.8/0.95), log group lag ratio (>0.1/>0.5). Node signals: cache fill (≥0.95), GC pause P99 (>10 ms/>50 ms), CPU percent (>80/>95). A non-finite reading reads as absent.
+| Queue signal | Warn | Critical |
+|---|---|---|
+| `wal_slots_used / wal_slots` | ≥ 0.5 | ≥ 0.9 |
+| recent `enqueue_rejections`, recent `dead_lettered`, `wal_blocked_producers` | > 0 | |
+| recent `dead_letters_dropped` (data loss), recent `corrupt_reads` (data damage) | | > 0 |
+| log: group `stalled` or `falling_behind` | any | |
+| log: group `RetentionShare` | > 0.5 | > 0.9 |
+| log: group committed below `min_offset` | | any |
+| task: `dead_letters` | > 0 | |
+| task: `active / max_in_flight` | ≥ 0.8 | ≥ 0.95 |
+| task: `oldest_ready_age` | ≥ 1 m | ≥ 10 m |
+| task: `LeaseUse` | ≥ 0.8 | |
+
+| Node signal | Warn | Critical |
+|---|---|---|
+| cache bytes / limit | ≥ 0.95 | |
+| GC pause p99 | > 10 ms | > 50 ms |
+| CPU cores / `GOMAXPROCS` | > 0.8 | > 0.95 |
+| open fds / max fds | ≥ 0.8 | ≥ 0.95 |
+| disk used / total | ≥ 0.9 | ≥ 0.95 |
+
+Group lag grades on its trend (Burrow-style), not its size, which scales with throughput; size matters only against retention. Event counters grade on `Recent`, so an event degrades its queue for one window. A zero reading is absent, never a violation, and a non-finite one reads as absent.
 
 ### Collector
 
 ```go
 type Config struct { Interval time.Duration; History int; Histograms bool; Disabled bool }
-type Collector struct { /* ... latest, history, subs, stop ... */ }
 func New(reg *Registry, cfg Config, sources ...Source) *Collector
-func (c *Collector) Start(ctx)
-func (c *Collector) Stop()
+func (c *Collector) Start(ctx) / Stop()
 func (c *Collector) Snapshot(ctx) (Snapshot, error)
 func (c *Collector) History() []Snapshot
 func (c *Collector) Subscribe() (<-chan Snapshot, func())
 ```
 
-`build(ctx)` runs every source, `mergeScopes`, `computeRates` against the previous snapshot, sorts queues by name, and totals them. `mergeGauges` routes task-scope gauges into `QueueView.Tasks` so the snapshot carries one representation of each value. Subscribers with a full buffer are dropped (`slog.Debug` once).
+Each tick builds a snapshot (sources, then `mergeScopes`), then derives:
+
+- `Rates` and `CPUCores` against the previous tick.
+- `Recent` and group trends against the oldest history entry inside `HealthWindow`.
+
+A trend needs a window of at least `HealthWindow/2`, so a fresh node never calls a group stalled for missing one tick. An on-demand `Snapshot` inherits the last tick's derived readings, so polling between ticks never shrinks a window or moves a baseline. `mergeOwned` drops instruments a queue of that kind does not carry. Subscribers with a full buffer are dropped.
 
 ### Prometheus
 
 ```go
-type EncodeOptions struct { PerQueue bool; TopNQueues int; Histograms bool }
-func Encode(w io.Writer, s Snapshot, opts EncodeOptions) error
+type CollectOptions struct { PerQueue bool; TopNQueues int; Histograms bool }
+func NewSnapshotCollector(src SnapshotSource, opts CollectOptions) *SnapshotCollector
 ```
 
-Emits Prometheus text 0.0.4. Global series (`mikyu_build_info`, `mikyu_runtime_*`, `mikyu_process_*`, `mikyu_gc_*`, `mikyu_scheduler_latency_seconds`, `mikyu_lock_*`, `mikyu_storage_*`, `mikyu_totals_*`) are always present. With `PerQueue`, each queue is rendered as labeled series (`queue="<name>"`), `TopNQueues` bounding cardinality by largest queues first. `mikyu_queue_info` carries effective config as labels; `mikyu_queue_faults_total` reports only faulted queues.
+`exposition.go` renders one `Snapshot` per scrape through an unchecked `prometheus.Collector`. Global families are always present: `mikyu_build_info`, `mikyu_runtime_*`, `mikyu_process_*` (including `max_fds` where set), `mikyu_gc_*`, `mikyu_scheduler_latency_seconds`, `mikyu_lock_*`, and `mikyu_storage_*` (including `disk_free_bytes`/`disk_total_bytes` where readable). `mikyu_server_*` appears once a wire server has served anything; an embedded node has none.
+
+With `PerQueue`, every table row becomes a `mikyu_queue_*` family labeled `queue` and `kind`. Groups carry an extra `group` label (`committed`, `lag`, `time_lag_seconds`). `TopNQueues` keeps the largest queues first.
+
+- `mikyu_queue_info` carries the effective config and `wal_writer` as labels.
+- Histograms export cumulative buckets with real `_sum`/`_count`.
+- The GC, scheduler and lock summaries carry windowed quantiles. Locks export only 0.99.
+- Sparse rows appear only while non-zero. Debug rows never appear.
+- Windowed judgments (group trend, rates, `CPUCores`) are not exported. PromQL derives them from the raw series.
+
+Labels come from a fixed allowlist (`TestExpositionLabelCardinalityIsBounded`), samples coerce NaN/±Inf to zero, and family descriptors are cached per collector.
 
 ---
 
-## 14. Errors — `internal/errs`
+## 15. Errors — `internal/errs`
 
 ```go
 type Entry struct { Sentinel error; Code byte }
@@ -1365,45 +1795,57 @@ The taxonomy test walks every source file, extracts every `Err*` sentinel declar
 
 ---
 
-## 15. Daemon — `internal/daemon`
+## 16. Daemon — `internal/daemon`
 
 ```go
-func Run(args []string) error
-func EnsureDaemonRunning(opts SpawnOptions) error
+func Run(args []string, stderr io.Writer) error   // routes run|status|stop|logs; the bare form aliases run
 func IsDaemonAlive(target string) bool
 func SendShutdownSignal(target string, sess spec.Session) error
-type SpawnOptions struct { Target, DataDir string; TLSEnabled bool; TLSCert, TLSKey, AuthMethod, AuthTokenFile, TLSClientCA string; ExtraArgs []string }
+type SpawnOptions struct { Target, DataDir string; TLSEnabled bool; TLSCert, TLSKey, AuthMethod, AuthTokenFile, TLSClientCA, EncryptionKeyFile string; ExtraArgs []string }   // bench-owned
 type enumValue struct { param spec.Param; value string; changed bool }   // flag.Value
 ```
 
-`resolveConfig` parses daemon flags and layers them over the config file and env: **CLI flags > `MIKYU_*` env > `mikyu.yaml` > compiled defaults**. Only flags explicitly set on the command line override, via `fs.Visit`. `--help` written to stdout and returned as `flag.ErrHelp`; any other input mistake written to stderr with usage text and wrapped in `ErrUsage`.
+`Run` splits the leading subcommand: `run` (the default for the bare form and any leading flag), `status`, `stop`, `logs`; an unknown word is a usage error naming the four forms. The `server` alias is retired.
 
-**Fail-closed defaults:** on a non-loopback `tcp://` target, `token` requires `--tls-enabled`, `mtls` requires `--tls-enabled` + `--tls-client-ca-file`, and `""`/`none` is refused (opt out with `--auth-method none-insecure`). Loopback, `unix://`, `pipe://` are exempt. `--auth-token` is registered for `--help` but rejects on use (argv leaks via `ps`).
+**`daemon run`** — the foreground server; Ctrl+C is the shutdown contract (first signal drains and exits, second kills). `resolveConfig` parses daemon flags and layers them over the config file and env: **CLI flags > `MIKYU_*` env > `mikyu.yaml` > compiled defaults**. Only flags explicitly set on the command line override, via `fs.Visit`. `--help` is written to stdout and returned as `flag.ErrHelp`; any other input mistake is written to stderr with usage text and wrapped in `ErrUsage`.
 
-`Run`:
+**Fail-closed defaults:** on a non-loopback `tcp://` target, `token` requires `--tls-enabled`, `mtls` requires `--tls-enabled` + `--tls-client-ca-file`, and `""`/`none` is refused (opt out with `--auth-method none-insecure`). Loopback, `unix://`, `pipe://` are exempt. `--auth-token` is registered for `--help` but rejects on use (argv leaks via `ps`); `--encryption-key` is rejected the same way — key material arrives via `--encryption-key-file`, and node open fails closed when an `encryption: aes` queue has no key file.
+
+`runDaemon`:
+
 1. `resolveConfig`.
-2. `logEffectiveConfig`.
-3. `node.Acquire` with `node.WithMetrics(node.MetricsFromSession(cfg.Server))`.
-4. Reconcile declared queues.
-5. Optional TLS wrapper, `server.NewAuthMode`, `server.New`.
-6. Optional metrics HTTP server (started before the wire server listens so a bind failure still stops `srv`).
-7. `server.ListenAndServe` in a goroutine reporting through a buffered `serveErr` channel.
-8. Block on `SIGINT`/`SIGTERM` or `serveErr`.
+2. `node.Acquire` with `node.WithMetrics(node.MetricsFromSession(cfg.Server))` and `node.WithEncryptionKeyFile(node.EncryptionKeyFileFromSession(cfg.Server))`.
+3. `setupLogging(cfg.Server, n.LogTap())` — installs the log fan-out as the slog default.
+4. `starting` line, then the config-file path when one was read.
+5. Reconcile declared queues.
+6. Optional TLS wrapper, `server.NewAuthMode`, `server.New`.
+7. Optional metrics HTTP server (started before the wire server listens so a bind failure still stops `srv`).
+8. `server.ListenAndServe` in a goroutine reporting through a buffered `serveErr` channel; `serving` line.
+9. Block on `SIGINT`/`SIGTERM` or `serveErr`; `stopped` with the uptime.
+
+**Logging.** `slog` is the only logging API in the module; `charm.land/log/v2` is the presentation, appearing only in `setupLogging`. Two charm loggers share one rendering decision — the daemon's stderr (styled only on a TTY, plain when piped) and the node's `logtap.Tap` (always plain, so wire followers receive clean lines) — wrapped in a `fanoutHandler` that delivers each record to both. The level comes from the `log_level` session parameter (`spec.Table`, enum `debug|info|warn|error`, default `info`). The catalog is lifecycle-only: `starting`, `config file`/`config bootstrapped`, one `serving` line carrying the whole effective config (the defaults JSON is a debug line), warns (ephemeral TLS cert, TLS on a non-tcp target, metrics outside the host, queue adopt/purge/correct/fault), `shutdown signal received`, `stopped by client`, `stopped uptime=…`, and teardown warns. Per-connection, per-op, and per-record events never log — metrics are the observation surface.
+
+**Client subcommands.** `clientSession(name, args, …)` resolves the session a client-side subcommand presents to an already-running daemon: **built-in defaults > `MIKYU_*` env > explicit flags > stored login credential > none**; the config file plays no part — it configures a daemon, not a client. `connect(target, sess)` dials (2 s) and completes the one `OpAuth` handshake, returning the connection for a follow-up op; `replyError` renders `OpError` frames, giving unauthorized its own hint. `internal/credentials` is the shared token store: `mikyu login` writes it, the client subcommands read it as the last layer.
+
+- **`daemon status [--json]`** — `OpAuth` + `OpList`. Alive → `serving <target> — N queues` (or a JSON view with the queue list). Dead → `no daemon serving <target> (start one with: mikyu daemon run --data-dir <dir>)`, exit 1. Unauthorized → its own actionable message.
+- **`daemon stop [--yes]`** — sends `OpShutdown` through `connect`. Confirmation follows delete/truncate: prompted on a terminal, required as `--yes` when stdin is not one; the stored credential authorizes it.
+- **`daemon logs [--follow]`** — sends `OpLogs`. Without follow, replays the ring and exits. With follow, prints live lines until the first Ctrl+C (detach only — the daemon never notices beyond a closed socket), the daemon stops, or the tap drops the follower.
+
+**Log fan-out.** `node.Node` owns a `logtap.Tap` (`logtap.DefaultCapacity` = 4096 plain-text lines, fixed constant, not a spec param). `Tap.Write` tolerates partial-line writes (bytes accumulate to the newline); `Subscribe` returns backlog and channel atomically under the ring lock, so replay and tail never gap or overlap; a follower whose 256-line buffer fills is dropped and its channel closed. The tap never backpressures the daemon.
+
+**Wire (`OpLogs = 0x0D`).** Request `u8 follow` (`protocol.EncodeLogsSubscribe`). The response is streamed frames of one rendered line each; an empty frame ends the stream. `server.handleLogs` subscribes, writes the backlog, then tails the channel until ctx done (client detach), follower drop, or daemon stop; dispatch marks it streamed.
 
 **Metrics HTTP** (`metrics_http.go`): four fixed routes.
 
 | Route | Response |
 |---|---|
-| `GET /metrics` | Prometheus text 0.0.4. Per-queue series only if `--metrics-per-queue-prometheus`. Capped at `topNQueues = 50`. Histograms only if `--metrics-histograms`. |
+| `GET /metrics` | Prometheus text via `promhttp` over the node's `SnapshotCollector`. Per-queue series only if `--metrics-per-queue-prometheus`. Capped at `topNQueues = 50`. Histograms only if `--metrics-histograms`. |
 | `GET /api/metrics` | Single JSON `metrics.Snapshot`. |
 | `GET /api/history` | `?limit=N` slices the collector's tick history, newest last. |
 | `GET /api/events` | Server-sent events, one `snapshot` event per collector tick. |
 
-**Spawning** (`EnsureDaemonRunning`) probes the target; if dead, spawns a detached copy of `os.Executable()` with `daemon` and waits up to 3 s. AuthToken is deliberately not forwardable. `Process` (`spawn.go`) exposes `PID`, `Target`, `Kill()`, `Wait()`, `Alive()`. `daemonArgs(opts)` renders session flags a spawned daemon inherits, skipping zero values; `freeLoopbackPort()` asks the kernel for a free port when none is given.
-
----
-
-## 16. Config Loader — `internal/config`
+**Spawning** (`Spawn`) is shared by the bench harness and the REPL's `daemon start`: it spawns a detached copy of `os.Executable()`, records the PID in `<dir>/.bench-runs` when the bench owns the run, and reaps it unless `--persist`. `Process` (`spawn.go`) exposes `PID`, `Target`, `Kill()`, `Wait()`, `Alive()`; `daemonArgs(opts)` renders the session flags a spawned daemon inherits, skipping zero values; `freeLoopbackPort()` asks the kernel for a free port when none is given; `WaitForAlive` polls the target. Auto-launch from `Dial` and the CLI is retired — a daemon is started only by the explicit command.
+## 17. Config Loader — `internal/config`
 
 ```go
 type Config struct {
@@ -1424,7 +1866,7 @@ The `legacyKeyPattern` matches at key position, so keys that *contain* a legacy 
 
 ---
 
-## 17. Bench Harness — `internal/bench`
+## 18. Bench Harness — `internal/bench`
 
 The bench harness measures what Mikyu does under a declared workload. It is a **client**, opening embedded nodes, spawning daemons, or dialing remotes through the public SDK. It never reaches into the engine or drivers.
 
@@ -1459,6 +1901,7 @@ type Options struct {
     Access             Access
     Target             string
     Dir                string
+    KeyFile            string
     Out                string
     RunID              string
     Persist            bool
@@ -1467,7 +1910,6 @@ type Options struct {
     Verify             bool
     Cold               bool
     CPU                int
-    Metrics            []string
     Workload           Workload
     Spec               spec.Spec
     Progress           func(ProgressEvent)
@@ -1488,8 +1930,8 @@ type Workload struct {
     MsgSize         int
     Bytes           int64
     Duration        time.Duration
-    Rate            uint64
-    RateSchedule    []RatePoint
+    Rate            uint64   // offered messages/s; 0 is closed loop unless the schedule sets a rate
+    Schedule        []Step
     Workers         int
     Batch           int
     Keys            int
@@ -1498,7 +1940,7 @@ type Workload struct {
     CrashAfterBytes int64
     Seed            uint32
 }
-type RatePoint struct { At time.Duration; Rate uint64 }
+type Step struct { At time.Duration; Key, Value string }   // Key is "rate" or a mutable spec key
 
 type Param struct {
     Key      string
@@ -1509,11 +1951,14 @@ type Param struct {
     Doc      string
     Default  string
     Apply    func(*Workload, spec.Value)
+    typeName string                              // help's <type>; empty means the spec kind
+    parse    func(string) (spec.Value, error)    // overrides the kind's parser (rate, schedule)
 }
 var Table = buildTable()
 func (p Param) AppliesTo(mode Mode) bool
 func (p Param) ScopeNames() []string
 func (p Param) Parse(text string) (spec.Value, error)
+func (p Param) TypeName() string
 func Lookup(key string) (Param, bool)
 func DefaultWorkload() Workload
 const DefaultDuration = time.Minute
@@ -1521,15 +1966,19 @@ const DefaultByteCap  = 5 << 30
 func (w *Workload) EnsureBound(mode Mode)
 func (w Workload) Validate() error
 func (w Workload) View() result.WorkloadView
+func (w Workload) OpenLoop() bool   // a rate, or a schedule that sets one
+func ParseSchedule(text string) ([]Step, error)
 ```
 
-`Table` rows in order: `kind`, `queues`, `msg_size`, `bytes`, `duration`, `rate` (produce/mix), `rate_schedule` (produce/mix), `workers`, `batch`, `keys` (produce/mix), `preload` (consume), `ack_rate` (consume/mix), `crash_after_bytes` (recovery), `seed`. Every row carries a `Doc`; name derivation is automatic (`EnvName = "MIKYU_BENCH_" + UPPER(key)`, `FlagName = key` with `_→-`). A mode-scoped row is registered on one flag set and rejected when a run sets it in another mode; `ScopeNames` is what help and the error message render.
+`Table` rows in order: `kind`, `queues`, `msg_size`, `bytes`, `duration`, `rate` (produce/mix), `schedule` (produce/consume/mix), `workers`, `batch`, `keys` (produce/mix), `preload` (consume), `ack_rate` (consume/mix), `crash_after_bytes` (recovery), `seed`. Every row carries a `Doc`; name derivation is automatic (`EnvName = "MIKYU_BENCH_" + UPPER(key)`, `FlagName = key` with `_→-`). A mode-scoped row is registered on one flag set and rejected when a run sets it in another mode; `ScopeNames` is what help and the error message render.
 
 `EnsureBound` is the fallback bound: a run that named none of bytes/duration/crash_after_bytes measures for `DefaultDuration`, and recovery is left alone because it has no measure window to fill.
 
-`Workload.Validate` enforces: known kind, positive queues/msg_size/workers/batch, non-negative keys, `keys=0` for task queues, `ack_rate ∈ [0,1]`, `rate` XOR `rate_schedule`, one bound (bytes XOR duration XOR crash_after_bytes), and a schedule anchored at 0 s with strictly rising timestamps.
+`Workload.Validate` enforces: known kind, positive queues/msg_size/workers/batch, non-negative keys, `keys=0` for task queues, `ack_rate ∈ [0,1]`, one bound (bytes XOR duration XOR crash_after_bytes), and a valid schedule.
 
-`ParseRateSchedule("0:0,30s:100k,60s:10k")` and `DecodeRateScheduleYAML` produce the same `[]RatePoint`; suffix `k`=1000, `M`=1e6, `G`=1e9, plus `1.5k` fractional rates.
+**Rate** counts messages per second, never calls: `--rate 40k` with `--batch 64` issues 625 tickets/s of 64 messages each. `parseRate` accepts `k`=1e3, `M`=1e6, `G`=1e9 and fractions (`1.5k`).
+
+**Schedule** is one timeline of steps on the measure clock: `rate=<n>` re-paces the producers, and any `LayerSpec`, `MutMutable` key (`max_flush_wait`, `max_flush_bytes`, `max_cache`, retention and task knobs) is applied to every run queue through `Client.UpdateQueue`. A create-only key (`durability`, `max_segment`, `encryption`, `compaction`, `max_payload`) is a usage error — compare it across runs instead. Steps must not go back in time; steps at one instant apply in order. The flag form is `ParseSchedule("60s:rate=150k,60s:max_flush_wait=1ms")`; a scenario's `schedule:` is a list of points (`- at: 60s` plus keys), where a point applies its `rate` first, then its keys sorted. `Run` also checks (`validateScheduledSpecs`) that every spec the schedule passes through validates, so a bad step fails before the run starts. A rate step is refused in consume mode; recovery takes no schedule.
 
 ### Phases
 
@@ -1577,21 +2026,25 @@ type runner struct {
 }
 ```
 
-`Run` validates the resolved workload and spec, opens the client (`openClient`), registers the run in `<dir>/.bench-runs` (except for remote access), creates queues, opens driver handles, opens the envelope, starts the observer, dispatches by mode, and finishes the envelope.
+`Run` validates the resolved workload and spec, opens the client (`openClient`), registers the run in `<dir>/.bench-runs` (except for remote access), creates queues, opens driver handles, opens the envelope, starts the observer, dispatches by mode, stops the schedule timeline, and finishes the envelope with each side's summary and the applied events. Steps that fell after the measured window are reported in a note.
 
-`normalizeOptions` fills defaults: mode=produce, access=embedded, out=`bench`, stderr=io.Discard, metrics=`["throughput"]`, spec merges `DefaultSpec()`, and applies `GOMAXPROCS` when `CPU>0`.
+`normalizeOptions` fills defaults: mode=produce, access=embedded, out=`bench`, stderr=io.Discard, spec merges `DefaultSpec()`, and applies `GOMAXPROCS` when `CPU>0`.
 
-`validateAccess`: embedded/daemon require `--dir`; remote requires `--target`; `--dir` and `--target` are mutually exclusive. `validateMode`: recovery refuses multi-queue and non-embedded access. `validateMetrics`: rejects a name not in `knownMetrics` (`throughput, p50, p90, p99, queue_depth, size_bytes, rss_bytes, cpu_percent`).
+`validateAccess`: embedded/daemon require `--dir`; remote requires `--target`; `--dir` and `--target` are mutually exclusive. `validateMode`: recovery refuses multi-queue, non-embedded access, and a schedule; consume refuses a rate step.
 
 `validateBound` enforces one bound: `crash_after_bytes` replaces bytes and duration; else exactly one of bytes or duration.
 
 ### Modes
 
-**`runProduce`** (`mode_produce.go`): measured window, then drain. `produce` dispatches to `closedProduceWorker` (tight loop, per-batch latency) or `openProduceWorker` (one append per scheduled ticket; records corrected and uncorrected latency). `dispatchRate` paces tickets at the offered rate, interpolating through `RateSchedule`. `appendMessages` writes seeded payloads; log queues use `AppendBatch`, task queues enqueue one at a time. `keyFor(offset, keys)` renders `key-<offset%keys>` when `keys>0`.
+**`runProduce`** (`mode_produce.go`): measured window, then drain. `produce` dispatches to `closedProduceWorker` (tight loop; latency and service time coincide) or `openProduceWorker` (one batch per pacer ticket; latency runs from the ticket's scheduled time, service time from the call's start).
 
-**`runConsume`** (`mode_consume.go`): optional `populate`, then measure, drain. `consumeLog` builds one `queueCursor` per log queue (anchored at `MinOffset`), workers `claim` exclusive ranges, `readBatch`, verify if `opts.Verify`, count bytes; a run stops on `until()` or all workers going idle. `consumeTask` dequeues with `TryDequeue` and acks or nacks based on `ackDecision(offset)` (deterministic PRNG from seed + offset and `AckRate`).
+**Pacer** (`pacer.go`): `pacer{batch; rate, interval, next, issued, started atomics}` issues one ticket per batch at `batch·1s/rate`. `setRate` changes the pace mid-run (the timeline calls it); rate 0 pauses without accruing debt, and leaving a pause restarts the clock from now. `backlog(now)` is the messages owed — issued tickets no worker has taken plus tickets already late — and feeds `send_backlog_msgs`. `run` checks the bound per ticket and closes the ticket channel on return.
 
-**`runMix`** (`mode_mix.go`): producer and consumer worker pools run concurrently against one shared bound. Both use the same `until`; the run cancels both when either finishes.
+**Timeline** (`timeline.go`): `beginMeasure` starts one goroutine that sleeps to each step's time on the measure clock and applies it (`applyStep`); each applied step becomes a `result.EventView` with its series time, how long the update took, and any error. `endMeasure` and the post-dispatch path stop it, so no step runs after the window. `appendMessages` writes seeded payloads; log queues use `AppendBatch`, task queues enqueue one at a time. `keyFor(offset, keys)` renders `key-<offset%keys>` when `keys>0`.
+
+**`runConsume`** (`mode_consume.go`): optional `populate`, then measure, drain. `consumeLog` builds one `queueCursor` per log queue (anchored at `MinOffset`, guarded by `cursorsMu`), workers `claim` exclusive ranges, `readBatch`, verify if `opts.Verify`, count bytes; a run stops on `until()` or all workers going idle. Each read's duration is the consume sample. `consumeTask` dequeues with `TryDequeue` and acks or nacks based on `ackDecision(offset)` (deterministic PRNG from seed + offset and `AckRate`); the sample is the dequeue plus its settle, excluding verification.
+
+**`runMix`** (`mode_mix.go`): producer and consumer worker pools run concurrently against one shared bound. Both use the same `until`; the run cancels both when either finishes. Mix is the only mode that records end-to-end delivery age (`r.e2e`): consume time minus the record's append timestamp (log) or the task's `ScheduledAt` on its first attempt (task).
 
 **`runRecovery`** (`mode_recovery.go`): `recoveryPopulate` writes `CrashAfterBytes` through the run's own client, `recoveryCrash` releases the client and spawns a detached child (via `spawnDetached`) writing into the same queue, kills it after `childWriteWindow = 200 ms`, then `recoveryMeasure` reopens the directory and records `TimeToOpenNS`, `TimeToFirstReadNS`, `TimeToFullRecoveryNS`. The first read is `MinOffset`+`Read` for a log queue and `TryDequeue` for a task queue; full recovery is `LastOffset` (log) or `DeadLetters` (task).
 
@@ -1606,6 +2059,7 @@ var defaultSpecRows = [][2]string{
 }
 func DefaultSpec() spec.Spec
 ```
+
 Rows are looked up in `spec.Table` and applied by `Param.Apply`; unknown or unparseable rows panic (a build-time invariant).
 
 ### Access Handles
@@ -1629,6 +2083,7 @@ func openDaemon(opts) (*accessHandle, error)
 const childEnvName = "MIKYU_BENCH_CHILD"
 func RunChild(args []string) error
 ```
+
 Invoked as `bench-child --dir <dir> --kind log|task --queue <name> --msg-size N --seed S`. Writes seeded payloads until killed. `cmd/mikyu/main.go` dispatches `bench-child` to `bench.RunChild`.
 
 `spawnDetached(args)` (per-OS in `proc_*.go`) re-executes `os.Executable()` with `MIKYU_BENCH_CHILD=1`; POSIX sets `Setsid`, Windows sets `CREATE_NO_WINDOW`. `kill(p)` sends `SIGKILL` (POSIX) or `Kill()` (Windows) and reaps. `terminatePID(pid)` sends `SIGTERM` (POSIX) or `Kill()` (Windows).
@@ -1671,17 +2126,23 @@ func (e *envelope) Finish(m *result.MetricsView, phases []result.PhaseView, abor
 
 ```go
 type observer struct {
-    client mikyu.Client; env *envelope; m *Measure; phase func() Phase
-    names []string; kind string; stderr io.Writer
-    start, lastAt time.Time; calls *Histogram
+    r *runner; env *envelope; stderr io.Writer
+    lastAt time.Time; prev storageTotals; calls Histogram
     ctx context.Context; cancel context.CancelFunc; done chan struct{}; mu sync.Mutex
 }
-func newObserver(client mikyu.Client, env *envelope, m *Measure, phase func() Phase, names []string, kind string, stderr io.Writer) *observer
-func (o *observer) Start(ctx context.Context)
+func newObserver(r *runner, env *envelope, stderr io.Writer) *observer
+func (o *observer) Start(ctx context.Context)   // takes the counter baseline the first row diffs against
 func (o *observer) Stop()
 ```
 
-`run` ticks once per second; each tick samples `client.Metrics`, computes deltas since the previous tick via `m.SnapshotSince`, and appends a `SeriesRow`. The observer's own `Metrics` call latency is recorded in `o.calls` and reported as a note on `Stop`. `systemCols` aggregates the run's queues; `hostCols` converts the current `HostStats`. The observer is skipped entirely in recovery mode and when `DisableObservation` is set.
+`run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`:
+
+- `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
+- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_unflushed_bytes`, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`records_in`/`wal_commits`), commit p99 (diffed `wal_commit_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
+- `sampleBacklog` — in runs that consume: the head minus the slowest cursor (log) or the active task count (task).
+- `sampleResources` — from the same snapshot and, under daemon or remote access, `readHostStats`: broker memory (`Heap.Sys − Heap.Released`, what the Go runtime holds, so mapped segment pages never count), and against the previous reading broker CPU cores, broker GC CPU cores, and client CPU cores. Broker deltas use the snapshot's own timestamp, so a remote host's clock never mixes with the bench's. Measure-phase rows also feed the run's `resourceMeter` peaks.
+
+The observer's own `Metrics` call latency is recorded in `o.calls` and reported as a note on `Stop`. The observer is skipped entirely in recovery mode and when `DisableObservation` is set.
 
 ### Measure — `measure.go`
 
@@ -1703,49 +2164,53 @@ func (h *Histogram) Percentile(p float64) time.Duration
 func (h *Histogram) Max() time.Duration
 func (h *Histogram) Len() int64
 func (h *Histogram) view() result.HistogramView
-func (h *Histogram) deltaView(prev *[]uint64) result.HistogramView
+func (h *Histogram) deltaView(prev *[]uint64) (result.HistogramView, int64)
+
+type track struct { h Histogram; mu sync.Mutex; prev []uint64 }   // a histogram plus its per-tick baseline
+func (t *track) record(d time.Duration)
+func (t *track) view() result.HistogramView
+func (t *track) tick() (result.HistogramView, int64)
 
 type Observation struct{ scheduled, started time.Time }
-type Measure struct {
-    corrected   *Histogram
-    uncorrected *Histogram
-    tail        *tailSamples
-    messages    atomic.Int64
-    verified    atomic.Bool
-    mu              sync.Mutex
-    prevCorrected   []uint64
-    prevUncorrected []uint64
-    prevMessages    int64
+type Measure struct {          // one side of a run: the producers or the consumers
+    latency, service track
+    tail     tailSamples
+    messages atomic.Int64
+    mu           sync.Mutex
+    prevMessages int64
 }
+type Tick struct { Messages, Samples int64; Latency, Service result.HistogramView }
 func NewMeasure() *Measure
-func (m *Measure) MarkVerified()
 func (m *Measure) Start(scheduled time.Time) Observation
-func (m *Measure) Finish(obs Observation)
-func (m *Measure) Record(latency time.Duration)
-func (m *Measure) AddMessages(n int64)
-func (m *Measure) Snapshot() result.MetricsView
-func (m *Measure) SnapshotSince(_ time.Time) result.MetricsView
+func (m *Measure) Finish(obs Observation, n int64)    // n messages moved by the call
+func (m *Measure) Record(d time.Duration, n int64)    // closed loop: latency and service coincide
+func (m *Measure) Messages() int64
+func (m *Measure) Summary(span time.Duration, msgSize int) *result.SideView
+func (m *Measure) Tick() Tick
 ```
 
 The histogram is log-linear: bucket 0 covers `[0, 1 ns)` and bucket i covers `[bounds[i-1], bounds[i])`. Bounds run from 1 ns to 1 h at a geometric ratio so relative resolution is uniform. `Record` uses `slices.BinarySearch`; `Percentile` interpolates within the bucket. The zero value works without a constructor (`sync.Once` allocates lazily).
 
-`tailSamples` keeps the largest `tailCapacity` observations in a min-heap (`tailHeap`), so `Snapshot` can report up to the top 0.1 %. `Start` returns an `Observation` capturing both scheduled and actual start; `Finish` records **corrected** latency (`now - scheduled`) and **uncorrected** (`now - started`). `SnapshotSince` returns only the observations added since the previous call by subtracting counts from a per-histogram `prev` slice, so the observer's per-tick throughput is accurate without snapshotting the full histogram.
+`tailSamples` keeps the largest `tailCapacity` observations in a min-heap (`tailHeap`), so `Snapshot` can report up to the top 0.1 %. `Start` returns an `Observation` capturing both scheduled and actual start; `Finish` records **latency** (`now - scheduled`, coordinated-omission corrected) and **service time** (`now - started`). `Tick` returns only what was recorded since the previous tick by diffing each track's counts against its `prev`, so per-second rows stay accurate without snapshotting the full histogram. The runner owns one `Measure` per side (`producers`, `consumers`) plus the mix-only `e2e` track.
 
 `TimerOverhead()` returns the measured cost of one `time.Now()` call; the bench starts this measurement in `init()` over 100,000 samples.
 
-### Host Stats
+### Resources — `resources.go`, `host*.go`
 
 ```go
-type HostStats struct { RSSBytes, VSZBytes int64; CPUPercent float64; OpenFDs, Threads int64 }
+type HostStats struct { CPUSeconds float64; PeakRSSBytes int64 }   // the bench process, cumulative
 func readHostStats() HostStats
-func cpuPercentDelta(usedNs int64) float64
+type usage struct { /* broker CPU, GC CPU, memory, peak RSS at the broker's timestamp; client CPU and peak RSS */ }
+func readUsage(snapshot mikyu.Metrics, separateClient bool) usage
+func sampleResources(row *result.SeriesRow, prev, cur usage)
+type resourceMeter struct { /* the window's edge readings and its peaks */ }
 ```
 
-`readHostStats` caches to 1 s so repeated observation does not perturb the run. Platform readers:
+The bench diffs cumulative counters itself and never consumes a rate someone else computed. `beginMeasure` and `endMeasure` each take a reading (`runner.usage`, one `Metrics` call outside the timed window), so `MetricsView.Resources` covers the measured window only — populate and drain are excluded. CPU per message divides broker CPU by messages written (produce, mix) or read (consume). The client side exists only when the bench is its own process (daemon and remote access); an embedded run adds a note that broker resources include the load generator.
 
-- **Linux** (`host_linux.go`): `getrusage` for RSS and CPU; `/proc/self/stat` for VSZ; `/proc/self/status` for threads; `/proc/self/fd` for FDs. `dropCache(dir)` fadvises every file under `dir` with `FADV_DONTNEED`, then re-reads the largest to force major faults; verifies the fault count grew.
-- **Darwin** (`host_darwin.go`): `getrusage` for RSS and CPU; `/dev/fd` for FDs. `dropCache` cannot evict the page cache; returns false.
-- **Windows** (`host_windows.go`): `GetProcessMemoryInfo`, `GetProcessTimes`, `GetProcessHandleCount`, `CreateToolhelp32Snapshot`+`Thread32*` for threads cached 5 s. `dropCache` returns false.
+- **Linux** (`host_linux.go`, `host_posix.go`): `getrusage` for CPU and peak RSS. `dropCache(dir)` fadvises every file under `dir` with `FADV_DONTNEED`, then re-reads the largest to force major faults; verifies the fault count grew.
+- **Darwin** (`host_darwin.go`, `host_posix.go`): `getrusage` for CPU and peak RSS. `dropCache` cannot evict the page cache; returns false.
+- **Windows** (`host_windows.go`): `GetProcessTimes` for CPU, `GetProcessMemoryInfo` for the peak working set. `dropCache` returns false.
 - **Fallback** (`host_other.go`): all zeros.
 
 ### Payload Seeding and Verification
@@ -1798,13 +2263,15 @@ type Result struct {
     Environment  EnvironmentView
     Phases       []PhaseView
     Metrics      *MetricsView
+    Events       []EventView   // schedule steps as applied
     Notes        []string
 }
 type WorkloadView struct {
-    Kind, Duration, RateSchedule...
+    Kind, Duration...; Schedule []StepView
     Queues, MsgSize, Bytes, Rate, Workers, Batch, Keys, Preload, AckRate, CrashAfter, Seed...
 }
-type RatePoint struct{ At string; Rate uint64 }
+type StepView  struct{ At, Key, Value string }
+type EventView struct{ T float64; At, Key, Value string; TookNS int64; Error string }   // T is on the series clock
 type EnvironmentView struct {
     Host, OS, Arch, Kernel, Filesystem, GoVersion string
     SpecVersion uint16; BenchVersion int; GitSHA string
@@ -1814,17 +2281,26 @@ type EnvironmentView struct {
 }
 type PhaseView struct{ Name, Duration string; Bytes int64 }
 type MetricsView struct {
-    ThroughputMsgs, ThroughputBytes float64
-    LatencyCorrected, LatencyUncorrected HistogramView
-    TailSamplesNS []int64
-    Verified bool; BoundFired string; Messages int64
+    Producers, Consumers *SideView        // nil for a side the mode does not drive
+    EndToEnd             *HistogramView   // delivery age, mix runs only
+    Verified bool; BoundFired string
     Recovery *RecoveryMetrics
+    Resources *ResourcesView              // the measured window's cost; nil for recovery
+}
+type ResourcesView struct { Broker BrokerResources; Client *ClientResources }   // Client nil under embedded access
+type BrokerResources struct { CPUCoresMean, CPUCoresPeak, CPUNSPerMsg, GCCPUShare float64; MemPeakBytes, PeakRSSBytes int64 }
+type ClientResources struct { CPUCoresMean, CPUCoresPeak float64; PeakRSSBytes int64 }
+type SideView struct {
+    Messages int64
+    ThroughputMsgs, ThroughputBytes float64
+    Latency, Service HistogramView
+    TailSamplesNS []int64
 }
 type RecoveryMetrics struct{ TimeToOpenNS, TimeToFirstReadNS, TimeToFullRecoveryNS int64 }
 type HistogramView struct{ P50, P90, P95, P99, P999, Max int64 }
 ```
 
-Files: `result.json` (JSON document, `DisallowUnknownFields`, version-checked) and `series.csv` (fixed 19-column header).
+Files: `result.json` (JSON document, `DisallowUnknownFields`, version-checked) and `series.csv` (header from the column table; a header from another build is `ErrEnvelopeVersion`).
 
 ```go
 func ReadResult(dir string) (Result, error)
@@ -1835,16 +2311,26 @@ type SeriesWriter struct { file *os.File; row []byte }
 func OpenSeries(dir string) (*SeriesWriter, error)
 func (w *SeriesWriter) Append(r SeriesRow) error
 func (w *SeriesWriter) Close() error
-const CurrentVersion = 1
+const CurrentVersion = 4
+
+type Column int                       // ColOfferedRate … ColCfgMaxCache, in CSV order
+type ColumnSpec struct{ Key string; Unit Unit; Doc string }
+var Columns [numColumns]ColumnSpec    // the one table header, writer, reader, and plot share
+func LookupColumn(key string) (Column, bool)
+func ColumnKeys() []string
+type SeriesRow struct{ T float64; Phase string; values [numColumns]float64 }
+func NewRow(t float64, phase string) SeriesRow   // every reading starts absent (NaN)
+func (r *SeriesRow) Set(c Column, v float64)     // ±Inf is stored as absent
+func (r SeriesRow) Get(c Column) (float64, bool)
 ```
 
-Series layout (`seriesHeader`): `t, phase, client_*, system_*, host_*` in this fixed order. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
+Series layout: `t, phase`, then `Columns` in order — offered load (`offered_msgs_per_sec`, `send_backlog_msgs`), the produce side (`produce_msgs_per_sec`, `produce_samples`, `produce_p50_ns`, `produce_p99_ns`, `produce_max_ns`, `produce_service_p99_ns`), the consume side (`consume_msgs_per_sec`, `consume_samples`, `consume_p50_ns`, `consume_p99_ns`), delivery (`e2e_p50_ns`, `e2e_p99_ns`), queue state (`queue_backlog`, `stored_bytes`, `cache_hit_ratio`), the WAL (`wal_commits_per_sec`, `wal_commit_records`, `wal_commit_p99_ns`, `wal_block_events_per_sec`, `wal_unflushed_bytes`), processes (`broker_cpu_cores`, `broker_gc_cpu_cores`, `broker_mem_bytes`, `client_cpu_cores` — CPU in cores, CPU-seconds per wall second), and the effective config (`cfg_max_flush_wait_ns`, `cfg_max_flush_bytes`, `cfg_max_cache`). Every column is a per-second reading, never a running total; an absent reading is an empty cell, distinct from zero. The client column is absent under embedded access, where the bench is the broker. Integral units (count, ns, bytes) are written as integers, the rest with three decimals. `WriteResult` writes to `.result.json.tmp`, fsyncs, renames, fsyncs the directory. `SeriesWriter.Append` builds the row into a reused buffer and issues one unbuffered write per row, so a killed run loses nothing already flushed.
 
 Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 
 ---
 
-## 18. User Surface — `internal/ui`
+## 19. User Surface — `internal/ui`
 
 ### Presentation Layers
 
@@ -1861,7 +2347,7 @@ Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 |---|---|
 | Log | `list`, `create`, `update`, `describe`, `delete`, `append`, `read`, `tail`, `truncate` |
 | Task | `enqueue`, `dequeue`, `ack`, `nack`, `extend`, `dlq`, `dlq-ack`, `archive` |
-| Admin | `metrics`, `shutdown`, `login`, `logout` |
+| Admin | `metrics`, `login`, `logout` |
 | Bench | `bench`, `bench run`, `bench show`, `bench compare`, `bench plot` |
 | Session (REPL only) | `help`, `use`, `exit` |
 
@@ -1874,14 +2360,14 @@ Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 - **Log:** `GetTerminalWidth`, `FormatSingleLinePayload`, `ResolvePayload`, `Append`, `Read`, `Tail`, `Truncate`.
 - **Queue:** `List`, `KindFromName`, `Create`, `Update`, `Describe`, `TightensRetention`, `Delete`.
 - **Task:** `Enqueue`, `Dequeue`, `TaskAck/Nack/Extend/DeadLetters/AckDeadLetter/Archive`, `Record`, `ParseTaskRef`, `FormatTaskRecord(s)`.
-- **Admin:** `Metrics`, `Shutdown`.
+- **Admin:** `Metrics`.
 - **Auth:** `CredentialsPath`, `LoadToken`, `SaveToken`, `DeleteToken`, `Logout`, `Login`, `LoginWithToken`.
 - **Flags:** `Global`, `SessionFlags`, `ParseGlobal`, `SpecOption`, `OpenClient`, `NewFlagSet`, `QueueFlagSet`, `QueuePatchFlagSet`, `EnqueueFlagSet`, `NackFlagSet`, `ParseAnywhere`, `HasHelpFlag`.
 - **Help:** `RenderOptions`, `WriteIndex`, `WriteVerb`, `collectSpecRows`, `writeFlagGroups`, `defaultString`, `humanBytes`, `formatArgsStyled`, `wrapParagraphs`.
 - **Metrics:** `MetricsOptions`, `MetricsFlagSet`, `RunMetrics`, `presentation`, `renderFrame`, `watchMetrics`, `watchInterval`, `watchModeFor`.
-- **Bench:** `runDir`, `BenchArgs`, `BenchFlagSet`, `PlotFlagSet`, `RunBench`, `Present`, `ShowRun`, `CompareRuns`, `PlotRun`, `resolveBench`, `resolveMode`, `applyBenchEnv`, `checkModeScope`, `dirOrDefault`, `scenarioDoc`, `readScenario`, `applyScenario`, `modeScopeDoc`, `workloadValue`, `modeValue`, `accessValue`, `benchPresentation`, `splitCSV`, `benchProgress`.
+- **Bench:** `runDir`, `BenchArgs`, `BenchFlagSet`, `PlotFlagSet`, `RunBench`, `Present`, `ShowRun`, `CompareRuns`, `PlotRun`, `resolveBench`, `resolveMode`, `applyBenchEnv`, `checkModeScope`, `dirOrDefault`, `scenarioDoc`, `readScenario`, `applyScenario`, `modeScopeDoc`, `workloadValue`, `modeValue`, `accessValue`, `benchPresentation`, `splitCSV`, `benchProgress`. The run's key file layers as the session's `--encryption-key-file` < `MIKYU_ENCRYPTION_KEY_FILE` < `--encryption-key-file` on the run; `openClient` passes it to `mikyu.Open` (embedded) and the spawned daemon (daemon access), and `OpenClient` does the same for embedded CLI sessions.
 
-`command.SpecOption(spec.Spec)` is the single bridge handing a fully-built spec to the SDK. `command.OpenClient(sess)` returns an embedded client if `--dir`, otherwise ensures the daemon is running and dials.
+`command.SpecOption(spec.Spec)` is the single bridge handing a fully-built spec to the SDK. `command.OpenClient(sess)` returns an embedded client if `--dir`, otherwise probes the target and dials a running daemon, failing fast with a `mikyu daemon run` hint when nothing is serving.
 
 `command.RunBench` resolves a run in one place: the mode is `--mode` over the scenario's `mode:` over `bench.DefaultMode`, and every workload value layers as built-in default < `MIKYU_BENCH_*` < `--file` scenario < flags. A workload flag the resolved mode never reads is a usage error rather than a silently ignored argument. A bare `bench run` needs no flags: `dirOrDefault` puts it in `./mikyu-bench` and `Workload.EnsureBound` measures it for `bench.DefaultDuration`.
 
@@ -1893,11 +2379,11 @@ Sentinels: `ErrNotARun`, `ErrEnvelopeVersion`, `ErrCompareMismatch`.
 
 `App{Stdin, Stdout, Stderr, Confirm}`. `Run(target, args)` parses global flags via `command.ParseGlobal`, looks up the verb, optionally prints per-verb help from `command.WriteVerb`, opens the client via `command.OpenClient`, and dispatches through `handlers`. Exit codes from `cmd/mikyu`: `0` success, `1` general error, `2` usage error via `daemon.ErrUsage` or `bench.ErrUsage`, `3` payload verification failure. `emitTask`/`emitTasks` write a card on a terminal and JSON otherwise, so `dequeue --json` feeds `ack`/`nack`/`extend`. Bench verbs (`cli/bench.go`) skip `OpenClient` because `bench` verbs are `Local: true`.
 
-### REPL (`repl/repl.go`, `repl/task.go`, `repl/bench.go`)
+### REPL (`repl/repl.go`, `repl/session.go`, `repl/task.go`, `repl/bench.go`)
 
 ```go
 type replSession struct {
-    client  mikyu.Client
+    conn    mikyu.Client
     target, dir string
     session spec.Session
     ctx     context.Context
@@ -1911,13 +2397,13 @@ type replSession struct {
 }
 ```
 
-`RunREPL(target, args)` parses session flags, opens the client via `command.OpenClient`, prints the banner (`PrintBanner`), and loops on `dispatch(line)`. `dispatch` maps the first token:
+`RunREPL(target, args)` parses session flags, prints the banner (`PrintBanner`), and loops on `dispatch(line)`. The client connects **lazily**: `client()` opens on first use — embedded when a data dir is set, remote otherwise — and a failed connection is retried on the next command, so the bare binary opens into a working prompt with no daemon running (double-click launches a REPL). `dispatch` maps the first token:
 
-- **Session commands:** `use`, `help`, `exit`/`quit`.
+- **Session commands:** `use`, `help`, `exit`/`quit`, plus the connection commands `open <dir>` (attach in-process, the way `mikyu.Open` does — queue verbs then run against the SDK in this process), `close` (detach), and `daemon start [--dir <dir>] [daemon flags...]` (spawn a detached daemon via `daemon.Spawn`, wait for it to accept connections; `--dir` defaults to the directory the REPL was launched from, and extra flags pass through), `daemon status|stop|logs` (delegate to `daemon.RunClientSub` with this session's target and credential; `daemon run` is refused with a `daemon start` hint).
 - **Every verb from `command.Verbs`** (via `replHandlers`).
 - **Retired names** (`produce`, `publish`, `pop`, `stats`, `info`) are explicitly unreachable.
 
-`handleUse` sets `activeQueue` and `activeKind`. `kindOf(name)` consults `activeKind` when the name matches, else lists queues. Handlers that are kind-specific reject the wrong kind up front. `renderTaskCard`/`renderDeadLetterCard` produce bordered output; `formatRecord` uses terminal-width-aware payload formatting. `handleBenchShow` / `Compare` / `Plot` remember `lastBenchRun` so a subsequent call can default to it. `handleBenchRun` installs a `signal.NotifyContext` for Ctrl+C and delegates to `command.RunBench`.
+`handleUse` sets `activeQueue` and `activeKind`. `kindOf(name)` consults `activeKind` when the name matches, else lists queues. Every queue verb goes through `client()`; a dead target renders the REPL's own hint (`daemon start` or `open <dir>`) instead of the CLI's `mikyu daemon run` hint. Handlers that are kind-specific reject the wrong kind up front. `renderTaskCard`/`renderDeadLetterCard` produce bordered output; `formatRecord` uses terminal-width-aware payload formatting. `handleBenchShow` / `Compare` / `Plot` remember `lastBenchRun` so a subsequent call can default to it. `handleBenchRun` installs a `signal.NotifyContext` for Ctrl+C and delegates to `command.RunBench`. The banner names the embedded data dir or a live daemon and stays silent when disconnected; the `try:` example is `daemon start` in the disconnected state, and the session commands appear under `help`.
 
 ### Entrypoint (`cmd/mikyu/main.go`)
 
@@ -1949,7 +2435,7 @@ func exitCode(err error) int {
 
 ---
 
-## 19. Concurrency & Locking — At a Glance
+## 20. Concurrency & Locking — At a Glance
 
 | Structure | Lock | Protects | Notes |
 |---|---|---|---|
@@ -1959,6 +2445,12 @@ func exitCode(err error) int {
 | `engine.ringCache.mu` (Mutex) | `Put`, `Evict*`, `SetMaxBytes`, `curBytes`, `head` | `Get` is lock-free; slot matches offset and has non-zero timestamp. |
 | `engine.segment.mapMu` (RWMutex) | `mmapData`, `idxMMap`, `sendFile` | `views()` readers copy out under RLock; `enableMMap`/`unmap`/`sendFD` take the write lock. |
 | `engine.segment.sendMu` (Mutex) | zero-copy send position | Serializes `Seek + CopyN` pairs on the same file handle. |
+| `iow.order.mu` (Mutex + cond) | `reserved`, `delivered`, `pending` | `reserve`/`settle`/`pump`/`waitDrained`. `pump` invokes a callback before advancing the frontier. |
+| `iow.pool.mu` (Mutex + cond) | `err`, `closed`, `submitted`, `submitWG` | `Write` takes a slot and submits; `Close` waits for accepted batches, drains, fsyncs, closes. |
+| `iow.ring.submitMu` (Mutex) | SQ ring writes | Concurrent producers never interleave their SQE writes. |
+| `iow.ringHandle.mu` (Mutex + cond) | per-tag outstanding count, error, callback | Waits on the cond var; the reaper broadcasts on completion. |
+| `iow.iocpPort.mu` (Mutex) | `inflight`, `writers`, `keys` | Operation rooting and handle registry. |
+| `iow.iocpBatch.mu` (Mutex) | `writes`, `err`, `settled` | Moves the batch toward completion; settles exactly once. |
 | `logqueue.queue.mu` (RWMutex) | `groups` map | Group creation under write lock; reads under read lock. |
 | `taskqueue.queue.mu` (Mutex) | `active`, `dlq`, `dlqUncheckpointed`, `schedule`, `scanNext`, `checkpointOffset`, `dirty`, `notify`, `closing`/`closed` | Every state mutation in one critical section; metric counters bumped inside it. |
 | `retention.Coordinator.mu` (`metrics.RWLockObserver`) + `Target.mu` | targets map; each target's policy + driver | `ReconcileAt` holds target lock while reading policy and calling driver floor. |
@@ -1967,11 +2459,14 @@ func exitCode(err error) int {
 | `server.Server.mu` (Mutex) | `listener`, `stopCh`/`doneCh` | `Stop` idempotent. |
 | `server.serveConn` | none | One reader goroutine, one dispatcher goroutine; reader closes `reqCh` when the connection dies. |
 | `client.remoteClient.connSem` (`chan struct{}`) | connection slot budget | `discard` releases the slot; `release` returns to pool or closes. |
-| `bench.Measure.mu` (Mutex) | `prevCorrected`, `prevUncorrected`, `prevMessages` | Only `SnapshotSince` takes it; `Histogram` handles its own per-count atomics. |
+| `bench.Measure.mu` / `bench.track.mu` (Mutex) | `prevMessages`; each track's `prev` counts | Only `Tick` takes them; `Histogram` handles its own per-count atomics. |
+| `bench.pacer` (atomics) | `rate`, `interval`, `next`, `issued`, `started` | `run` advances `next` by CAS; `setRate` may race it from the timeline without a lock. |
+| `bench.timeline.mu` (Mutex) | `events`, `skipped` | The timeline goroutine appends; `Stop` cancels, waits, and copies. |
+| `bench.runner.cursorsMu` (Mutex) | `cursors` | Lazy cursor construction; the observer reads the slowest position under it. |
 | `bench.Histogram.once` / `counts[i]` atomics | bucket counters, `sum`, `total` | One `sync.Once` allocates the count slice; each `Record` uses `atomic.Uint64.Add`. |
 | `bench.tailSamples.mu` (Mutex) | `tailHeap.items` | `Record` pushes or replaces the minimum. |
 | `bench.observer.mu` (Mutex) | `cancel`, `done` | Only `Start`/`Stop` use it; the tick goroutine is otherwise single-writer. |
-| `bench.hostCache.mu` / `cpuBaseline.mu` | cached `HostStats`, previous CPU reading | 1 s cache; CPU delta uses a mutex-guarded baseline. |
+| `bench.resourceMeter.mu` (Mutex) | window edge readings, peaks | The mode goroutine sets the edges; the observer folds measure-phase rows into the peaks. |
 | `bench.result.SeriesWriter` | none (single writer) | One append per row, unbuffered; a killed run leaves only complete rows. |
 | `bench.runs` file | none (temp + rename) | Last writer wins; `acquire` and `release` are the only writers. |
 | `bench.lifecycle.lastRunID` (atomic.Int64) | monotonic run-ID allocation | `CompareAndSwap` loop survives a coarse clock. |
@@ -1979,6 +2474,7 @@ func exitCode(err error) int {
 ### Durability Sites
 
 `syncData` called by the WAL flusher on every batch (`durability: sync`) and by `segment.Close` when truncating an active segment. `syncDir` called:
+
 1. When a new segment file is created.
 2. When `OffsetStore.compactLocked` renames the temp file.
 3. When `node.saveRegistry` renames `queues.json.tmp`.
@@ -1989,23 +2485,27 @@ func exitCode(err error) int {
 
 ---
 
-## 20. Testing & Enforcement
+## 21. Testing & Enforcement
 
 - `go test ./...` with `goleak.VerifyTestMain` in every package that owns goroutines.
 - `testing/synctest` bubbles for time-dependent behavior (WAL wake tokens, task lease expiry, metrics tickers, retention age floors).
 - `enginetest.MemStorage` provides an in-memory `engine.Storage` for driver tests with a deterministic clock.
-- Test hooks: `engine.SyncDirHook`, `engine.writerHook`, `engine.writeAtHook`, `engine.indexWriteHook`, `engine.batchReadAtHook`, `server.sendfileHook`, `config.executablePath`, `client.SessionConfig.testFrameSent`, `daemon.daemonHelperEnv`, `bench.childEnvName`, `bench.raceEnabled`.
+- Test hooks: `engine.SyncDirHook`, `engine.writerHook`, `engine.writeAtHook`, `engine.indexWriteHook`, `engine.batchReadAtHook`, `server.sendfileHook`, `config.executablePath`, `client.SessionConfig.testFrameSent`, `daemon.daemonHelperEnv`, `daemon.confirmStop`, `credentials.userConfigDir`, `bench.childEnvName`, `bench.raceEnabled`, `iow`'s `writeAt`/`syncData` stubs.
+- Daemon and log-surface tests: subcommand routing (`TestSplitSubcommand`, `TestRunRejectsUnknownSubcommand`), live `status`/`stop`/`logs` against an in-process daemon (auth precedence, dead targets, `--yes` gating, detach on daemon stop), `clientSession` layering (env, flags, stored credential), logtap (`TestRingReplaysOldestFirstAndEvicts`, `TestSubscribeReplaysWithoutGapOrOverlap`, `TestSlowFollowerIsDropped`), fan-out (`TestSetupLoggingFansOutToTap`, `TestSetupLoggingRespectsLevel`), and the wire handler (`TestHandleLogsReplaysTheRing`, `TestHandleLogsFollowsUntilDetach`, `TestHandleLogsEndsWhenTheFollowerFallsBehind`).
 - `internal/audit`:
   - `TestNoLegacyNames` scans every non-test Go file for banned identifiers (with whitelisting for the SDK surface and selector/method positions).
   - `TestInternalCommentStyle` enforces at-most-one-line doc comments on internal packages and exported symbols (root `mikyu` is exempt).
+- Root `mikyu` gates (`surface_test.go`): `TestNamingLaw` bans retired vocabulary on the public interfaces, `TestNoIDSiblings` forbids ID-suffixed method pairs, `TestNoCloseOnDrivers` keeps `Close` off the queue handles, `TestSurfaceNoInfo`/`TestMetricsIsOnlyStatsSurface` keep `Metrics` the only observation surface, and `TestSentinelUniqueness` pins the exported error set.
+- `doc_test.go` (`TestEveryExportHasDoc`) requires every exported type, function, interface method, and struct field in the root package to carry godoc; `example_test.go` Examples are output-verified; `api_test.go` covers the designed surface (get-or-create, resolve parity across transports, sealed `Ref`, blocking `Dequeue`, handle stability, the typed layer).
 - `TestParityEveryOp`, `TestParityEveryError`, `TestParityMixedKinds`, `TestSchemaOverWire` require embedded and remote surfaces to agree field for field.
 - `TestErrorTaxonomyTotal` requires every declared sentinel to be mapped or explicitly off-wire; every wire code to have a sentinel.
 - `TestEverySpecParamHasDoc` (`ui/command/help_test.go`) requires every `spec.Table` row to carry a `Doc`.
 - `TestSpecTagsIdentical` and `TestTableMatches{Spec,Session}Fields` require the table, struct, and wire/YAML codec to agree field for field.
-- `TestPrometheusCoversSnapshot` requires every `Snapshot` leaf to be exported or explicitly skipped with a reason.
+- `TestExpositionCoversSnapshot` requires every `Snapshot` leaf to be exported or explicitly skipped with a reason.
+- `TestExpositionLintFullSurface` runs promlint over every emitted family, including unknown-key fallbacks; `TestExpositionLabelCardinalityIsBounded` holds every series label to a fixed allowlist; `BenchmarkSnapshotCollectorScrape`/`Gather` guard the exposition path's cost.
 - `cmd/mikyu/main_test.go` covers the exit-code contract (0/1/2/3).
 - Engine-specific perf tests:
-- `TestWALByteBackpressure`, `TestWALAsyncBatchWrites`, `TestWALAsyncBatchIndexWrites`, `TestOverlappedSingleSyscall`,
+  - `TestWALByteBackpressure`, `TestWALAsyncBatchWrites`, `TestWALAsyncBatchIndexWrites`, `TestOverlappedSingleSyscall`,
     `TestCommitSyncBatchesIndexWrites`, `TestWALWakeTokenLossRace` (synctest), `TestConcurrentWritesDoNotInterleave`,
     `TestRollDeclinesWhenTheSegmentHasRoom`.
   - `TestAppendBatchDoesNotHoldLockOnChannelBlock`, `TestAppendBatchRollbackOnCtxCancel`, `TestAppendBatchPreservesOffsetsUnderContention`.
@@ -2015,14 +2515,25 @@ func exitCode(err error) int {
   - `TestEncodeBufferReused`, `TestPooledRecordsRoundTrip`.
   - `TestCacheGatedOnFirstRead`, `TestCachePayloadAliasesEncodedRecord`.
   - `TestStreamRecordSpansMatchesWriteRecordList`, `TestFetchOverTCPPrefersSendfile`.
+  - Encryption: `keys_test.go` (key-file parsing, rotation, wrap/unwrap AAD binding, key-store mint/rotate/reopen, foreign-queue and wrong-master rejection), `encrypt_test.go` (`TestEncryptedQueueRoundTrip` incl. plaintext-absent-from-disk, async cache serves plaintext, `TestEncryptedAppendLimit`, `TestEncryptedQueueDeclinesSpans`, `TestEncryptedQueueWithoutKeys`), and `internal/node/encryption_test.go` (embedded end-to-end for log + task queues across restart, fail-closed without keys, pool key-file mismatch).
+- iow-specific tests:
+  - `TestWriterDeliversDoneInSubmissionOrder`, `TestWriterWritesEveryBufferOfABatch`, `TestWriterRejectsWorkAfterClose`, `TestWriterRejectsCancelledContext`, `TestWriterFiresDoneOnceForEveryAcceptedBatch`, `TestParityEveryImplementation` (runs against every implementation the host can run: pool, ring on Linux, IOCP on Windows).
+  - `TestOrderedDelivery`, `TestBoundedSubmissionBlocksAndCancels`, `TestFailurePropagation`, `TestWriteErrorEntersFailedState`, `TestCloseDuringFlight`, `TestCloseIsIdempotent`, `TestDataSyncBoundary`, `TestSyncFailsAfterBatchError`, `TestSyncWaitsForInFlightWrites`, `TestDoneMaySubmitAnotherBatch`.
+  - `iow`'s `TestMain` ignores the process-wide ring/iocp reapers by design (they outlive the test binary).
 - Bench tests:
-  - `internal/bench/table_test.go`, `bench_test.go`, `measure_test.go`, `verify_test.go`, `access_test.go`, `mode_*_test.go`, `lifecycle_test.go`, `defaults_test.go`, `host_test.go`, `cache_test.go`, `metrics_test.go`, `observe_test.go`, `phases_test.go`.
+  - `internal/bench/table_test.go`, `bench_test.go`, `measure_test.go`, `verify_test.go`, `access_test.go`, `mode_*_test.go`, `lifecycle_test.go`, `defaults_test.go`, `host_test.go`, `cache_test.go`, `observe_test.go`, `phases_test.go`, `pacer_test.go`, `schedule_test.go`.
   - `internal/bench/result/result_test.go`.
   - `internal/node/bench_test.go`, `internal/engine/stress_bench_test.go`, `internal/queue/taskqueue/bench_test.go` — build-tagged `bench`.
 
+### Commits
+
+- One line, `[tag] scope: phrase` — e.g. `[fix] iow: retire the io_uring ring after a failed submission`. Tags: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style`. No body.
+- No co-author or AI-attribution trailers (`Co-Authored-By: Claude …` or similar).
+- Split work into commits that each build and pass tests; keep a change that cascades through packages in one commit rather than leaving broken intermediates.
+
 ---
 
-## 21. Design Decision Log (short)
+## 22. Design Decision Log
 
 | Decision | Rationale |
 |---|---|
@@ -2046,20 +2557,49 @@ func exitCode(err error) int {
 | Bench is a client, not a driver | The harness opens clients through the public SDK only; no engine/driver code path is bench-specific. |
 | Bench payloads are a function of `(seed, offset)` | A consumer can verify every record byte for byte without a side channel. |
 | Bench histograms are log-linear | Uniform relative resolution from 1 ns to 1 h in one 10,000-bucket slice; no per-call heap allocation. |
-| Two latency histograms per run | Open-loop runs report both corrected (`now - scheduled`) and uncorrected (`now - started`) latencies. |
+| Resources in cores, from counters the bench diffs | CPU-seconds per wall second means the same on every machine; diffing cumulative counters at known instants gives exact windows, where a percent someone else computed has an unknown one. Memory is what the Go runtime holds, identical on every OS and blind to mapped segment pages, which RSS counts though they are reclaimable cache. |
+| Two latency histograms per side | Open-loop runs report latency from the scheduled send (`now - scheduled`) and service time from the actual call (`now - started`); producers and consumers are measured apart, so a mix run never blends them. |
+| Rate is messages per second | A ticket is one batch, paced at `batch/rate`; batching changes how often a worker calls, never the offered load. |
+| One schedule for rate and knobs | Load steps and mutable queue-parameter steps share one timeline, applied through `UpdateQueue` and recorded as events on the series clock, so a chart can mark exactly when each change landed. Create-only keys are compared across runs, not mid-run. |
+| Series columns come from one table | `result.Columns` drives the header, writer, reader, and `bench plot`; absent readings are empty cells so "no samples" is never charted as zero. |
 | Tail samples in a bounded min-heap | Retains the largest observations without growing memory across a long run. |
-| `SnapshotSince` diffs counts | Per-tick throughput is accurate without snapshotting the whole histogram. |
+| `Tick` diffs counts | Per-tick throughput and percentiles are accurate without snapshotting the whole histogram. |
 | Envelope is written incrementally, atomically | `series.csv` is append-only, one syscall per row; `result.json` is replaced by rename so a killed run remains readable. |
 | `.bench-runs` is the run ownership record | A subsequent run clears stale queues and daemons deterministically, without touching the engine lock. |
 | Recovery mode spawns a detached child | The parent can kill mid-write without terminating the harness itself; `MIKYU_BENCH_CHILD` marks the child. |
 | `raceEnabled` build tag | Timing-sensitive tests (verify overhead) are skipped under the race detector. |
 | Bench modes are a `--mode` flag, not verbs | One run page covers all four modes, the mode default stays visible in help, and the retired-vocabulary rule applies to every verb path. |
-| **Cache slot is `atomic.Pointer[Record]` (seqlock-style)** | Readers never take `ringCache.mu`, so cached reads are ~10 ns; a torn reader sees either a valid record or a miss, never partially-cleared bytes. |
-| **Async commits reserve segment space under the queue lock, then push with the lock released** | A full `asyncChan` must not stall other producers or hold `q.mu`; the reservation FIFO keeps segment end and `publishedOffset` monotonic without blocking writers. |
-| **`writeRun` coalesces same-segment async entries into one log write and one index write batch** | Turns per-record syscalls into per-run syscalls, cutting flush syscall count by the batch size. |
-| **Sync commit batches index writes via `writeIndexBatchAt`** | A 1000-record sync batch writes ~1 index syscall instead of 1000. |
+| Auto-start is retired; `mikyu daemon run` is the only launcher | A daemon that appears out of nowhere is unobservable; explicit start puts its log in the operator's terminal and makes ownership unambiguous. `Dial` and the CLI only ever attach to a running daemon. |
+| `slog` is the API, charm.land/log is the presentation | Library layers must not bind to a presentation package; the handler swap stays a one-line change at the daemon wiring point. |
+| Lifecycle-only logging | High-frequency observability belongs to the metrics snapshot; a log that duplicates gauges is noise. The catalog is starting/config/serving/warn/stop, nothing per-connection or per-record. |
+| Logs replay through a wire ring, not files | The log must follow the daemon, not its host filesystem; a bounded ring makes reconnect = reattach, and `2>>` redirection keeps persistence a shell concern. |
+| `daemon stop` replaces the `shutdown` verb | Stopping is daemon management, not a queue client verb; one command family owns the daemon lifecycle. |
+| **`iow.Writer` owns ordered completion** | The WAL advances a byte watermark without a reorder buffer; every platform implementation (`pool`, `ring`, `iocp`) delivers through the same `order` layer. |
+| **`iow.New` picks the writer** | The WAL never branches on platform; `New` returns the ring on Linux, the port under `Buffered` on Windows, the pool everywhere. `MIKYU_FORCE_SYSCALL_WAL` overrides both. |
+| **`iow.pool` uses `GOMAXPROCS` workers** | Under `Buffered` concurrency scales; under `DataSync` `iow.New` requests one worker because the kernel serializes fsyncs per file. |
+| **`iow.ring` gates on kernel version from `/proc/sys/kernel/osrelease`** | Splitting on `.` and comparing major/minor handles 3-component releases like `5.15.0-generic`; an earlier `uname`-based parser declined them silently. |
+| **`iow.ring` serves both modes; `iocp` serves `Buffered` only** | A Windows `DataSync` batch serializes on its own fsync, so overlapped submission costs more than it saves. |
+| **A failed `io_uring_enter` retires the ring** | The ABI cannot report how many published SQEs the kernel consumed: retrying risks double submission, and rolling the tail back risks a late write through recycled buffers or fds. Fail-stop plus a drain-only reaper is the only contract that cannot lie; recovery is reopen and rebuild. |
+| **WAL `slots` are the only async backpressure** | The writer's queue is at least as deep so producers never block inside the writer where the dirty-page throttle would stall them invisibly. |
+| **WAL flusher parks between batches** | `waitFlushSlot` prevents the select from spending a wake token on a batch it cannot write yet; producers are released by the previous completion, which is what makes the next group a group commit. |
+| **`flushWrites` coalesces contiguous entries** | When a batch's staged entries tile the segment, one `iow.Write` is submitted instead of one per record. |
+| **`writeIndexBatchAt` batches index writes** | A 1000-record sync batch writes ~1 index syscall instead of 1000. |
 | **`readBatchRun` reads one contiguous span per chunk** | One log `ReadAt` per ≤ 4096 records or 4 MiB, plus one index `ReadAt`. |
 | **Compacted records are skipped inside the batch run, not via a second pass** | A fully-compacted window advances past the window rather than stalling. |
 | **Reader gate on the ring cache** | Produce-only workloads skip the async append's payload copy; a log queue that later gets a reader starts populating from the first read. |
 | **Zero-copy wire send via `PayloadSpan`** | Payloads ≥ 16 KiB stream from the segment's read handle (sendfile/TransmitFile) instead of through userland; declined for keyed compaction and unflushed windows. |
+| **Record ID is `[8B random prefix][8B counter]`, not UUIDv7** | Process-stable prefix from `crypto/rand` at init, monotonic per-process counter; unique across restarts, sortable, no per-record entropy cost. |
 | **`spawnDetached` uses a separate child env, not a flag** | `MIKYU_BENCH_CHILD=1` is unambiguous in the process table and survives both parent and `os.Executable` re-exec. |
+| **Async append commits in three steps: reserve, push, commit** | A full `asyncChan` must not stall other producers or hold `q.mu`; the reservation FIFO keeps segment end and `publishedOffset` monotonic without blocking writers. |
+| **`node.mu` is an `RWLockObserver`** | Contention is real telemetry; the fast path only pays `TryLock` and only contended acquisitions are timed. |
+| **Sealed payloads use `NewGCMWithRandomNonce`, not offset-derived nonces** | Random-nonce `Seal` runs in the lock-free encode loop; offset-derived nonces would force the seal into the staging loop under `q.mu`, serializing ~1 µs of AES+CRC across all producers. The 12 B nonce rides inside the 28 B overhead instead of a hand-maintained uniqueness invariant. |
+| **Envelope encryption: per-queue data key under a master key** | A master key encrypting records directly would share one key across queues, so nonce spaces would collide; per-queue data keys also make master rotation a re-wrap, never a re-encryption. |
+| **`keys.dat` binds the queue name as AAD** | Copying a key store between queues fails authentication, so a key file cannot silently decrypt a different queue's data. |
+| **`encryption` is create-only** | Flipping it after creation would silently mix plaintext and ciphertext records with no way to tell them apart; master-key rotation is the supported change path. |
+| **`Snapshot`, not instruments, feeds Prometheus** | The exposition is a projection of `Snapshot`; instruments stay the nil-safe, allocation-cheap recording layer behind the single observation surface. Replacing them with `client_golang` types would invert the dataflow (rebuilding `Snapshot` from `dto` every tick) and drop the `mikyu_runtime_*`/`mikyu_lock_*`/`mikyu_gc_*`/`mikyu_storage_*` families the standard collectors cannot supply. The adapter renders `Snapshot` through `prometheus.Collector`, and `promhttp` owns the wire format. |
+| **The root package is a designed port with adapters** | The public contract is owned, documented, and drift-guarded at the boundary; internals stay internal. Schema and telemetry data contracts stay aliases because they are versioned artifacts shared with the wire format. |
+| **Three queue-access verbs, not a create flag** | `Log`/`OpenLog`/`CreateLog` (and the task trio) carry three different contracts; booleans are unreadable at the call site (`os.Open` vs `os.Create`). |
+| **Offsets belong to `Group`, not `LogQueue`** | Consumer positions are group state; the queue surface stays minimal. |
+| **`Dequeue(ctx)` blocks until ctx is done** | No hidden poll window in the contract; `TryDequeue` is the explicit non-blocking form. |
+| **`Ref` is a sealed union of `Task` and `TaskID`** | Strict stale-lease identity for workers, bare-ID convenience for admin tools, without leaking driver types. |
+| **Adapters memoize queue handles** | Repeated resolution returns the identical handle; `DeleteQueue` invalidates, and `Create*` always passes through so the duplicate-create error survives. |

@@ -25,9 +25,9 @@ func metricsClient(t *testing.T) mikyu.Client {
 	t.Cleanup(func() { _ = c.Close() })
 
 	ctx := t.Context()
-	_, err = c.CreateLogQueue(ctx, "events")
+	_, err = c.CreateLog(ctx, "events")
 	require.NoError(t, err)
-	q, err := c.LogQueue("events")
+	q, err := c.Log(ctx, "events")
 	require.NoError(t, err)
 	_, err = q.Append(ctx, []byte("hello"))
 	require.NoError(t, err)
@@ -39,17 +39,16 @@ func fixedMetricsSnapshot() mikyu.Metrics {
 	maxSegment := int64(64 << 20)
 	return mikyu.Metrics{
 		Timestamp: time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC),
-		Build:     metrics.BuildView{SpecVersion: 5, GoVersion: "go1.27", OS: "linux", Arch: "amd64"},
+		Build:     metrics.BuildView{SpecVersion: 1, GoVersion: "go1.27", OS: "linux", Arch: "amd64"},
 		Runtime:   metrics.RuntimeView{UptimeSec: 60},
 		Storage:   metrics.StorageView{DataDir: "./data", Queues: 1, Segments: 1, SizeBytes: 1024},
 		Queues: []metrics.QueueView{{
 			Name:      "events",
 			Kind:      "log",
-			Gauges:    map[string]int64{"messages": 3, "segments": 1, "size_bytes": 1024},
-			Rates:     metrics.Rates{AppendsPerSec: 2},
+			Gauges:    map[string]int64{"last_offset": 3, "segments": 1, "size_bytes": 1024},
+			Rates:     map[string]float64{"records_in": 2},
 			Effective: spec.Spec{Storage: spec.StorageSpec{MaxSegment: &maxSegment}},
 		}},
-		Totals: metrics.TotalsView{Queues: 1, Messages: 3, Bytes: 1024},
 	}
 }
 
@@ -93,7 +92,7 @@ func TestMetricsJSONRoundTrip(t *testing.T) {
 
 	var got mikyu.Metrics
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
-	assert.GreaterOrEqual(t, got.Totals.Queues, 1)
+	assert.GreaterOrEqual(t, got.Storage.Queues, 1)
 	_, ok := got.Queue("events")
 	assert.True(t, ok)
 }

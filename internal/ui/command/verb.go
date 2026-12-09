@@ -1,5 +1,7 @@
 package command
 
+import "slices"
+
 import "strings"
 
 // VerbKind groups verbs in help output and dispatch.
@@ -328,16 +330,6 @@ var Verbs = []Verb{
 		},
 	},
 	{
-		Name: "shutdown", Args: "", Kind: KindAdmin, Modes: ModeCLI | ModeREPL,
-		Summary: "Stop the running daemon",
-		Long: "Asks the daemon to drain in-flight requests and exit cleanly. Fails " +
-			"when the session is embedded (`--dir`) and has no daemon to stop.",
-		Usage: []string{"shutdown [--yes]"},
-		ExtraFlags: []FlagDoc{
-			{Name: "yes", Kind: "bool", Doc: "Skip the confirmation"},
-		},
-	},
-	{
 		Name: "login", Args: "", Kind: KindAdmin, Modes: ModeCLI | ModeREPL,
 		Summary: "Store a token for a target",
 		Long: "Prompts for a token on stdin and verifies it against the target before " +
@@ -383,10 +375,12 @@ func benchVerb() Verb {
 				Usage: []string{"bench run [flags] [--mode produce|consume|mix|recovery]"},
 				Examples: []Example{
 					{Invocation: "bench run --dir ./data --bytes 1GiB"},
+					{Invocation: "bench run --mode mix --duration 3m --rate 40k --schedule 60s:rate=150k,120s:max_flush_wait=1ms"},
 					{Invocation: "bench run --mode consume --preload 512MiB --verify"},
 				},
 				ExtraFlags: []FlagDoc{
 					{Name: "dir", Kind: "string", Doc: "Data directory (embedded and daemon access)", Default: runDir},
+					{Name: "encryption-key-file", Kind: "string", Doc: "File of hex AES-256 master keys for --encryption aes"},
 					{Name: "target", Kind: "string", Doc: "Remote target to dial"},
 					{Name: "access", Kind: "string", Doc: "How to reach mikyu: embedded, daemon, or remote", Default: "embedded"},
 					{Name: "out", Kind: "string", Doc: "Directory the run is written under", Default: "bench"},
@@ -396,7 +390,6 @@ func benchVerb() Verb {
 					{Name: "verify", Kind: "bool", Doc: "Verify every payload the run reads"},
 					{Name: "cold", Kind: "bool", Doc: "Drop the page cache before measuring"},
 					{Name: "cpu", Kind: "int", Doc: "GOMAXPROCS override; 0 leaves it alone"},
-					{Name: "metric", Kind: "string", Doc: "Series metric to retain; repeatable"},
 					{Name: "file", Kind: "string", Doc: "Scenario YAML file; --mode overrides its mode"},
 				},
 				Flags: FlagsBench,
@@ -416,10 +409,10 @@ func benchVerb() Verb {
 			{
 				Name: "plot", Args: "<run-dir>", Kind: KindAdmin, Modes: ModeCLI | ModeREPL, Local: true,
 				Summary: "Chart a run's series",
-				Long:    "Reads a run's series.csv and draws one ASCII chart per requested metric.",
+				Long:    "Reads a run's series.csv and draws one ASCII chart per requested column, marking where the run's schedule changed the rate or a queue parameter. With no --metric it charts the produce rate, or the consume rate for a run that only consumes.",
 				Usage:   []string{"bench plot <run-dir> [--metric <name>]..."},
 				ExtraFlags: []FlagDoc{
-					{Name: "metric", Kind: "string", Doc: "Metric to chart: throughput, p50, p90, p99, queue_depth, size_bytes, rss_bytes, cpu_percent", Default: "throughput"},
+					{Name: "metric", Kind: "string", Doc: "Series column to chart, e.g. produce_p99_ns or wal_commits_per_sec; repeatable"},
 				},
 			},
 		},
@@ -466,10 +459,8 @@ func lookupIn(verbs []Verb, name string) (Verb, bool) {
 		if v.Name == name {
 			return v, true
 		}
-		for _, a := range v.Aliases {
-			if a == name {
-				return v, true
-			}
+		if slices.Contains(v.Aliases, name) {
+			return v, true
 		}
 	}
 	return Verb{}, false

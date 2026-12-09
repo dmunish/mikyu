@@ -51,20 +51,19 @@ func TestRuntimeSourceShape(t *testing.T) {
 		"heap.alloc":      snap.Runtime.Heap.Alloc,
 		"heap.sys":        snap.Runtime.Heap.Sys,
 		"heap.inuse":      snap.Runtime.Heap.Inuse,
-		"heap.idle":       snap.Runtime.Heap.Idle,
 		"heap.released":   snap.Runtime.Heap.Released,
 		"heap.objects":    snap.Runtime.Heap.Objects,
 		"heap.totalalloc": snap.Runtime.Heap.TotalAlloc,
-		"heap.totalfree":  snap.Runtime.Heap.TotalFree,
-		"stack.inuse":     snap.Runtime.Stack.Inuse,
-		"stack.sys":       snap.Runtime.Stack.Sys,
-		"metadata.inuse":  snap.Runtime.Metadata.Inuse,
-		"metadata.sys":    snap.Runtime.Metadata.Sys,
+		"stack":           snap.Runtime.StackBytes,
+		"metadata":        snap.Runtime.MetadataBytes,
 	} {
 		assert.GreaterOrEqual(t, v, int64(0), name)
 	}
-	require.Positive(t, snap.Process.RSSBytes)
-	require.GreaterOrEqual(t, snap.Process.VSZBytes, int64(0))
+	require.Positive(t, snap.Process.PeakRSSBytes)
+	require.GreaterOrEqual(t, snap.Process.RSSBytes, int64(0), "0 where the platform cannot read the current RSS")
+	if snap.Process.RSSBytes > 0 {
+		require.GreaterOrEqual(t, snap.Process.PeakRSSBytes, snap.Process.RSSBytes, "the peak is never below the current")
+	}
 	require.Positive(t, snap.Process.Threads)
 	require.GreaterOrEqual(t, snap.Process.OpenFDs, int64(0))
 	require.GreaterOrEqual(t, snap.GC.Cycles, int64(0))
@@ -77,7 +76,7 @@ func TestRuntimeSourceShape(t *testing.T) {
 		"latency.p50":      snap.Scheduler.Latency.P50,
 		"latency.p90":      snap.Scheduler.Latency.P90,
 		"latency.p99":      snap.Scheduler.Latency.P99,
-		"cpu.percent":      snap.Process.CPUPercent,
+		"cpu.cores":        snap.Process.CPUCores,
 		"cpu.usersec":      snap.Process.CPUSecondsUser,
 		"cpu.syssec":       snap.Process.CPUSecondsSys,
 		"locks.globalwait": snap.Locks.GlobalWaitSec,
@@ -107,6 +106,7 @@ func TestRuntimeSourceGCPercentiles(t *testing.T) {
 	src.Collect(t.Context(), &snap)
 
 	require.Positive(t, snap.GC.PauseTotalMs)
+	require.Positive(t, snap.GC.CPUSeconds, "ten forced cycles cost CPU")
 	assert.LessOrEqual(t, snap.GC.Pause.P50Ms, snap.GC.Pause.P90Ms)
 	assert.LessOrEqual(t, snap.GC.Pause.P90Ms, snap.GC.Pause.P99Ms)
 	assert.LessOrEqual(t, snap.GC.Pause.P99Ms, snap.GC.Pause.MaxMs)
@@ -120,9 +120,7 @@ func TestRuntimeSourceSchedulerLatency(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -131,7 +129,7 @@ func TestRuntimeSourceSchedulerLatency(t *testing.T) {
 					runtime.Gosched()
 				}
 			}
-		}()
+		})
 	}
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
@@ -148,12 +146,10 @@ func TestRuntimeSourceGoroutineStates(t *testing.T) {
 	ready := make(chan struct{}, 10)
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ready <- struct{}{}
 			<-release
-		}()
+		})
 	}
 	for range 10 {
 		<-ready
@@ -169,15 +165,17 @@ func TestRuntimeSourceGoroutineStates(t *testing.T) {
 	require.GreaterOrEqual(t, snap.Runtime.GoroutineStates.Waiting, int64(10))
 }
 
-func TestRuntimeSourceMemoryClassesSum(t *testing.T) {
+// TestRuntimeSourceMemoryClassesFitTheTotal: the reported classes are disjoint parts of what the runtime holds.
+func TestRuntimeSourceMemoryClassesFitTheTotal(t *testing.T) {
 	src := newRuntimeSource()
 	var snap metrics.Snapshot
 	src.Collect(t.Context(), &snap)
 
-	heap := snap.Runtime.Heap
-	accounted := heap.Inuse + heap.Idle + heap.Released + snap.Runtime.Stack.Sys + snap.Runtime.Metadata.Sys
-	require.Positive(t, heap.Sys)
-	require.InDelta(t, float64(heap.Sys), float64(accounted), 0.10*float64(heap.Sys))
+	r := snap.Runtime
+	require.Positive(t, r.Heap.Sys)
+	require.Positive(t, r.StackBytes)
+	require.Positive(t, r.MetadataBytes)
+	require.LessOrEqual(t, r.Heap.Inuse+r.Heap.Released+r.StackBytes+r.MetadataBytes, r.Heap.Sys)
 }
 
 func TestRuntimeSourceNoAllocationSteadyState(t *testing.T) {
@@ -241,9 +239,7 @@ func TestRuntimeSourceConcurrentSnapshot(t *testing.T) {
 	ctx := t.Context()
 	churnStop := make(chan struct{})
 	var churn sync.WaitGroup
-	churn.Add(1)
-	go func() {
-		defer churn.Done()
+	churn.Go(func() {
 		for {
 			select {
 			case <-churnStop:
@@ -252,18 +248,16 @@ func TestRuntimeSourceConcurrentSnapshot(t *testing.T) {
 				runtime.Gosched()
 			}
 		}
-	}()
+	})
 
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 50 {
 				var snap metrics.Snapshot
 				src.Collect(ctx, &snap)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(churnStop)

@@ -78,6 +78,32 @@ func TestDetailMemLimit(t *testing.T) {
 	assert.Contains(t, renderDetail(t, snap, nil), "mem limit   512.0 MiB")
 }
 
+func TestDetailRSS(t *testing.T) {
+	snap := fixtureSnapshot()
+	snap.Process.PeakRSSBytes = 96 << 20
+	out := renderDetail(t, snap, nil)
+	assert.Regexp(t, `rss +-
+`, out, "a current RSS the platform cannot read is a dash, not 0 B")
+	assert.Contains(t, out, "96.0 MiB")
+
+	snap.Process.RSSBytes = 64 << 20
+	assert.Contains(t, renderDetail(t, snap, nil), "64.0 MiB")
+}
+
+func TestDetailOpenFDs(t *testing.T) {
+	f := human.Formatter{Raw: true}
+	assert.Equal(t, "21", openFDs(metrics.ProcessView{OpenFDs: 21}, f), "no limit to read against")
+	assert.Equal(t, "21 / 1024", openFDs(metrics.ProcessView{OpenFDs: 21, MaxFDs: 1024}, f))
+}
+
+func TestDetailCPU(t *testing.T) {
+	snap := fixtureSnapshot()
+	snap.Process.CPUCores, snap.Runtime.GOMAXPROCS = 1.2, 8
+	assert.Contains(t, renderDetail(t, snap, nil), "1.20 of 8 cores", "busy cores against the cores the process may use")
+	assert.Equal(t, "1.2", cpuLoad(1.2, 8, human.Formatter{Raw: true}))
+	assert.Equal(t, "1.20 cores", cpuLoad(1.2, 0, human.Formatter{}), "no allowance to read against")
+}
+
 // TestDetailSkipsInternalScopes: a non-queue instrument scope is not a queue card.
 func TestDetailSkipsInternalScopes(t *testing.T) {
 	snap := fixtureSnapshot()
@@ -143,12 +169,33 @@ func TestDetailLatencyOnlyWhenObserved(t *testing.T) {
 	observed := fixtureSnapshot()
 	q := observed.Queues[0]
 	q.Histograms = map[string]metrics.HistogramView{
-		"append_duration": {P50: 0.00012, P90: 0.00034, P99: 0.0012, Max: 0.002, Total: 9},
+		"append_duration": {Total: 9, Max: 0.002, Recent: metrics.RecentView{Count: 9, P50: 0.00012, P90: 0.00034, P99: 0.0012, Max: 0.002}},
 	}
 	observed.Queues[0] = q
 	out := renderDetail(t, observed, []string{"events"})
 	assert.Contains(t, out, "LATENCY")
 	assert.Contains(t, out, "append  p50 120µs  p90 340µs  p99 1.2ms  max 2ms")
+
+	q.Histograms = map[string]metrics.HistogramView{"append_duration": {Total: 9, Max: 0.002}}
+	observed.Queues[0] = q
+	assert.NotContains(t, renderDetail(t, observed, []string{"events"}), "LATENCY", "calls that left the window are not recent latency")
+}
+
+// TestDetailLeaseUse: a task queue that settled deliveries in the window shows its hold latency and how much of the lease it uses.
+func TestDetailLeaseUse(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), []string{"jobs"}), "lease use", "no recent holds, no reading")
+	snap := fixtureSnapshot()
+	for i, q := range snap.Queues {
+		if q.Name == "jobs" {
+			q.Histograms = map[string]metrics.HistogramView{"hold_duration": {
+				Recent: metrics.RecentView{Count: 40, P50: 1, P90: 2, P99: 3, Max: 4},
+			}}
+			snap.Queues[i] = q
+		}
+	}
+	out := renderDetail(t, snap, []string{"jobs"})
+	assert.Contains(t, out, "hold  p50 1s  p90 2s  p99 3s  max 4s")
+	assert.Contains(t, out, "lease use p99   10.0 %", "a 3 s p99 hold against the 30 s session lease")
 }
 
 // TestDetailLocksSectionHiddenWhenQuiet: contention sections don't render when
@@ -163,15 +210,15 @@ func TestDetailLocksSection(t *testing.T) {
 	snap.Locks = metrics.LocksView{
 		GlobalWaitSec: 0.42,
 		Observers: []metrics.LockView{
-			{Name: "node.mu", Waits: 42, TotalWaitMs: 33.6, MaxWaitMs: 0.8, P50WaitMs: 0.4, P99WaitMs: 0.8},
+			{Name: "node.mu", Waits: 42, TotalWaitMs: 33.6, MaxWaitMs: 0.8, P99WaitMs: 0.8},
 			{Name: "cold.lock", Waits: 0},
 		},
 	}
 	out := renderDetail(t, snap, nil)
 	assert.Contains(t, out, "LOCKS")
 	assert.Contains(t, out, "global mutex wait 420ms")
-	assert.Contains(t, out, " NAME     WAITS  TOTAL WAIT  MAX WAIT  P50    P99 ")
-	assert.Contains(t, out, " node.mu     42      33.6ms     800µs  400µs  800µs")
+	assert.Contains(t, out, " NAME     WAITS  TOTAL WAIT  MAX WAIT  P99   ")
+	assert.Contains(t, out, " node.mu     42      33.6ms     800µs  800µs ")
 	assert.NotContains(t, out, "cold.lock", "a lock that never waited renders no row")
 }
 
@@ -277,4 +324,20 @@ func specDiffSnapshot() metrics.Snapshot {
 	snap.Session = session
 	snap.Queues = []metrics.QueueView{events, jobs}
 	return snap
+}
+
+// TestDetailDiskLane: the storage block shows filesystem use only when the node could read it.
+func TestDetailDiskLane(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), nil), "free", "unknown capacity renders no lane")
+	snap := fixtureSnapshot()
+	snap.Storage.DiskFreeBytes, snap.Storage.DiskTotalBytes = 1<<30, 4<<30
+	assert.Contains(t, renderDetail(t, snap, nil), "75.0 %  3.0 GiB / 4.0 GiB · 1.0 GiB free")
+}
+
+// TestDetailRetentionPinned: records a consumer holds past the retention policy show only when there are some.
+func TestDetailRetentionPinned(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), []string{"events"}), "retention pinned")
+	snap := fixtureSnapshot()
+	snap.Queues[0].Gauges["retention_pinned"] = 1200
+	assert.Contains(t, renderDetail(t, snap, []string{"events"}), "retention pinned 1,200 records past the policy")
 }

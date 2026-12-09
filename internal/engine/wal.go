@@ -201,6 +201,7 @@ func newWAL(seg *segment, cfg Config, startOffset uint64, scopes ...*metrics.Sco
 		done:          make(chan struct{}),
 		m:             newWALMetrics(scopeOf(scopes)),
 	}
+	w.m.slots.Set(int64(cap(w.slots)))
 	w.cond = sync.NewCond(&w.mu)
 	w.flushCtx, w.flushCancel = context.WithCancel(context.Background())
 	if err != nil {
@@ -227,7 +228,7 @@ func (w *wal) push(rec []byte, pos int64) (seq int64, wake bool, err error) {
 	w.stage.data = append(w.stage.data, rec...)
 	w.stage.pending = append(w.stage.pending, pendingEntry{pos: pos, len: n})
 	w.pendingBytes += n
-	w.m.pending.Set(int64(len(w.stage.pending)))
+	w.m.accept(n)
 
 	wake = w.pendingBytes >= w.cfg.MaxFlushBytes
 	return seq, wake, nil
@@ -250,7 +251,7 @@ func (w *wal) pushBatch(recs [][]byte, positions []int64) (seq int64, wake bool,
 	w.pendingBytes += total
 	w.pushedBytes += total
 	seq = w.pushedBytes
-	w.m.pending.Set(int64(len(w.stage.pending)))
+	w.m.accept(total)
 
 	wake = w.pendingBytes >= w.cfg.MaxFlushBytes
 	return seq, wake, nil
@@ -276,6 +277,8 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 	for _, e := range entries {
 		total += e.recLen
 	}
+	w.m.slotsUsed.Add(1)
+	w.m.accept(total)
 	slab := getBuf(int(total))
 	positions := make([]int64, len(entries))
 	lengths := make([]int64, len(entries))
@@ -299,7 +302,7 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 	last := entries[len(entries)-1].offset
 	start := time.Now()
 	done := func(err error) {
-		w.m.flushDur.Observe(time.Since(start).Seconds())
+		w.m.commitDur.Observe(time.Since(start).Seconds())
 		slab.release(flushBytes)
 		if index != nil {
 			index.release(maxIndexKeepBytes)
@@ -310,10 +313,12 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 			}
 		}
 		<-w.slots
+		w.m.slotsUsed.Add(-1)
 		if err != nil {
 			w.setError(err)
 			return
 		}
+		w.m.durable(total)
 		w.mu.Lock()
 		if next := last + 1; next > w.asyncNext {
 			w.asyncNext = next
@@ -322,7 +327,7 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 		w.mu.Unlock()
 	}
 
-	w.m.flushes.Inc()
+	w.m.commits.Inc()
 	if writerHook != nil {
 		writerHook()
 	}
@@ -445,7 +450,6 @@ func (w *wal) flush() {
 	w.stage = w.takeStagedLocked(maxBytes)
 	w.pendingBytes = 0
 	w.flushInFlight = true
-	w.m.pending.Set(0)
 
 	// Drain wake signal associated ONLY with the buffers being flushed
 	select {
@@ -455,10 +459,10 @@ func (w *wal) flush() {
 	w.mu.Unlock()
 
 	writes, index := w.files.writes(sinkBatch{Records: flushWrites(batch.data, batch.pending)})
-	w.m.flushes.Inc()
+	w.m.commits.Inc()
 	start := time.Now()
 	done := func(err error) {
-		w.m.flushDur.Observe(time.Since(start).Seconds())
+		w.m.commitDur.Observe(time.Since(start).Seconds())
 		if index != nil {
 			index.release(maxIndexKeepBytes)
 		}
@@ -468,6 +472,7 @@ func (w *wal) flush() {
 			w.setErrorLocked(err)
 		} else {
 			w.publishedBytes += int64(len(batch.data))
+			w.m.durable(int64(len(batch.data)))
 			w.giveStagedLocked(batch, maxBytes)
 		}
 		w.cond.Broadcast()
@@ -533,32 +538,6 @@ func (w *wal) stop() error {
 		w.flushCancel()
 	})
 	return w.err
-}
-
-// bytes returns the WAL's committed, flushed, and staged byte counts.
-func (w *wal) bytes() (pushed, published, pending int64) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.pushedBytes, w.publishedBytes, w.pendingBytes
-}
-
-// channelFill reports the async backlog occupancy as a fraction in [0,1].
-func (w *wal) channelFill() float64 {
-	if capacity := cap(w.slots); capacity > 0 {
-		return min(float64(len(w.slots))/float64(capacity), 1)
-	}
-	return 0
-}
-
-// byteFill reports staged WAL bytes as a fraction of the flush budget.
-func (w *wal) byteFill() float64 {
-	w.mu.Lock()
-	pending, maxBytes := w.pendingBytes, w.cfg.MaxFlushBytes
-	w.mu.Unlock()
-	if maxBytes <= 0 {
-		return 0
-	}
-	return min(float64(pending)/float64(maxBytes), 1)
 }
 
 // wait blocks until every byte staged before seq is durable.

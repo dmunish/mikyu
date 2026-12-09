@@ -145,6 +145,12 @@ func TestPercent(t *testing.T) {
 	}
 }
 
+func TestCores(t *testing.T) {
+	assert.Equal(t, "2.40 cores", Formatter{}.Cores(2.4))
+	assert.Equal(t, "0.05 cores", Formatter{}.Cores(0.05), "a light load still reads above zero")
+	assert.Equal(t, "2.4", Formatter{Raw: true}.Cores(2.4))
+}
+
 func TestRate(t *testing.T) {
 	tests := []struct {
 		name string

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"io"
 	"net"
 	"path/filepath"
 	"testing"
@@ -28,9 +29,15 @@ func freeTCPAddr(tb testing.TB) string {
 // that sends the OpShutdown frame and asserts a clean Run return. finish is
 // also registered as a cleanup, so a test failure never strands the daemon.
 func startDaemon(tb *testing.T, target string, args ...string) (finish func()) {
+	return startDaemonWithShutdown(tb, target, spec.BuiltinSession(), args...)
+}
+
+// startDaemonWithShutdown is startDaemon for a daemon whose auth mode
+// requires a credential: shutdownSess is what the finish function presents.
+func startDaemonWithShutdown(tb *testing.T, target string, shutdownSess spec.Session, args ...string) (finish func()) {
 	tb.Helper()
 	exited := make(chan error, 1)
-	go func() { exited <- Run(args) }()
+	go func() { exited <- Run(args, io.Discard) }()
 
 	dead := false // Run returned before ready; its result was already consumed.
 	deadline := time.Now().Add(10 * time.Second)
@@ -54,7 +61,17 @@ func startDaemon(tb *testing.T, target string, args ...string) (finish func()) {
 			return
 		}
 		finished = true
-		require.NoError(tb, SendShutdownSignal(target, spec.BuiltinSession()), "sending shutdown signal")
+		if !IsDaemonAlive(target) {
+			// Something else already stopped the daemon; assert its exit was clean.
+			select {
+			case err := <-exited:
+				assert.NoError(tb, err, "graceful shutdown must return nil, letting deferred cleanup run")
+			case <-time.After(10 * time.Second):
+				tb.Fatal("the externally stopped daemon did not return from Run")
+			}
+			return
+		}
+		require.NoError(tb, SendShutdownSignal(target, shutdownSess), "sending shutdown signal")
 		select {
 		case err := <-exited:
 			assert.NoError(tb, err, "graceful shutdown must return nil, letting deferred cleanup run")
@@ -100,7 +117,7 @@ func TestDaemonRunBindFailureReturnsError(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Run([]string{"--config", cfgPath, "--target", "tcp://" + busy.Addr().String(), "--data-dir", filepath.Join(tmp, "data")})
+		done <- Run([]string{"--config", cfgPath, "--target", "tcp://" + busy.Addr().String(), "--data-dir", filepath.Join(tmp, "data")}, io.Discard)
 	}()
 
 	select {
@@ -115,10 +132,10 @@ func TestDaemonRunBindFailureReturnsError(t *testing.T) {
 // TestDaemonRunRejectsUsageErrors keeps the fast paths fast: bad CLI input
 // must fail before any node or listener is touched.
 func TestDaemonRunRejectsUsageErrors(t *testing.T) {
-	err := Run([]string{"--bogus-flag"})
+	err := Run([]string{"--bogus-flag"}, io.Discard)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrUsage)
 
-	err = Run([]string{"--help"})
+	err = Run([]string{"--help"}, io.Discard)
 	assert.NoError(t, err, "--help is a successful no-op")
 }

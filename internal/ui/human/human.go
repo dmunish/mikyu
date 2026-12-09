@@ -123,6 +123,14 @@ func (f Formatter) Percent(frac float64) string {
 	return fixed1(frac*100) + " %"
 }
 
+// Cores renders CPU-seconds per second as a count of busy cores.
+func (f Formatter) Cores(cores float64) string {
+	if f.Raw {
+		return rawFloat(cores)
+	}
+	return strconv.FormatFloat(cores, 'f', 2, 64) + " cores"
+}
+
 // Rate renders a bytes-per-second rate, abbreviated in human mode.
 func (f Formatter) Rate(bytesPerSec float64) string {
 	if f.Raw {

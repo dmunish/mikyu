@@ -3,6 +3,7 @@ package benchview
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,6 +105,9 @@ func configRows(results []result.Result, fm human.Formatter) []compareRow {
 		{"msg size", func(r result.Result) string { return fm.Bytes(int64(r.Workload.MsgSize)) }},
 		{"workers", func(r result.Result) string { return fm.Count(int64(r.Workload.Workers)) }},
 		{"batch", func(r result.Result) string { return strconv.Itoa(r.Workload.Batch) }},
+		{"offered rate", func(r result.Result) string { return offeredRate(fm, r.Workload) }},
+		{"max flush wait", func(r result.Result) string { return effective(r).Flush.MaxWait.Duration().String() }},
+		{"max flush bytes", func(r result.Result) string { return fm.Bytes(*effective(r).Flush.MaxBytes) }},
 	}
 	rows := make([]compareRow, 0, len(dimensions))
 	for _, d := range dimensions {
@@ -113,31 +117,109 @@ func configRows(results []result.Result, fm human.Formatter) []compareRow {
 	return rows
 }
 
-// metricsRows diffs the measured outcome across runs.
+// metricsRows diffs the measured outcome across runs, one block per side either run measured.
 func metricsRows(results []result.Result, fm human.Formatter) []compareRow {
-	dimensions := []struct {
+	type dimension struct {
 		label string
 		value func(result.Result) string
-	}{
-		{"throughput", metricString(func(m *result.MetricsView) string { return fm.Count(int64(m.ThroughputMsgs)) + " msg/s" })},
-		{"bytes/s", metricString(func(m *result.MetricsView) string { return fm.Rate(m.ThroughputBytes) })},
-		{"p50", metricString(func(m *result.MetricsView) string { return fm.Measured(time.Duration(m.LatencyUncorrected.P50)) })},
-		{"p90", metricString(func(m *result.MetricsView) string { return fm.Measured(time.Duration(m.LatencyUncorrected.P90)) })},
-		{"p99", metricString(func(m *result.MetricsView) string { return fm.Measured(time.Duration(m.LatencyUncorrected.P99)) })},
-		{"max", metricString(func(m *result.MetricsView) string { return fm.Measured(time.Duration(m.LatencyUncorrected.Max)) })},
-		{"messages", metricString(func(m *result.MetricsView) string { return fm.Count(m.Messages) })},
-		{"bound", metricString(func(m *result.MetricsView) string { return m.BoundFired })},
-		{"verified", metricString(func(m *result.MetricsView) string { return yesNo(m.Verified) })},
 	}
-	rows := make([]compareRow, 0, len(dimensions))
-	for _, d := range dimensions {
+	var dims []dimension
+	sides := []struct {
+		name string
+		of   func(*result.MetricsView) *result.SideView
+	}{
+		{"produce", func(m *result.MetricsView) *result.SideView { return m.Producers }},
+		{"consume", func(m *result.MetricsView) *result.SideView { return m.Consumers }},
+	}
+	for _, side := range sides {
+		if !anyMetric(results, func(m *result.MetricsView) bool { return side.of(m) != nil }) {
+			continue
+		}
+		read := func(fn func(*result.SideView) string) func(result.Result) string {
+			return metricString(func(m *result.MetricsView) string {
+				if v := side.of(m); v != nil {
+					return fn(v)
+				}
+				return "-"
+			})
+		}
+		dims = append(dims,
+			dimension{side.name + " rate", read(func(v *result.SideView) string { return fm.Count(int64(v.ThroughputMsgs)) + " msg/s" })},
+			dimension{side.name + " bytes/s", read(func(v *result.SideView) string { return fm.Rate(v.ThroughputBytes) })},
+			dimension{side.name + " p50", read(func(v *result.SideView) string { return fm.Measured(time.Duration(v.Latency.P50)) })},
+			dimension{side.name + " p99", read(func(v *result.SideView) string { return fm.Measured(time.Duration(v.Latency.P99)) })},
+			dimension{side.name + " max", read(func(v *result.SideView) string { return fm.Measured(time.Duration(v.Latency.Max)) })},
+			dimension{side.name + " messages", read(func(v *result.SideView) string { return fm.Count(v.Messages) })},
+		)
+	}
+	if anyMetric(results, func(m *result.MetricsView) bool { return m.EndToEnd != nil }) {
+		dims = append(dims, dimension{"delivery p99", metricString(func(m *result.MetricsView) string {
+			if m.EndToEnd == nil {
+				return "-"
+			}
+			return fm.Measured(time.Duration(m.EndToEnd.P99))
+		})})
+	}
+	if anyMetric(results, func(m *result.MetricsView) bool { return m.Resources != nil }) {
+		broker := func(fn func(result.BrokerResources) string) func(result.Result) string {
+			return metricString(func(m *result.MetricsView) string {
+				if m.Resources == nil {
+					return "-"
+				}
+				return fn(m.Resources.Broker)
+			})
+		}
+		dims = append(dims,
+			dimension{"broker cores", broker(func(b result.BrokerResources) string { return fm.Cores(b.CPUCoresMean) })},
+			dimension{"cpu per msg", broker(func(b result.BrokerResources) string { return fm.Measured(time.Duration(b.CPUNSPerMsg)) })},
+			dimension{"gc share", broker(func(b result.BrokerResources) string { return fm.Percent(b.GCCPUShare) })},
+			dimension{"broker mem peak", broker(func(b result.BrokerResources) string { return fm.Bytes(b.MemPeakBytes) })},
+		)
+	}
+	if anyMetric(results, func(m *result.MetricsView) bool { return m.Resources != nil && m.Resources.Client != nil }) {
+		dims = append(dims, dimension{"client cores", metricString(func(m *result.MetricsView) string {
+			if m.Resources == nil || m.Resources.Client == nil {
+				return "-"
+			}
+			return fm.Cores(m.Resources.Client.CPUCoresMean)
+		})})
+	}
+	dims = append(dims,
+		dimension{"bound", metricString(func(m *result.MetricsView) string { return m.BoundFired })},
+		dimension{"verified", metricString(func(m *result.MetricsView) string { return yesNo(m.Verified) })},
+	)
+	rows := make([]compareRow, 0, len(dims))
+	for _, d := range dims {
 		values := valuesOf(results, d.value)
 		rows = append(rows, compareRow{label: d.label, values: values, differs: differs(values)})
 	}
 	return rows
 }
 
-// metricString reads one metric from a run, or a dash when the run has no metrics.
+// anyMetric reports whether any run's metrics satisfy has.
+func anyMetric(results []result.Result, has func(*result.MetricsView) bool) bool {
+	for _, r := range results {
+		if r.Metrics != nil && has(r.Metrics) {
+			return true
+		}
+	}
+	return false
+}
+
+// offeredRate names a run's pacing: closed loop, a fixed rate, or a schedule.
+func offeredRate(fm human.Formatter, w result.WorkloadView) string {
+	scheduled := slices.ContainsFunc(w.Schedule, func(s result.StepView) bool { return s.Key == "rate" })
+	switch {
+	case scheduled:
+		return "scheduled"
+	case w.Rate > 0:
+		return fm.Count(int64(w.Rate)) + " msg/s"
+	default:
+		return "closed loop"
+	}
+}
+
+// metricString reads one dimension from a run's metrics, or "-" when the run recorded none.
 func metricString(fn func(*result.MetricsView) string) func(result.Result) string {
 	return func(r result.Result) string {
 		if r.Metrics == nil {

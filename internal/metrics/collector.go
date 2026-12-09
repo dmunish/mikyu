@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +24,8 @@ type Collector struct {
 	cfg     Config
 	sources []Source
 
-	latest  atomic.Pointer[Snapshot]
-	history *RingBuffer[Snapshot]
+	lastTick atomic.Pointer[Snapshot]
+	history  *RingBuffer[Snapshot]
 
 	mu       sync.Mutex
 	subs     map[int]*subscriber
@@ -109,7 +108,9 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	snap := c.build(ctx)
-	c.latest.Store(&snap)
+	if last := c.lastTick.Load(); last != nil {
+		inheritTick(last, &snap)
+	}
 	return snap, nil
 }
 
@@ -162,11 +163,51 @@ func (c *Collector) run(ctx context.Context) {
 	}
 }
 
+// tick builds one snapshot and derives everything that needs a baseline: rates
+// and CPU from the previous tick, recent events from the start of the health window.
 func (c *Collector) tick(ctx context.Context) {
 	snap := c.build(ctx)
+	prev := c.lastTick.Load()
+	snap.Process.CPUCores = cpuCores(prev, snap)
+	if prev != nil {
+		computeRates(prev, &snap)
+	}
+	cutoff := snap.Timestamp.Add(-HealthWindow)
+	base, ok := c.history.First(func(s *Snapshot) bool { return !s.Timestamp.Before(cutoff) })
+	if !ok && prev != nil {
+		base, ok = *prev, true
+	}
+	if ok {
+		computeRecent(&base, &snap)
+	} else {
+		computeRecent(nil, &snap)
+	}
+	c.lastTick.Store(&snap)
 	c.history.Push(snap)
-	c.latest.Store(&snap)
 	c.fanout(snap)
+}
+
+// inheritTick copies the tick-derived readings into an on-demand snapshot, so a
+// caller polling between ticks never shrinks the window they were measured over.
+func inheritTick(last *Snapshot, snap *Snapshot) {
+	snap.Process.CPUCores = last.Process.CPUCores
+	snap.RecentSec = last.RecentSec
+	index := make(map[string]*QueueView, len(last.Queues))
+	for i := range last.Queues {
+		q := &last.Queues[i]
+		index[QueueScope(q.Kind, q.Name)] = q
+	}
+	for i := range snap.Queues {
+		q := &snap.Queues[i]
+		if prev, ok := index[QueueScope(q.Kind, q.Name)]; ok {
+			q.Rates, q.Recent = prev.Rates, prev.Recent
+			for j := range q.Groups {
+				if k := slices.IndexFunc(prev.Groups, func(g GroupView) bool { return g.Name == q.Groups[j].Name }); k >= 0 {
+					q.Groups[j].Trend = prev.Groups[k].Trend
+				}
+			}
+		}
+	}
 }
 
 func (c *Collector) fanout(snap Snapshot) {
@@ -191,13 +232,7 @@ func (c *Collector) build(ctx context.Context) Snapshot {
 		src.Collect(ctx, &snap)
 	}
 	c.mergeScopes(&snap)
-	if prev := c.latest.Load(); prev != nil {
-		computeRates(prev, &snap)
-	}
-	slices.SortFunc(snap.Queues, func(a, b QueueView) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	snap.Totals = totalize(snap)
+	slices.SortFunc(snap.Queues, compareQueues)
 	return snap
 }
 
@@ -206,85 +241,115 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 		return
 	}
 	index := make(map[string]int, len(snap.Queues))
-	for i := range snap.Queues {
-		index[snap.Queues[i].Name] = i
+	for i, q := range snap.Queues {
+		index[QueueScope(q.Kind, q.Name)] = i
 	}
 	for scope := range c.reg.Scopes() {
 		if scope == nil {
 			continue
 		}
-		counters, gauges, histograms := scope.read()
+		counters, gauges, histograms := scope.read(snap.Timestamp)
+		if scope.Name() == ServerScope {
+			snap.Server = serverView(counters, gauges, histograms, c.cfg.Histograms)
+			continue
+		}
 		pos, ok := index[scope.Name()]
 		if !ok {
-			snap.Queues = append(snap.Queues, QueueView{Name: scope.Name(), Kind: "internal"})
+			kind, name, isQueue := SplitQueueScope(scope.Name())
+			if !isQueue {
+				kind, name = kindInternal, scope.Name()
+			}
+			snap.Queues = append(snap.Queues, QueueView{Name: name, Kind: kind})
 			pos = len(snap.Queues) - 1
 			index[scope.Name()] = pos
 		}
 		qv := &snap.Queues[pos]
-		if qv.Kind == "" {
-			qv.Kind = "internal"
-		}
 		// Sources and scopes both contribute instruments to the same queue view,
 		// so merge rather than replace: a source's gauges must survive.
-		mergeInt64(&qv.Counters, counters)
-		mergeGauges(qv, gauges)
+		mergeOwned(&qv.Counters, counters, qv.Kind)
+		mergeOwned(&qv.Gauges, gauges, qv.Kind)
 		if c.cfg.Histograms {
-			mergeHistograms(&qv.Histograms, histograms)
+			mergeHistograms(&qv.Histograms, histograms, qv.Kind)
 		}
 	}
 }
 
-// taskGaugeFields names the task-scope gauges and the TaskView field each one
-// fills. A name routed here appears only in QueueView.Tasks, never in Gauges.
-var taskGaugeFields = map[string]func(*TaskView, int64){
-	"active":         func(v *TaskView, n int64) { v.Active = n },
-	"in_flight":      func(v *TaskView, n int64) { v.InFlight = n },
-	"scheduled":      func(v *TaskView, n int64) { v.Scheduled = n },
-	"dead_letters":   func(v *TaskView, n int64) { v.DeadLetters = n },
-	"uncheckpointed": func(v *TaskView, n int64) { v.Uncheckpointed = n },
-	"schedule_heap":  func(v *TaskView, n int64) { v.ScheduleHeap = n },
-	"checkpoint_lsn": func(v *TaskView, n int64) { v.CheckpointLSN = n },
-	"dirty":          func(v *TaskView, n int64) { v.Dirty = n },
-	"checkpoint_lag": func(v *TaskView, n int64) { v.CheckpointLag = n },
+// owns reports whether a queue of this kind carries the instrument; a key the
+// table does not know is kept, since only the exposition is limited to the table.
+func owns(key, kind string) bool {
+	d, ok := Lookup(key)
+	return !ok || d.Owner.Has(kind)
 }
 
-// mergeGauges folds scope gauges into the queue view, routing task occupancy
-// into Tasks so the snapshot carries one representation of each value.
-func mergeGauges(qv *QueueView, gauges map[string]int64) {
-	for name, value := range gauges {
-		if setter, ok := taskGaugeFields[name]; ok {
-			setter(&qv.Tasks, value)
+// serverView assembles the wire server's view from its scope's labeled instruments.
+func serverView(counters, gauges map[string]int64, histograms map[string]HistogramView, withHistograms bool) ServerView {
+	v := ServerView{
+		Connections:         gauges[ServerConnections],
+		ConnectionsRejected: counters[ServerConnectionsRejected],
+		AuthFailures:        counters[ServerAuthFailures],
+		ZeroCopyBytes:       counters[ServerZeroCopyBytes],
+	}
+	ops := make(map[string]*OpView)
+	op := func(name string) *OpView {
+		if o, ok := ops[name]; ok {
+			return o
+		}
+		o := &OpView{Op: name}
+		ops[name] = o
+		return o
+	}
+	for key, n := range counters {
+		switch name, values := SplitLabeled(key); {
+		case name == ServerOps && len(values) == 1:
+			op(values[0]).Calls = n
+		case name == ServerOpErrors && len(values) == 2:
+			o := op(values[0])
+			if o.Errors == nil {
+				o.Errors = make(map[string]int64)
+			}
+			o.Errors[values[1]] = n
+		}
+	}
+	if withHistograms {
+		for key, h := range histograms {
+			if name, values := SplitLabeled(key); name == ServerOpDuration && len(values) == 1 {
+				op(values[0]).Duration = h
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(ops)) {
+		v.Ops = append(v.Ops, *ops[name])
+	}
+	return v
+}
+
+// mergeOwned folds src into dst, dropping instruments a queue of this kind does not carry:
+// the engine registers every instrument under both kinds.
+func mergeOwned(dst *map[string]int64, src map[string]int64, kind string) {
+	for key, v := range src {
+		if !owns(key, kind) {
 			continue
 		}
-		if qv.Gauges == nil {
-			qv.Gauges = make(map[string]int64, len(gauges))
+		if *dst == nil {
+			*dst = make(map[string]int64, len(src))
 		}
-		qv.Gauges[name] = value
+		(*dst)[key] = v
 	}
 }
 
-func mergeInt64(dst *map[string]int64, src map[string]int64) {
-	if len(src) == 0 {
-		return
-	}
-	if *dst == nil {
-		*dst = make(map[string]int64, len(src))
-	}
-	maps.Copy((*dst), src)
-}
-
-func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramSnapshot) {
-	if len(src) == 0 {
-		return
-	}
-	if *dst == nil {
-		*dst = make(map[string]HistogramView, len(src))
-	}
+func mergeHistograms(dst *map[string]HistogramView, src map[string]HistogramView, kind string) {
 	for name, snap := range src {
-		(*dst)[name] = viewOf(snap)
+		if !owns(name, kind) {
+			continue
+		}
+		if *dst == nil {
+			*dst = make(map[string]HistogramView, len(src))
+		}
+		(*dst)[name] = snap
 	}
 }
 
+// computeRates records each queue's per-second counter increases since prev, omitting counters that did not move.
 func computeRates(prev *Snapshot, next *Snapshot) {
 	elapsed := next.Timestamp.Sub(prev.Timestamp).Seconds()
 	if elapsed <= 0 {
@@ -292,39 +357,96 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 	}
 	prevIndex := make(map[string]QueueView, len(prev.Queues))
 	for _, q := range prev.Queues {
-		prevIndex[q.Name] = q
+		prevIndex[QueueScope(q.Kind, q.Name)] = q
 	}
 	for i := range next.Queues {
-		p, ok := prevIndex[next.Queues[i].Name]
+		p, ok := prevIndex[QueueScope(next.Queues[i].Kind, next.Queues[i].Name)]
 		if !ok {
 			continue
 		}
 		n := &next.Queues[i]
-		n.Rates = Rates{
-			AppendsPerSec:  rate(p.Counters["appends"], n.Counters["appends"], elapsed),
-			ReadsPerSec:    rate(p.Counters["reads"], n.Counters["reads"], elapsed),
-			EnqueuesPerSec: rate(p.Counters["enqueues"], n.Counters["enqueues"], elapsed),
-			DequeuesPerSec: rate(p.Counters["dequeues"], n.Counters["dequeues"], elapsed),
-			BytesInPerSec:  rate(p.Counters["bytes_in"], n.Counters["bytes_in"], elapsed),
-			BytesOutPerSec: rate(p.Counters["bytes_out"], n.Counters["bytes_out"], elapsed),
+		n.Rates = nil
+		for name, cur := range n.Counters {
+			if r := rate(p.Counters[name], cur, elapsed); r > 0 {
+				if n.Rates == nil {
+					n.Rates = make(map[string]float64)
+				}
+				n.Rates[name] = r
+			}
 		}
 	}
 }
+
+// computeRecent records each queue's counter increases since base, the start of
+// the health window; with no base every count is recent, since the node just started.
+func computeRecent(base *Snapshot, next *Snapshot) {
+	prevIndex := make(map[string]QueueView)
+	if base != nil {
+		next.RecentSec = next.Timestamp.Sub(base.Timestamp).Seconds()
+		for _, q := range base.Queues {
+			prevIndex[QueueScope(q.Kind, q.Name)] = q
+		}
+	}
+	for i := range next.Queues {
+		n := &next.Queues[i]
+		p := prevIndex[QueueScope(n.Kind, n.Name)]
+		n.Recent = nil
+		for name, cur := range n.Counters {
+			if delta := cur - p.Counters[name]; delta > 0 {
+				if n.Recent == nil {
+					n.Recent = make(map[string]int64)
+				}
+				n.Recent[name] = delta
+			}
+		}
+		if next.RecentSec >= trendWindow.Seconds() {
+			groupTrends(p.Groups, n.Groups)
+		}
+	}
+}
+
+// trendWindow is the shortest window a group trend is judged over, so a node that
+// just started does not call a group stalled for missing one tick's commit.
+const trendWindow = HealthWindow / 2
+
+// groupTrends classifies each group in next against its position at the start of the window.
+func groupTrends(base, next []GroupView) {
+	for i := range next {
+		g := &next[i]
+		j := slices.IndexFunc(base, func(b GroupView) bool { return b.Name == g.Name })
+		switch {
+		case j < 0:
+		case g.Lag == 0:
+			g.Trend = TrendKeepingUp
+		case g.Committed == base[j].Committed:
+			g.Trend = TrendStalled
+		case g.Lag > base[j].Lag && g.TimeLag > base[j].TimeLag:
+			g.Trend = TrendFallingBehind
+		default:
+			g.Trend = TrendKeepingUp
+		}
+	}
+}
+
+// cpuCores is the process's CPU time between two ticks per second of wall time: how many cores it kept busy.
+func cpuCores(prev *Snapshot, next Snapshot) float64 {
+	if prev == nil {
+		return 0
+	}
+	wall := next.Timestamp.Sub(prev.Timestamp).Seconds()
+	used := cpuSeconds(next.Process) - cpuSeconds(prev.Process)
+	if wall <= 0 || used <= 0 {
+		return 0
+	}
+	return used / wall
+}
+
+// cpuSeconds is the process's cumulative user and system CPU time.
+func cpuSeconds(p ProcessView) float64 { return p.CPUSecondsUser + p.CPUSecondsSys }
 
 func rate(prev, cur int64, elapsed float64) float64 {
 	if cur <= prev {
 		return 0
 	}
 	return float64(cur-prev) / elapsed
-}
-
-func totalize(snap Snapshot) TotalsView {
-	t := TotalsView{Queues: len(snap.Queues)}
-	for _, q := range snap.Queues {
-		if v := q.Gauges["messages"]; v > 0 {
-			t.Messages += uint64(v)
-		}
-		t.Bytes += q.Gauges["size_bytes"]
-	}
-	return t
 }

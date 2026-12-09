@@ -26,11 +26,11 @@ func runConsume(ctx context.Context, r *runner) error {
 	}
 
 	r.beginPhase(PhaseMeasure)
-	r.beginMeasure()
+	r.beginMeasure(ctx)
 	if err := r.consume(ctx, func() bool { return r.limitReached(r.consumed.Load()) }, true); err != nil {
 		return err
 	}
-	r.endMeasure(time.Now())
+	r.endMeasure(ctx)
 	r.endPhase(time.Now())
 
 	r.beginPhase(PhaseDrain)
@@ -202,6 +202,7 @@ func (r *runner) logConsumeWorker(ctx context.Context, until func() bool, idle *
 			}
 			return err
 		}
+		took := time.Since(began)
 		idle.Store(0)
 		for _, rec := range records {
 			if r.opts.Verify {
@@ -209,35 +210,60 @@ func (r *runner) logConsumeWorker(ctx context.Context, until func() bool, idle *
 					return verr
 				}
 			}
+			if r.tracksDelivery() {
+				r.e2e.record(began.Add(took).Sub(rec.Timestamp))
+			}
 			r.consumed.Add(int64(len(rec.Payload)))
 			r.addPhaseBytes(int64(len(rec.Payload)))
 		}
 		if len(records) > 0 {
-			r.measure.AddMessages(int64(len(records)))
-			r.measure.Record(time.Since(began))
+			r.consumers.Record(took, int64(len(records)))
 		}
 	}
 }
 
 // ensureCursors builds one cursor per log queue, anchored at its oldest retained offset.
 func (r *runner) ensureCursors(ctx context.Context) {
+	r.cursorsMu.Lock()
+	defer r.cursorsMu.Unlock()
 	if r.cursors != nil {
 		return
 	}
-	r.cursors = make([]*queueCursor, len(r.logQueues))
+	cursors := make([]*queueCursor, len(r.logQueues))
 	for i, q := range r.logQueues {
 		cursor := &queueCursor{q: q}
 		if minOffset, err := q.MinOffset(ctx); err == nil {
 			cursor.next = minOffset
 		}
-		r.cursors[i] = cursor
+		cursors[i] = cursor
 	}
+	r.cursors = cursors
 }
 
 // pickCursor rotates through the run's cursors to spread reads across queues.
 func (r *runner) pickCursor() *queueCursor {
-	idx := int(r.cursorPick.Add(1)-1) % len(r.cursors)
-	return r.cursors[idx]
+	r.cursorsMu.Lock()
+	cursors := r.cursors
+	r.cursorsMu.Unlock()
+	idx := int(r.cursorPick.Add(1)-1) % len(cursors)
+	return cursors[idx]
+}
+
+// consumerPosition sums how far the log consumers have claimed, or reports false before they start.
+func (r *runner) consumerPosition() (uint64, bool) {
+	r.cursorsMu.Lock()
+	cursors := r.cursors
+	r.cursorsMu.Unlock()
+	if cursors == nil {
+		return 0, false
+	}
+	var total uint64
+	for _, c := range cursors {
+		c.mu.Lock()
+		total += c.next
+		c.mu.Unlock()
+	}
+	return total, true
 }
 
 // consumeTask dequeues, verifies, and acknowledges tasks from every queue.
@@ -274,6 +300,7 @@ func (r *runner) taskConsumeWorker(ctx context.Context, q mikyu.TaskQueue, until
 		if until() {
 			return nil
 		}
+		began := time.Now()
 		task, err := q.TryDequeue(ctx)
 		switch {
 		case errors.Is(err, mikyu.ErrTaskNotAvailable):
@@ -284,12 +311,16 @@ func (r *runner) taskConsumeWorker(ctx context.Context, q mikyu.TaskQueue, until
 		case err != nil:
 			return err
 		}
-		began := time.Now()
+		delivered := time.Now()
+		if r.tracksDelivery() && task.Attempts == 1 {
+			r.e2e.record(delivered.Sub(task.ScheduledAt))
+		}
 		if r.opts.Verify {
 			if verr := verifyPayload(w.Seed, task.Offset, task.Payload); verr != nil {
 				return verr
 			}
 		}
+		settled := time.Now()
 		if r.ackDecision(task.Offset) {
 			if err := q.Ack(ctx, task); err != nil {
 				return err
@@ -299,8 +330,7 @@ func (r *runner) taskConsumeWorker(ctx context.Context, q mikyu.TaskQueue, until
 		}
 		r.consumed.Add(int64(len(task.Payload)))
 		r.addPhaseBytes(int64(len(task.Payload)))
-		r.measure.AddMessages(1)
-		r.measure.Record(time.Since(began))
+		r.consumers.Record(delivered.Sub(began)+time.Since(settled), 1) // the dequeue and its ack, not the verification between them
 	}
 }
 

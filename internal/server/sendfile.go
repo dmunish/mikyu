@@ -34,26 +34,29 @@ func (s *Server) streamSpans(conn net.Conn, q logqueue.Log, op byte, start uint6
 	if err != nil || len(spans) == 0 {
 		return false
 	}
-	if err := streamRecordSpans(conn, op, spans); err != nil {
+	sent, err := streamRecordSpans(conn, op, spans)
+	s.metrics.zeroCopy.Add(sent)
+	if err != nil {
 		_ = conn.Close()
 	}
 	return true
 }
 
-// streamRecordSpans writes one record-list frame to conn, streaming each file-backed payload straight from disk.
-func streamRecordSpans(conn net.Conn, op byte, spans []engine.PayloadSpan) error {
+// streamRecordSpans writes one record-list frame to conn, streaming each file-backed
+// payload straight from disk; sent counts the payload bytes that took the zero-copy path.
+func streamRecordSpans(conn net.Conn, op byte, spans []engine.PayloadSpan) (sent int64, err error) {
 	total := 5
 	for i := range spans {
 		total += protocol.RecordFramingLen(spans[i].ID, spans[i].Group) + spans[i].PayloadLen
 	}
 	if uint32(total) > protocol.MaxFrameBytes {
-		return errors.New("streamed frame exceeds maximum size")
+		return 0, errors.New("streamed frame exceeds maximum size")
 	}
 	if err := protocol.WriteFrameHeader(conn, uint32(total)); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := conn.Write([]byte{op}); err != nil {
-		return err
+		return 0, err
 	}
 
 	var buf protocol.Buffer
@@ -67,13 +70,14 @@ func streamRecordSpans(conn net.Conn, op byte, spans []engine.PayloadSpan) error
 		}
 		buf.WriteRecordFraming(sp.Offset, sp.ID, sp.Timestamp, sp.Group, sp.PayloadLen)
 		if err := flushBuf(conn, &buf); err != nil {
-			return err
+			return sent, err
 		}
 		if err := sendPayload(conn, sp); err != nil {
-			return err
+			return sent, err
 		}
+		sent += int64(sp.PayloadLen)
 	}
-	return flushBuf(conn, &buf)
+	return sent, flushBuf(conn, &buf)
 }
 
 // flushBuf writes any buffered framing bytes to conn and empties the buffer.

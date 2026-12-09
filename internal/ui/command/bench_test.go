@@ -17,7 +17,7 @@ import (
 // benchRunFlags are the presentation flags every run registers.
 var benchRunFlags = []string{
 	"mode", "dir", "target", "access", "out", "persist", "cleanup-stale",
-	"quiet", "verify", "cold", "cpu", "metric", "file",
+	"quiet", "verify", "cold", "cpu", "file",
 }
 
 func TestResolveVerbFindsSubcommands(t *testing.T) {
@@ -75,7 +75,7 @@ func TestBenchFlagSetCoversEveryParam(t *testing.T) {
 // TestBenchFlagSetCarriesEveryMode proves one flag set serves all four modes.
 func TestBenchFlagSetCarriesEveryMode(t *testing.T) {
 	fs := command.BenchFlagSet(&command.BenchArgs{})
-	for _, name := range []string{"mode", "preload", "rate", "rate-schedule", "keys", "ack-rate", "crash-after-bytes"} {
+	for _, name := range []string{"mode", "preload", "rate", "schedule", "keys", "ack-rate", "crash-after-bytes"} {
 		assert.NotNil(t, fs.Lookup(name), "bench run is missing --%s", name)
 	}
 }
@@ -155,12 +155,17 @@ func TestBenchOutputIsHumanScaledInAPipe(t *testing.T) {
 			Kind: "log", MsgSize: 1024, Bytes: 1 << 30, Workers: 4, Batch: 64,
 		},
 		Metrics: &result.MetricsView{
-			ThroughputMsgs:  240123,
-			ThroughputBytes: 245 << 20,
-			BoundFired:      "bytes",
-			LatencyUncorrected: result.HistogramView{
-				P50: 42_000, P90: 180_000, P99: 1_200_000, Max: 8_100_000,
+			Producers: &result.SideView{
+				ThroughputMsgs:  240123,
+				ThroughputBytes: 245 << 20,
+				Latency: result.HistogramView{
+					P50: 42_000, P90: 180_000, P99: 1_200_000, Max: 8_100_000,
+				},
+				Service: result.HistogramView{
+					P50: 42_000, P90: 180_000, P99: 1_200_000, Max: 8_100_000,
+				},
 			},
+			BoundFired: "bytes",
 		},
 	}, "./bench/bench-human"))
 
@@ -207,7 +212,7 @@ func TestRunBenchWritesASummaryAndNoProgressBar(t *testing.T) {
 	out := stdout.String()
 	assert.Contains(t, out, filepath.Base(run))
 	assert.Contains(t, out, "spec")
-	assert.Contains(t, out, "MSGS/S")
+	assert.Contains(t, out, "PRODUCED/S")
 	assert.NotContains(t, stderr.String(), "\x1b[", "a pipe never gets a progress bar")
 }
 

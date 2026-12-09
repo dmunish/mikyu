@@ -23,14 +23,25 @@ func TestRemoteAccessRequiresTarget(t *testing.T) {
 func TestDaemonAccess(t *testing.T) {
 	opts := baseOptions(t, ModeProduce)
 	opts.Access = AccessDaemon
-	opts.Workload.Duration = 300 * time.Millisecond
+	opts.Workload.Duration = 500 * time.Millisecond
 
 	res, err := Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.True(t, res.Complete)
 	assert.Equal(t, "daemon", res.Access)
 	assert.NotEmpty(t, res.AccessTarget)
-	assert.Greater(t, res.Metrics.Messages, int64(0))
+	assert.Greater(t, res.Metrics.Producers.Messages, int64(0))
+
+	resources := res.Metrics.Resources
+	require.NotNil(t, resources, "both processes report what the window cost")
+	assert.Positive(t, resources.Broker.CPUCoresMean)
+	assert.Positive(t, resources.Broker.CPUNSPerMsg)
+	assert.Positive(t, resources.Broker.MemPeakBytes)
+	assert.Positive(t, resources.Broker.PeakRSSBytes)
+	require.NotNil(t, resources.Client, "the bench is its own process under daemon access")
+	assert.Positive(t, resources.Client.CPUCoresMean)
+	assert.Positive(t, resources.Client.PeakRSSBytes)
+	assert.NotContains(t, res.Notes, "broker resources include the load generator; use --access daemon to separate them")
 	assert.False(t, daemon.IsDaemonAlive(res.AccessTarget), "a non-persisted daemon must be stopped")
 }
 
