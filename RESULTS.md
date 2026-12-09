@@ -29,6 +29,12 @@ reverted, and what we learned. One line per outcome; commit hashes are traceable
   (machine loaded with other apps; ratio only). Overloaded ramp no longer
   collapses: 400k–3.2M offered held 180→131k vs 152→100k, service p999
   747 → 78 ms, max 1.5 s → 266 ms, observer `Metrics` p99 1.39 s → 237 ms (`2f12f55`)
+- Map off the lock — the sealed segment's `enableMMap` (23–35 ms per roll,
+  300–490 ms on a busy disk) moves into the background seal: **1.02x**
+  throughput, but on an idle machine the 50k–200k ramp steps went from 27/59
+  seconds with p99 > 10 ms to 1/59 (median p99 4.7 → 2.4 ms, worst 55 → 10 ms).
+  Together with the off-lock fsync, the overloaded ramp holds ~242k flat and
+  service p999 is 7.4 ms (was 747 ms) (`0a5120b`)
 
 ## Attempted and reverted
 
@@ -92,11 +98,11 @@ Writer choice, 8 GiB produce, 8 workers, batch 64, 1 KiB records:
 
 ## Open items
 
-- **Residual stalls after the seal fix.** Closed-loop runs still show 1.1–1.6 s
-  service max and a 0.6–0.9 s observer `Metrics` p99, and the ramp still decays
-  slowly past 200k offered. Candidates: next-segment preallocation and
-  `enableMMap` still under `q.mu`, or the Windows dirty-page throttle inside
-  `WriteFile`. Re-measure on an idle machine first
+- **Residual roll stalls.** The WAL drain and the sealed segment's truncate
+  still run under `q.mu`; they spike to 0.1–0.55 s on a few rolls in a 30 s
+  closed-loop run. The drain must stay (zero-copy sends assume a closed segment
+  holds every write); the truncate could move with it only if that assumption
+  moves too
 
 - **18b (per-shard files):** designed (rank-based index addressing, per-shard
   reservation frontiers, truncation holes) — est. 3–5 days; pays only on NVMe
