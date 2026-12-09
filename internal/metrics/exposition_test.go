@@ -186,20 +186,29 @@ func TestExpositionInfoDials(t *testing.T) {
 	assert.IsIncreasing(t, keys, "label keys must be sorted")
 }
 
-// TestExpositionInfoSkipsInternalScopes: a non-queue scope is not a queue.
-func TestExpositionInfoSkipsInternalScopes(t *testing.T) {
-	snap := Snapshot{Queues: []QueueView{
-		{Name: "events", Kind: "log"},
-		{Name: "server", Kind: internalKind, Gauges: map[string]int64{"connections": 3},
-			Counters: map[string]int64{"connections_rejected": 1}},
-	}}
-	out := renderCollector(t, snap, CollectOptions{PerQueue: true})
+// TestExpositionServerFamilies: the wire server is its own family, never a queue,
+// and is emitted whether or not per-queue series are on.
+func TestExpositionServerFamilies(t *testing.T) {
+	snap := Snapshot{
+		Queues: []QueueView{{Name: "events", Kind: "log"}},
+		Server: ServerView{Connections: 3, ConnectionsRejected: 1, AuthFailures: 2, Ops: []OpView{
+			{Op: "append", Calls: 9, Errors: map[string]int64{"queue_not_found": 2}, Duration: lintHistogram},
+			{Op: "list_queues", Calls: 4},
+		}},
+	}
+	out := renderCollector(t, snap, CollectOptions{Histograms: true})
 
-	assert.Equal(t, 1, strings.Count(out, "mikyu_queue_info{"))
-	assert.Contains(t, out, `mikyu_queue_info{`)
-	assert.NotContains(t, out, `mikyu_queue_info{kind="internal"`)
-	assert.Contains(t, out, `mikyu_queue_connections{kind="internal",queue="server"} 3`)
-	assert.Contains(t, out, `mikyu_queue_op_connections_rejected_total{kind="internal",queue="server"} 1`)
+	assert.Contains(t, out, `mikyu_server_connections 3`)
+	assert.Contains(t, out, `mikyu_server_connections_rejected_total 1`)
+	assert.Contains(t, out, `mikyu_server_auth_failures_total 2`)
+	assert.Contains(t, out, `mikyu_server_ops_total{op="append"} 9`)
+	assert.Contains(t, out, `mikyu_server_ops_total{op="list_queues"} 4`)
+	assert.Contains(t, out, `mikyu_server_op_errors_total{code="queue_not_found",op="append"} 2`)
+	assert.Contains(t, out, `mikyu_server_op_duration_seconds_count{op="append"} 7`)
+	assert.NotContains(t, out, `queue="server"`)
+	assert.NotContains(t, out, "mikyu_queue_", "per-queue series stay off without PerQueue")
+
+	assert.NotContains(t, renderCollector(t, Snapshot{}, CollectOptions{}), "mikyu_server_", "an embedded node has no server")
 }
 
 // TestExpositionNoNaNOrInf: no sample value is NaN or infinite.
@@ -525,11 +534,9 @@ func TestExpositionNameTablesAreConsistent(t *testing.T) {
 	}
 }
 
-// TestExpositionServerOpHelpDerived: server op counters describe themselves.
-func TestExpositionServerOpHelpDerived(t *testing.T) {
-	assert.Equal(t, "Server append operations.", counterHelpFor("op_append"))
-	assert.Equal(t, "Server create queue operations.", counterHelpFor("op_create_queue"))
-	assert.Equal(t, "Queue counter.", counterHelpFor("not_an_op"))
+// TestExpositionCounterHelp: a queue counter documents itself, falling back for an unknown key.
+func TestExpositionCounterHelp(t *testing.T) {
+	assert.Equal(t, "Queue counter.", counterHelpFor("not_a_counter"))
 	assert.Equal(t, "Log appends.", counterHelpFor("appends"))
 }
 
@@ -577,8 +584,6 @@ func fullSurfaceSnapshot() Snapshot {
 	for key := range histogramNames {
 		histograms[key] = lintHistogram
 	}
-	histograms["op_append_duration"] = lintHistogram
-	histograms["op_0xff_duration"] = lintHistogram
 	histograms["custom_latency"] = lintHistogram
 
 	logQueue := QueueView{
@@ -633,6 +638,9 @@ func fullSurfaceSnapshot() Snapshot {
 			CacheBytes: 1, CacheLimit: 2, CacheHits: 30, CacheMisses: 2,
 			CommittedBytes: 1000, FlushedBytes: 900, PendingBytes: 100, OffsetStoreBytes: 7,
 		},
+		Server: ServerView{Connections: 2, ConnectionsRejected: 1, AuthFailures: 1, Ops: []OpView{
+			{Op: "append", Calls: 3, Errors: map[string]int64{"queue_not_found": 1}, Duration: lintHistogram},
+		}},
 		Totals: TotalsView{Queues: 2, Messages: 11, Bytes: 5120},
 		Queues: []QueueView{logQueue, taskQueue},
 	}
@@ -656,7 +664,7 @@ func TestExpositionLintFullSurface(t *testing.T) {
 }
 
 // labelAllowlist is every label name the exposition may place on a series.
-// The only per-sample variable dimensions are queue, group, and lock; the rest
+// The per-sample variable dimensions are queue, group, lock, op, and code; the rest
 // are fixed per series, so cardinality stays bounded by the node's queues.
 var labelAllowlist = map[string]bool{
 	// fixed identity and dial labels on mikyu_queue_info
@@ -668,6 +676,8 @@ var labelAllowlist = map[string]bool{
 	"max_segment_age": true, "os": true, "queue": true, "spec_version": true,
 	// variable label dimensions
 	"group": true, "lock": true, "state": true, "quantile": true, "le": true,
+	// bounded by the wire protocol: one op per opcode, one code per wire error
+	"op": true, "code": true,
 	// fixed single-value labels
 	"data_dir": true,
 }
@@ -709,6 +719,10 @@ func TestExpositionTopNCap(t *testing.T) {
 
 // coveredFields lists every Snapshot leaf the exposition exports, as a series or a label.
 var coveredFields = []string{
+	"Snapshot.Server.Connections", "Snapshot.Server.ConnectionsRejected", "Snapshot.Server.AuthFailures",
+	"Snapshot.Server.Ops[].Op", "Snapshot.Server.Ops[].Calls", "Snapshot.Server.Ops[].Errors",
+	"Snapshot.Server.Ops[].Duration.Bounds", "Snapshot.Server.Ops[].Duration.Counts",
+	"Snapshot.Server.Ops[].Duration.Sum", "Snapshot.Server.Ops[].Duration.Total",
 	"Snapshot.Build.SpecVersion", "Snapshot.Build.GoVersion", "Snapshot.Build.OS", "Snapshot.Build.Arch",
 	"Snapshot.Runtime.Goroutines", "Snapshot.Runtime.GOMAXPROCS", "Snapshot.Runtime.UptimeSec",
 	"Snapshot.Runtime.GoroutineStates.Running", "Snapshot.Runtime.GoroutineStates.Runnable", "Snapshot.Runtime.GoroutineStates.Waiting",
@@ -750,15 +764,21 @@ var coveredFields = []string{
 
 // skipFields lists Snapshot paths the exposition deliberately does not export, with a reason.
 var skipFields = map[string]string{
-	"Snapshot.Disabled":           "not a measurement; the exporter emits nothing useful when metrics are off",
-	"Snapshot.Timestamp":          "Prometheus timestamps its own scrapes",
-	"Snapshot.Session":            "static session config; the JSON endpoint's job",
-	"Snapshot.Queues[].Spec":      "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Queues[].Derived":   "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Queues[].Effective": "static config; collapsed into the mikyu_queue_info labels",
-	"Snapshot.Process.CPUCores":   "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
-	"Snapshot.Queues[].Recent":    "counter increases over the health window; increase() over the counters gives any window",
-	"Snapshot.RecentSec":          "the span the Recent counts cover; it has no meaning without them",
+	"Snapshot.Disabled":                   "not a measurement; the exporter emits nothing useful when metrics are off",
+	"Snapshot.Timestamp":                  "Prometheus timestamps its own scrapes",
+	"Snapshot.Session":                    "static session config; the JSON endpoint's job",
+	"Snapshot.Queues[].Spec":              "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Queues[].Derived":           "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Queues[].Effective":         "static config; collapsed into the mikyu_queue_info labels",
+	"Snapshot.Process.CPUCores":           "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
+	"Snapshot.Queues[].Recent":            "counter increases over the health window; increase() over the counters gives any window",
+	"Snapshot.RecentSec":                  "the span the Recent counts cover; it has no meaning without them",
+	"Snapshot.Server.Ops[].Duration.P50":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
+	"Snapshot.Server.Ops[].Duration.P90":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
+	"Snapshot.Server.Ops[].Duration.P95":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
+	"Snapshot.Server.Ops[].Duration.P99":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
+	"Snapshot.Server.Ops[].Duration.P999": "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
+	"Snapshot.Server.Ops[].Duration.Max":  "a bucket bound, not an observation; the buckets carry it",
 }
 
 // walkLeaves reports every leaf field path of t, using [] for slice elements.

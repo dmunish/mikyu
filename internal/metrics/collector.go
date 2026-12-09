@@ -245,6 +245,10 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 			continue
 		}
 		counters, gauges, histograms := scope.read()
+		if scope.Name() == ServerScope {
+			snap.Server = serverView(counters, gauges, histograms, c.cfg.Histograms)
+			continue
+		}
 		pos, ok := index[scope.Name()]
 		if !ok {
 			kind, name, isQueue := SplitQueueScope(scope.Name())
@@ -267,6 +271,47 @@ func (c *Collector) mergeScopes(snap *Snapshot) {
 	for i := range snap.Queues {
 		fillTaskViews(&snap.Queues[i])
 	}
+}
+
+// serverView assembles the wire server's view from its scope's labeled instruments.
+func serverView(counters, gauges map[string]int64, histograms map[string]HistogramSnapshot, withHistograms bool) ServerView {
+	v := ServerView{
+		Connections:         gauges[ServerConnections],
+		ConnectionsRejected: counters[ServerConnectionsRejected],
+		AuthFailures:        counters[ServerAuthFailures],
+	}
+	ops := make(map[string]*OpView)
+	op := func(name string) *OpView {
+		if o, ok := ops[name]; ok {
+			return o
+		}
+		o := &OpView{Op: name}
+		ops[name] = o
+		return o
+	}
+	for key, n := range counters {
+		switch name, values := SplitLabeled(key); {
+		case name == ServerOps && len(values) == 1:
+			op(values[0]).Calls = n
+		case name == ServerOpErrors && len(values) == 2:
+			o := op(values[0])
+			if o.Errors == nil {
+				o.Errors = make(map[string]int64)
+			}
+			o.Errors[values[1]] = n
+		}
+	}
+	if withHistograms {
+		for key, h := range histograms {
+			if name, values := SplitLabeled(key); name == ServerOpDuration && len(values) == 1 {
+				op(values[0]).Duration = viewOf(h)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(ops)) {
+		v.Ops = append(v.Ops, *ops[name])
+	}
+	return v
 }
 
 // fillTaskViews copies the task driver's flow-control instruments into the typed

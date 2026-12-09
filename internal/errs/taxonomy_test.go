@@ -221,3 +221,13 @@ func findModuleRoot() (string, error) {
 		dir = parent
 	}
 }
+
+// TestEveryWireCodeHasAMetricName: server metrics label errors by name, so every mapped code needs one.
+func TestEveryWireCodeHasAMetricName(t *testing.T) {
+	for _, e := range Table {
+		name := protocol.ErrCodeName(e.Code)
+		if strings.HasPrefix(name, "0x") {
+			t.Errorf("wire code %#x (%v) has no metric name in protocol.ErrCodeName", e.Code, e.Sentinel)
+		}
+	}
+}

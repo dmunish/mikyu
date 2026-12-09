@@ -21,6 +21,7 @@ type Snapshot struct {
 	Locks     LocksView     `json:"locks"`
 	Session   spec.Spec     `json:"session,omitzero"`
 	Storage   StorageView   `json:"storage"`
+	Server    ServerView    `json:"server,omitzero"`
 	Queues    []QueueView   `json:"queues"`
 	Totals    TotalsView    `json:"totals"`
 	// RecentSec is how many seconds each queue's Recent counts cover, at most HealthWindow.
@@ -146,6 +147,35 @@ type StorageView struct {
 	FlushedBytes     int64  `json:"flushed_bytes"`
 	PendingBytes     int64  `json:"pending_bytes"`
 	OffsetStoreBytes int64  `json:"offset_store_bytes"`
+}
+
+// The wire server's scope and the instruments it holds. Per-op series are
+// Labeled by op name, and errors by op and wire error name.
+const (
+	ServerScope               = "server"
+	ServerConnections         = "connections"
+	ServerConnectionsRejected = "connections_rejected"
+	ServerAuthFailures        = "auth_failures"
+	ServerOps                 = "ops"
+	ServerOpErrors            = "op_errors"
+	ServerOpDuration          = "op_duration"
+)
+
+// ServerView reports the wire server: connections and every operation it dispatched.
+type ServerView struct {
+	Connections         int64    `json:"connections"`
+	ConnectionsRejected int64    `json:"connections_rejected"`
+	AuthFailures        int64    `json:"auth_failures"`
+	Ops                 []OpView `json:"ops,omitempty"`
+}
+
+// OpView reports one wire operation: calls, failures by wire error, and latency.
+type OpView struct {
+	Op     string           `json:"op"`
+	Calls  int64            `json:"calls"`
+	Errors map[string]int64 `json:"errors,omitempty"`
+	// Duration covers calls that never long-polled; a parked fetch or dequeue measures its client's wait, not the server.
+	Duration HistogramView `json:"duration,omitzero"`
 }
 
 // StorageQueueView is one queue's on-disk and cache state.

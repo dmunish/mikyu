@@ -160,6 +160,7 @@ func runOpScript(t *testing.T, c Client) opScriptResults {
 
 	snap, err := c.Metrics(ctx)
 	require.NoError(t, err)
+	snap.Server = metrics.ServerView{} // only a remote node has a wire server to report
 	for _, qv := range snap.Queues {
 		r.metricsNames = append(r.metricsNames, qv.Name)
 		r.metricsKinds[qv.Name] = qv.Kind

@@ -61,9 +61,9 @@ func TestMetricsHTTPPrometheus(t *testing.T) {
 	assert.Contains(t, string(body), "mikyu_totals_queues")
 }
 
-// The preregistered server scope yields a queue view, so per-queue mode must
-// label its series even before any traffic flows.
-func TestMetricsHTTPPrometheusPerQueue(t *testing.T) {
+// The server is its own family, registered when it starts, so its op series
+// appear before any traffic flows and never as a queue.
+func TestMetricsHTTPPrometheusServerFamilies(t *testing.T) {
 	listen := freeTCPAddr(t)
 	finish := startMetricsDaemon(t, listen, "--metrics-per-queue-prometheus")
 	defer finish()
@@ -75,7 +75,9 @@ func TestMetricsHTTPPrometheusPerQueue(t *testing.T) {
 
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
-	assert.Contains(t, string(body), `queue="server"`)
+	assert.Contains(t, string(body), `mikyu_server_ops_total{op="append"}`)
+	assert.Contains(t, string(body), "mikyu_server_connections ")
+	assert.NotContains(t, string(body), `queue="server"`)
 }
 
 func TestMetricsHTTPJSON(t *testing.T) {
@@ -93,7 +95,8 @@ func TestMetricsHTTPJSON(t *testing.T) {
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&snap))
 	assert.Positive(t, snap.Runtime.Goroutines)
 	_, ok := snap.Queue("server")
-	assert.True(t, ok)
+	assert.False(t, ok, "the server is not a queue")
+	assert.NotEmpty(t, snap.Server.Ops)
 }
 
 func TestMetricsHTTPHistory(t *testing.T) {

@@ -43,6 +43,20 @@ func SplitQueueScope(scope string) (kind, name string, ok bool) {
 	return strings.Cut(scope, "/")
 }
 
+// Labeled names one series of a labeled instrument: the name, then its label values in braces.
+func Labeled(name string, values ...string) string {
+	return name + "{" + strings.Join(values, ",") + "}"
+}
+
+// SplitLabeled parses a name built by Labeled; a plain name has no values.
+func SplitLabeled(key string) (name string, values []string) {
+	name, rest, ok := strings.Cut(key, "{")
+	if !ok || !strings.HasSuffix(rest, "}") {
+		return key, nil
+	}
+	return name, strings.Split(strings.TrimSuffix(rest, "}"), ",")
+}
+
 // Config returns the registry's configuration.
 func (r *Registry) Config() Config { return r.cfg }
 

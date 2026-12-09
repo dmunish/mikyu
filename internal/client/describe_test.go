@@ -9,6 +9,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/manager"
+	"github.com/dmunish/mikyu/internal/metrics"
 	"github.com/dmunish/mikyu/internal/node"
 	"github.com/dmunish/mikyu/internal/server"
 	"github.com/dmunish/mikyu/internal/spec"
@@ -114,6 +115,8 @@ func TestEmbeddedMetricsMatchesRemote(t *testing.T) {
 	require.NoError(t, err)
 
 	embSnap.Timestamp, remSnap.Timestamp = time.Time{}, time.Time{}
+	require.NotEmpty(t, remSnap.Server.Ops, "the remote node reports the server that answered")
+	remSnap.Server = metrics.ServerView{} // an embedded node serves no wire clients
 	assert.Equal(t, jsonKeys(t, embSnap), jsonKeys(t, remSnap), "top-level snapshot shape differs")
 	embQ, embOK := embSnap.Queue("q")
 	remQ, remOK := remSnap.Queue("q")
@@ -239,4 +242,3 @@ func jsonKeys(t *testing.T, v any) []string {
 	sort.Strings(keys)
 	return keys
 }
-

@@ -56,6 +56,7 @@ func (c *SnapshotCollector) Collect(ch chan<- prometheus.Metric) {
 	e.scheduler(snap)
 	e.locks(snap)
 	e.storage(snap)
+	e.server(snap, c.opts)
 	e.totals(snap)
 	if c.opts.PerQueue {
 		e.queues(snap, c.opts)
@@ -307,6 +308,35 @@ func (e exposition) storage(s Snapshot) {
 	e.series("mikyu_storage_flushed_bytes_total", "Bytes durable on disk.", dto.MetricType_COUNTER, float64(s.Storage.FlushedBytes))
 	e.series("mikyu_storage_pending_bytes", "Bytes acknowledged but not yet durable.", dto.MetricType_GAUGE, float64(s.Storage.PendingBytes))
 	e.series("mikyu_storage_offset_store_bytes", "Bytes of consumer-group offset store.", dto.MetricType_GAUGE, float64(s.Storage.OffsetStoreBytes))
+}
+
+// server emits the wire server's connections and per-op calls, errors, and latency.
+// A node serving no wire clients (embedded) has no server scope and emits nothing.
+func (e exposition) server(s Snapshot, opts CollectOptions) {
+	v := s.Server
+	if len(v.Ops) == 0 && v.Connections == 0 && v.ConnectionsRejected == 0 && v.AuthFailures == 0 {
+		return
+	}
+	e.series("mikyu_server_connections", "Open client connections.", dto.MetricType_GAUGE, float64(v.Connections))
+	e.series("mikyu_server_connections_rejected_total", "Connections refused at the connection limit.", dto.MetricType_COUNTER, float64(v.ConnectionsRejected))
+	e.series("mikyu_server_auth_failures_total", "Connections refused for a missing or bad credential.", dto.MetricType_COUNTER, float64(v.AuthFailures))
+	for _, o := range v.Ops {
+		e.series("mikyu_server_ops_total", "Operations dispatched, by op.", dto.MetricType_COUNTER, float64(o.Calls), [2]string{"op", o.Op})
+	}
+	for _, o := range v.Ops {
+		for _, code := range slices.Sorted(maps.Keys(o.Errors)) {
+			e.series("mikyu_server_op_errors_total", "Operations answered with a wire error, by op and error.",
+				dto.MetricType_COUNTER, float64(o.Errors[code]), [2]string{"op", o.Op}, [2]string{"code", code})
+		}
+	}
+	if !opts.Histograms {
+		return
+	}
+	for _, o := range v.Ops {
+		if o.Duration.Total > 0 || len(o.Duration.Bounds) > 0 {
+			e.histogram("mikyu_server_op_duration_seconds", "Server-side latency of operations that never long-polled.", o.Duration, [2]string{"op", o.Op})
+		}
+	}
 }
 
 // totals emits the node-wide rollup.
@@ -703,15 +733,9 @@ func helpOr(help map[string]string, key, fallback string) string {
 	return fallback
 }
 
-// counterHelpFor documents a counter, deriving a line for the server op family.
+// counterHelpFor documents a queue counter.
 func counterHelpFor(key string) string {
-	if text, ok := counterHelp[key]; ok {
-		return text
-	}
-	if op, found := strings.CutPrefix(key, "op_"); found {
-		return "Server " + strings.ReplaceAll(op, "_", " ") + " operations."
-	}
-	return "Queue counter."
+	return helpOr(counterHelp, key, "Queue counter.")
 }
 
 // The install-fault counter is emitted on its own so a healthy queue stays silent.
@@ -754,7 +778,6 @@ var gaugeNames = map[string]string{
 	"parked_fetch":          "mikyu_queue_parked_fetch",
 	"in_flight_enqueue":     "mikyu_queue_in_flight_enqueue",
 	"parked_dequeue":        "mikyu_queue_parked_dequeue",
-	"connections":           "mikyu_queue_connections",
 }
 
 var gaugeHelp = map[string]string{
@@ -771,82 +794,56 @@ var gaugeHelp = map[string]string{
 	"parked_fetch":          "Fetch calls parked waiting for data.",
 	"in_flight_enqueue":     "Enqueues in flight.",
 	"parked_dequeue":        "Dequeues parked waiting for a task.",
-	"connections":           "Open server connections.",
 }
 
 var counterNames = map[string]string{
-	"appends":              "mikyu_queue_appends_total",
-	"reads":                "mikyu_queue_reads_total",
-	"bytes_in":             "mikyu_queue_bytes_in_total",
-	"bytes_out":            "mikyu_queue_bytes_out_total",
-	"segment_rolls":        "mikyu_queue_segment_rolls_total",
-	"group_commits":        "mikyu_queue_group_commits_total",
-	"cache_hits":           "mikyu_queue_cache_hits_total",
-	"cache_misses":         "mikyu_queue_cache_misses_total",
-	"wal_flushes":          "mikyu_queue_wal_flushes_total",
-	"wal_block_events":     "mikyu_queue_wal_block_events_total",
-	"fetch_park_events":    "mikyu_queue_fetch_park_events_total",
-	"enqueues":             "mikyu_queue_enqueues_total",
-	"dequeues":             "mikyu_queue_dequeues_total",
-	"acks":                 "mikyu_queue_acks_total",
-	"nacks":                "mikyu_queue_nacks_total",
-	"extends":              "mikyu_queue_extends_total",
-	"dlq_acks":             "mikyu_queue_dlq_acks_total",
-	"dlq_overflow":         "mikyu_queue_dlq_overflow_total",
-	"task_stalls":          "mikyu_queue_task_stalls_total",
-	"dequeue_park_events":  "mikyu_queue_dequeue_park_events_total",
-	"queue_full_events":    "mikyu_queue_queue_full_events_total",
-	"retry_budget_drops":   "mikyu_queue_retry_budget_drops_total",
-	"connections_rejected": "mikyu_queue_op_connections_rejected_total",
-	"op_create_queue":      "mikyu_queue_op_creates_total",
-	"op_delete_queue":      "mikyu_queue_op_deletes_total",
-	"op_list_queues":       "mikyu_queue_op_lists_total",
-	"op_update_queue":      "mikyu_queue_op_updates_total",
-	"op_describe_queue":    "mikyu_queue_op_describes_total",
-	"op_truncate":          "mikyu_queue_op_truncates_total",
-	"op_metrics":           "mikyu_queue_op_metrics_total",
-	"op_append":            "mikyu_queue_op_appends_total",
-	"op_append_batch":      "mikyu_queue_op_append_batches_total",
-	"op_read":              "mikyu_queue_op_reads_total",
-	"op_read_batch":        "mikyu_queue_op_read_batches_total",
-	"op_last_offset":       "mikyu_queue_op_last_offsets_total",
-	"op_min_offset":        "mikyu_queue_op_min_offsets_total",
-	"op_commit":            "mikyu_queue_op_commits_total",
-	"op_committed":         "mikyu_queue_op_committed_total",
-	"op_fetch":             "mikyu_queue_op_fetches_total",
-	"op_enqueue":           "mikyu_queue_op_enqueues_total",
-	"op_dequeue":           "mikyu_queue_op_dequeues_total",
-	"op_ack":               "mikyu_queue_op_acks_total",
-	"op_nack":              "mikyu_queue_op_nacks_total",
-	"op_extend":            "mikyu_queue_op_extends_total",
-	"op_dead_letters":      "mikyu_queue_op_dead_letters_total",
-	"op_dead_letter_ack":   "mikyu_queue_op_dead_letter_acks_total",
+	"appends":             "mikyu_queue_appends_total",
+	"reads":               "mikyu_queue_reads_total",
+	"bytes_in":            "mikyu_queue_bytes_in_total",
+	"bytes_out":           "mikyu_queue_bytes_out_total",
+	"segment_rolls":       "mikyu_queue_segment_rolls_total",
+	"group_commits":       "mikyu_queue_group_commits_total",
+	"cache_hits":          "mikyu_queue_cache_hits_total",
+	"cache_misses":        "mikyu_queue_cache_misses_total",
+	"wal_flushes":         "mikyu_queue_wal_flushes_total",
+	"wal_block_events":    "mikyu_queue_wal_block_events_total",
+	"fetch_park_events":   "mikyu_queue_fetch_park_events_total",
+	"enqueues":            "mikyu_queue_enqueues_total",
+	"dequeues":            "mikyu_queue_dequeues_total",
+	"acks":                "mikyu_queue_acks_total",
+	"nacks":               "mikyu_queue_nacks_total",
+	"extends":             "mikyu_queue_extends_total",
+	"dlq_acks":            "mikyu_queue_dlq_acks_total",
+	"dlq_overflow":        "mikyu_queue_dlq_overflow_total",
+	"task_stalls":         "mikyu_queue_task_stalls_total",
+	"dequeue_park_events": "mikyu_queue_dequeue_park_events_total",
+	"queue_full_events":   "mikyu_queue_queue_full_events_total",
+	"retry_budget_drops":  "mikyu_queue_retry_budget_drops_total",
 }
 
 var counterHelp = map[string]string{
-	"appends":              "Log appends.",
-	"reads":                "Log reads.",
-	"bytes_in":             "Bytes appended.",
-	"bytes_out":            "Bytes read.",
-	"segment_rolls":        "Segment rolls.",
-	"group_commits":        "Consumer group commits.",
-	"cache_hits":           "Read cache hits.",
-	"cache_misses":         "Read cache misses.",
-	"wal_flushes":          "WAL flushes.",
-	"wal_block_events":     "Producers blocked on a full WAL.",
-	"fetch_park_events":    "Fetch calls that parked for data.",
-	"enqueues":             "Tasks enqueued.",
-	"dequeues":             "Tasks dequeued.",
-	"acks":                 "Task acknowledgements.",
-	"nacks":                "Task negative acknowledgements.",
-	"extends":              "Task lease extensions.",
-	"dlq_acks":             "Dead-letter acknowledgements.",
-	"dlq_overflow":         "Dead letters dropped at the DLQ bound.",
-	"task_stalls":          "Leases reclaimed after expiry.",
-	"dequeue_park_events":  "Dequeues that parked waiting for a task.",
-	"queue_full_events":    "Enqueues refused at the in-flight bound.",
-	"retry_budget_drops":   "Tasks dead-lettered by the attempt budget.",
-	"connections_rejected": "Connections refused at the limit.",
+	"appends":             "Log appends.",
+	"reads":               "Log reads.",
+	"bytes_in":            "Bytes appended.",
+	"bytes_out":           "Bytes read.",
+	"segment_rolls":       "Segment rolls.",
+	"group_commits":       "Consumer group commits.",
+	"cache_hits":          "Read cache hits.",
+	"cache_misses":        "Read cache misses.",
+	"wal_flushes":         "WAL flushes.",
+	"wal_block_events":    "Producers blocked on a full WAL.",
+	"fetch_park_events":   "Fetch calls that parked for data.",
+	"enqueues":            "Tasks enqueued.",
+	"dequeues":            "Tasks dequeued.",
+	"acks":                "Task acknowledgements.",
+	"nacks":               "Task negative acknowledgements.",
+	"extends":             "Task lease extensions.",
+	"dlq_acks":            "Dead-letter acknowledgements.",
+	"dlq_overflow":        "Dead letters dropped at the DLQ bound.",
+	"task_stalls":         "Leases reclaimed after expiry.",
+	"dequeue_park_events": "Dequeues that parked waiting for a task.",
+	"queue_full_events":   "Enqueues refused at the in-flight bound.",
+	"retry_budget_drops":  "Tasks dead-lettered by the attempt budget.",
 }
 
 var rateHelp = map[string]string{

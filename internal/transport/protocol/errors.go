@@ -1,6 +1,9 @@
 package protocol
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Error codes are re-blocked by subsystem (code >> 4):
 //
@@ -21,16 +24,16 @@ const (
 	ErrCodeUnauthorized   byte = 0x09
 
 	// Storage block: log-segment reads and queue availability.
-	ErrCodeOffsetNotFound   byte = 0x11
-	ErrCodeOffsetTruncated  byte = 0x12
-	ErrCodeMessageTooLarge  byte = 0x13
-	ErrCodeQueueClosed      byte = 0x14
-	ErrCodeNoData           byte = 0x15
-	ErrCodeDiskFull         byte = 0x16
-	ErrCodeCorruptRecord    byte = 0x17
-	ErrCodeRecordTooLarge   byte = 0x18
-	ErrCodeRecordCompacted  byte = 0x19
-	ErrCodeEncryptionKey    byte = 0x1A
+	ErrCodeOffsetNotFound  byte = 0x11
+	ErrCodeOffsetTruncated byte = 0x12
+	ErrCodeMessageTooLarge byte = 0x13
+	ErrCodeQueueClosed     byte = 0x14
+	ErrCodeNoData          byte = 0x15
+	ErrCodeDiskFull        byte = 0x16
+	ErrCodeCorruptRecord   byte = 0x17
+	ErrCodeRecordTooLarge  byte = 0x18
+	ErrCodeRecordCompacted byte = 0x19
+	ErrCodeEncryptionKey   byte = 0x1A
 
 	// Task block: enqueue/dequeue and lease operations.
 	ErrCodeTaskNotAvailable  byte = 0x21
@@ -56,6 +59,48 @@ var ErrTooManyConnections = errors.New("too many connections")
 
 // ErrUnauthorized reports a rejected or missing credential.
 var ErrUnauthorized = errors.New("unauthorized")
+
+// errCodeNames names every wire error code the way metrics label it.
+var errCodeNames = map[byte]string{
+	ErrCodeUnknown:            "unknown",
+	ErrCodeQueueNotFound:      "queue_not_found",
+	ErrCodeQueueExists:        "queue_exists",
+	ErrCodeInvalidConfig:      "invalid_config",
+	ErrCodeImmutableField:     "immutable_field",
+	ErrCodeSpecTooNew:         "spec_too_new",
+	ErrCodeSpecTooLarge:       "spec_too_large",
+	ErrCodeUnauthorized:       "unauthorized",
+	ErrCodeOffsetNotFound:     "offset_not_found",
+	ErrCodeOffsetTruncated:    "offset_truncated",
+	ErrCodeMessageTooLarge:    "message_too_large",
+	ErrCodeQueueClosed:        "queue_closed",
+	ErrCodeNoData:             "no_data",
+	ErrCodeDiskFull:           "disk_full",
+	ErrCodeCorruptRecord:      "corrupt_record",
+	ErrCodeRecordTooLarge:     "record_too_large",
+	ErrCodeRecordCompacted:    "record_compacted",
+	ErrCodeEncryptionKey:      "encryption_key",
+	ErrCodeTaskNotAvailable:   "task_not_available",
+	ErrCodeTaskNotFound:       "task_not_found",
+	ErrCodeTaskNotInflight:    "task_not_inflight",
+	ErrCodeTaskStale:          "task_stale",
+	ErrCodeTaskInvalid:        "task_invalid",
+	ErrCodeCheckpointCorrupt:  "checkpoint_corrupt",
+	ErrCodeQueueFull:          "queue_full",
+	ErrCodeDeadLetterNotFound: "dead_letter_not_found",
+	ErrCodeDeadLetterStale:    "dead_letter_stale",
+	ErrCodeArchiveFailed:      "archive_failed",
+	ErrCodeTooManyConnections: "too_many_connections",
+	ErrCodeWrongKind:          "wrong_kind",
+}
+
+// ErrCodeName names a wire error code in snake case; an unassigned code renders as hex.
+func ErrCodeName(code byte) string {
+	if name, ok := errCodeNames[code]; ok {
+		return name
+	}
+	return fmt.Sprintf("0x%02x", code)
+}
 
 // EncodeError encodes an error byte code and string message into a wire payload.
 func EncodeError(code byte, msg string) []byte {
