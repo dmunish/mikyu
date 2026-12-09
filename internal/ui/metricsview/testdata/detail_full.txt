@@ -21,7 +21,7 @@ CONSUMER GROUPS
 THROUGHPUT
 enqueues/s 120    dequeues/s 118
 LEASES
-active        940    scheduled       0
+active        980    scheduled      20
 in flight     960    schedule heap   0
 DEAD LETTERS
 dead letters  ▏··········  0.2 %  17 / 10,000

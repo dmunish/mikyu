@@ -27,7 +27,7 @@ func logQueue(mutate ...func(*QueueView)) QueueView {
 	return q
 }
 
-// taskQueue builds a calm task queue with a 100 in-flight bound.
+// taskQueue builds a calm task queue whose max_in_flight bounds its active tasks at 100.
 func taskQueue(mutate ...func(*QueueView)) QueueView {
 	max := uint32(100)
 	q := QueueView{
@@ -55,9 +55,7 @@ func TestQueueHealthSignals(t *testing.T) {
 		{"wal channel fill between", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.89 }), HealthWarn},
 		{"wal channel fill at crit", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 0.9 }), HealthCritical},
 		{"wal channel fill above crit", logQueue(func(q *QueueView) { q.Backpressure.WALChannelFill = 1 }), HealthCritical},
-		{"wal byte fill below warn", logQueue(func(q *QueueView) { q.Backpressure.WALByteFill = 0.49 }), HealthOK},
-		{"wal byte fill at warn", logQueue(func(q *QueueView) { q.Backpressure.WALByteFill = 0.5 }), HealthWarn},
-		{"wal byte fill at crit", logQueue(func(q *QueueView) { q.Backpressure.WALByteFill = 0.9 }), HealthCritical},
+		{"a full group commit is not pressure", logQueue(func(q *QueueView) { q.Backpressure.WALByteFill = 1 }), HealthOK},
 
 		// Event counters warn once, and stay warned.
 		{"queue full events clear", logQueue(func(q *QueueView) { q.Backpressure.QueueFullEvents = 0 }), HealthOK},
@@ -85,15 +83,16 @@ func TestQueueHealthSignals(t *testing.T) {
 
 		// Task-only signals.
 		{"task dead lettered", taskQueue(func(q *QueueView) { q.Tasks.DeadLetters = 1 }), HealthWarn},
-		{"task in flight below warn", taskQueue(func(q *QueueView) { q.Tasks.InFlight = 79 }), HealthOK},
-		{"task in flight at warn", taskQueue(func(q *QueueView) { q.Tasks.InFlight = 80 }), HealthWarn},
-		{"task in flight at crit", taskQueue(func(q *QueueView) { q.Tasks.InFlight = 95 }), HealthCritical},
-		{"task in flight above crit", taskQueue(func(q *QueueView) { q.Tasks.InFlight = 100 }), HealthCritical},
+		{"active below warn", taskQueue(withActive(79, 0)), HealthOK},
+		{"active at warn", taskQueue(withActive(80, 0)), HealthWarn},
+		{"active at crit", taskQueue(withActive(95, 0)), HealthCritical},
+		{"bound reached with nothing leased", taskQueue(withActive(100, 0)), HealthCritical},
+		{"leases alone never saturate", taskQueue(withActive(40, 40)), HealthOK},
 		{"task without bound ignores ratio", taskQueue(
-			func(q *QueueView) { q.Tasks.InFlight = 5000; q.Effective = spec.Spec{} },
+			func(q *QueueView) { q.Tasks.Active = 5000; q.Effective = spec.Spec{} },
 		), HealthOK},
 		{"task dead letters beat in flight", taskQueue(
-			func(q *QueueView) { q.Tasks.DeadLetters = 4; q.Tasks.InFlight = 99 },
+			func(q *QueueView) { q.Tasks.DeadLetters = 4; q.Tasks.Active = 99 },
 		), HealthCritical},
 
 		// A zero value and a quiet snapshot are both healthy.
@@ -106,6 +105,13 @@ func TestQueueHealthSignals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, QueueHealth(tt.queue))
 		})
+	}
+}
+
+// withActive sets a task queue's active tasks and how many of them are leased.
+func withActive(active, inFlight int64) func(*QueueView) {
+	return func(q *QueueView) {
+		q.Tasks.Active, q.Tasks.InFlight, q.Tasks.Scheduled = active, inFlight, active-inFlight
 	}
 }
 

@@ -59,14 +59,14 @@ func mutateQueue(q metrics.QueueView, mutate ...func(*metrics.QueueView)) metric
 	return q
 }
 
-// hot is a task queue under pressure: dead letters, a full-queue event, and an
-// in-flight count at its bound.
+// hot is a task queue under pressure: dead letters, a full-queue event, and active
+// tasks near their bound.
 func hot() metrics.QueueView {
 	return taskQueueView(func(q *metrics.QueueView) {
 		q.Name = "billing"
 		q.Gauges = map[string]int64{"messages": 91, "segments": 1, "size_bytes": 65536}
 		q.Rates = metrics.Rates{EnqueuesPerSec: 120, DequeuesPerSec: 118}
-		q.Tasks = metrics.TaskView{Active: 940, InFlight: 960, DeadLetters: 17}
+		q.Tasks = metrics.TaskView{Active: 980, InFlight: 960, Scheduled: 20, DeadLetters: 17}
 		q.Backpressure.QueueFullEvents = 3
 	})
 }
@@ -170,7 +170,7 @@ func TestSummaryGolden(t *testing.T) {
 		" events      1.2M  4.0 GiB         42       12   4.4 %  ●     ",
 		"TASK QUEUES",
 		" NAME     ACTIVE  IN-FLIGHT  SCHEDULED  DEAD  ENQ/s  DEQ/s  STATE ",
-		" billing     940        960          0    17    120    118  ○     ",
+		" billing     980        960         20    17    120    118  ○     ",
 		" jobs        120         30         90     2      7      7  ◐     ",
 		"",
 	}, plainLines(t, fixtureSnapshot()))

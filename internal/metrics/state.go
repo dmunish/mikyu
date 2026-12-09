@@ -45,14 +45,13 @@ const (
 //
 //	Signal                                Warn      Critical
 //	backpressure.wal_channel_fill         >= 0.5    >= 0.9
-//	backpressure.wal_byte_fill            >= 0.5    >= 0.9
 //	backpressure.queue_full_events        > 0
 //	backpressure.retry_budget_drops       > 0
 //	producers.blocked_on_wal              > 0
 //	log queue: group lag / retained range  > 0.5     > 0.9
 //	log queue: group committed < min_offset           any
 //	task queue: dead_letters               > 0
-//	task queue: in_flight / max_in_flight  >= 0.8    >= 0.95
+//	task queue: active / max_in_flight     >= 0.8    >= 0.95
 //
 //	Node signals — worst one wins over the worst queue's state.
 //
@@ -63,13 +62,18 @@ const (
 //
 // A signal sitting at zero reads as absent rather than as a violation, so a
 // quiet queue is always healthy and an unconfigured bound never trips a ratio.
+//
+// The WAL's byte fill is not a signal: on the sync path staged bytes climb toward
+// max_flush_bytes before every group commit, so a busy, healthy queue samples it
+// anywhere in [0, 1]. It measures batching, not pressure. max_in_flight bounds
+// every active task, leased or waiting, so saturation divides active, not in_flight.
 const (
 	walFillWarn  = 0.5
 	walFillCrit  = 0.9
 	lagWarn      = 0.5
 	lagCrit      = 0.9
-	inFlightWarn = 0.8
-	inFlightCrit = 0.95
+	activeWarn   = 0.8
+	activeCrit   = 0.95
 	cacheWarn    = 0.95
 	pauseWarnMs  = 10
 	pauseCritMs  = 50
@@ -118,7 +122,7 @@ func (q QueueView) EffectiveSpec(session spec.Spec) spec.Spec {
 	return q.Spec.Effective(session, spec.Builtin())
 }
 
-// MaxInFlight is the task queue's concurrency bound, or 0 when unset.
+// MaxInFlight is the task queue's bound on active tasks, or 0 when unset.
 func (q QueueView) MaxInFlight() int64 { return uint32OrZero(q.Effective.Task.MaxInFlight) }
 
 // MaxDeadLetters is the task queue's dead-letter bound, or 0 when unset.
@@ -174,14 +178,13 @@ func GroupHealth(q QueueView, g GroupView) Health {
 // QueueHealth derives one queue's state from a single snapshot, with no history and no wall clock.
 func QueueHealth(q QueueView) Health {
 	h := atOrAbove(q.Backpressure.WALChannelFill, walFillWarn, walFillCrit)
-	h = worst(h, atOrAbove(q.Backpressure.WALByteFill, walFillWarn, walFillCrit))
 	h = worst(h, present(q.Backpressure.QueueFullEvents))
 	h = worst(h, present(q.Backpressure.RetryBudgetDrops))
 	h = worst(h, present(q.Producers.BlockedOnWAL))
 	if q.IsTask() {
 		h = worst(h, present(q.Tasks.DeadLetters))
 		return worst(h, atOrAbove(
-			fraction(float64(q.Tasks.InFlight), float64(q.MaxInFlight())), inFlightWarn, inFlightCrit))
+			fraction(float64(q.Tasks.Active), float64(q.MaxInFlight())), activeWarn, activeCrit))
 	}
 	for _, g := range q.Groups {
 		h = worst(h, GroupHealth(q, g))
