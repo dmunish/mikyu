@@ -92,27 +92,65 @@ func TestCollectorRunsSources(t *testing.T) {
 	assert.Equal(t, "log", q.Kind)
 }
 
-func TestCollectorRates(t *testing.T) {
+// TestCollectorRatesSpanTicks: rates are measured tick to tick, and an on-demand
+// snapshot between ticks reports the last tick's rate instead of shrinking the window.
+func TestCollectorRatesSpanTicks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reg := NewRegistry(Config{})
 		scope := reg.Scope("q")
-		c := New(reg, Config{Interval: time.Hour})
+		c := New(reg, Config{Interval: time.Second, History: 10})
 
 		scope.Counter("appends").Add(10)
+		c.Start(t.Context())
+		defer c.Stop()
+		synctest.Wait()
 		first, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
 		firstQ, ok := first.Queue("q")
 		require.True(t, ok)
-		require.Zero(t, firstQ.Rates.AppendsPerSec)
+		require.Zero(t, firstQ.Rates.AppendsPerSec, "the first tick has no baseline")
 
+		scope.Counter("appends").Add(20)
 		synctest.Sleep(time.Second)
-
-		scope.Counter("appends").Add(10)
-		second, err := c.Snapshot(t.Context())
+		synctest.Wait()
+		scope.Counter("appends").Add(500) // between ticks: must not show up as a rate yet
+		polled, err := c.Snapshot(t.Context())
 		require.NoError(t, err)
-		q, ok := second.Queue("q")
+		q, ok := polled.Queue("q")
 		require.True(t, ok)
-		assert.InDelta(t, 10, q.Rates.AppendsPerSec, 1e-9)
+		assert.InDelta(t, 20, q.Rates.AppendsPerSec, 1e-9)
+		assert.EqualValues(t, 530, q.Counters["appends"], "counters are always current")
+	})
+}
+
+// TestCollectorRecentEventsAgeOut: an event counts toward Recent for one health
+// window after it happened, then drops out.
+func TestCollectorRecentEventsAgeOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := NewRegistry(Config{})
+		scope := reg.Scope("q")
+		c := New(reg, Config{Interval: time.Second, History: 300})
+		c.Start(t.Context())
+		defer c.Stop()
+		synctest.Wait()
+
+		scope.Counter("queue_full_events").Inc()
+		synctest.Sleep(time.Second)
+		synctest.Wait()
+		snap, err := c.Snapshot(t.Context())
+		require.NoError(t, err)
+		q, _ := snap.Queue("q")
+		assert.EqualValues(t, 1, q.Recent["queue_full_events"])
+		assert.InDelta(t, 1, snap.RecentSec, 1e-9)
+
+		synctest.Sleep(HealthWindow + time.Second)
+		synctest.Wait()
+		snap, err = c.Snapshot(t.Context())
+		require.NoError(t, err)
+		q, _ = snap.Queue("q")
+		assert.Zero(t, q.Recent["queue_full_events"], "an event older than the window has aged out")
+		assert.EqualValues(t, 1, q.Counters["queue_full_events"])
+		assert.InDelta(t, HealthWindow.Seconds(), snap.RecentSec, 1e-9)
 	})
 }
 

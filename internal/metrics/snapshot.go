@@ -23,7 +23,12 @@ type Snapshot struct {
 	Storage   StorageView   `json:"storage"`
 	Queues    []QueueView   `json:"queues"`
 	Totals    TotalsView    `json:"totals"`
+	// RecentSec is how many seconds each queue's Recent counts cover, at most HealthWindow.
+	RecentSec float64 `json:"recent_seconds,omitempty"`
 }
+
+// HealthWindow is how far back an event counts toward health; an older event no longer degrades its queue.
+const HealthWindow = time.Minute
 
 // BuildView identifies the binary that produced the snapshot.
 type BuildView struct {
@@ -162,12 +167,14 @@ type QueueView struct {
 	Kind string `json:"kind"`
 	// Spec is the queue's stored spec, sparse; Derived and Effective are derived
 	// from it over the session and built-in layers, never published as facts.
-	Spec       spec.Spec                `json:"spec,omitzero"`
-	Derived    spec.Spec                `json:"derived,omitzero"`
-	Effective  spec.Spec                `json:"effective,omitzero"`
-	Counters   map[string]int64         `json:"counters,omitempty"`
-	Gauges     map[string]int64         `json:"gauges,omitempty"`
-	Rates      Rates                    `json:"rates,omitzero"`
+	Spec      spec.Spec        `json:"spec,omitzero"`
+	Derived   spec.Spec        `json:"derived,omitzero"`
+	Effective spec.Spec        `json:"effective,omitzero"`
+	Counters  map[string]int64 `json:"counters,omitempty"`
+	Gauges    map[string]int64 `json:"gauges,omitempty"`
+	Rates     Rates            `json:"rates,omitzero"`
+	// Recent holds each counter's increase over the health window, omitting counters that did not move.
+	Recent     map[string]int64         `json:"recent,omitempty"`
 	Histograms map[string]HistogramView `json:"histograms,omitempty"`
 
 	Producers    ProducerView     `json:"producers"`

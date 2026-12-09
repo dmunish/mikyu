@@ -757,6 +757,8 @@ var skipFields = map[string]string{
 	"Snapshot.Queues[].Derived":   "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Queues[].Effective": "static config; collapsed into the mikyu_queue_info labels",
 	"Snapshot.Process.CPUCores":   "a rate over the collector's window; rate() over mikyu_process_cpu_seconds_total gives cores over any window",
+	"Snapshot.Queues[].Recent":    "counter increases over the health window; increase() over the counters gives any window",
+	"Snapshot.RecentSec":          "the span the Recent counts cover; it has no meaning without them",
 }
 
 // walkLeaves reports every leaf field path of t, using [] for slice elements.

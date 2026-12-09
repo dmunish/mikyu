@@ -59,8 +59,12 @@ func TestQueueHealthSignals(t *testing.T) {
 
 		// Event counters warn once, and stay warned.
 		{"queue full events clear", logQueue(func(q *QueueView) { q.Backpressure.QueueFullEvents = 0 }), HealthOK},
-		{"queue full events fired", logQueue(func(q *QueueView) { q.Backpressure.QueueFullEvents = 1 }), HealthWarn},
-		{"retry budget drops fired", logQueue(func(q *QueueView) { q.Backpressure.RetryBudgetDrops = 1 }), HealthWarn},
+		{"queue full within the window", logQueue(withRecent("queue_full_events", 1)), HealthWarn},
+		{"retry budget drop within the window", logQueue(withRecent("retry_budget_drops", 1)), HealthWarn},
+		{"dead letter dropped within the window", logQueue(withRecent("dlq_overflow", 1)), HealthCritical},
+		{"an old event no longer degrades", logQueue(func(q *QueueView) {
+			q.Backpressure.QueueFullEvents, q.Backpressure.RetryBudgetDrops = 9, 9
+		}), HealthOK},
 		{"blocked producers", logQueue(func(q *QueueView) { q.Producers.BlockedOnWAL = 3 }), HealthWarn},
 
 		// Group lag grades strictly against the retained range, so exactly half is still healthy.
@@ -108,6 +112,11 @@ func TestQueueHealthSignals(t *testing.T) {
 	}
 }
 
+// withRecent records one counter's increase over the health window.
+func withRecent(counter string, n int64) func(*QueueView) {
+	return func(q *QueueView) { q.Recent = map[string]int64{counter: n} }
+}
+
 // withActive sets a task queue's active tasks and how many of them are leased.
 func withActive(active, inFlight int64) func(*QueueView) {
 	return func(q *QueueView) {
@@ -146,7 +155,7 @@ func TestNodeHealthSignals(t *testing.T) {
 			s.GC.Pause.P99Ms = 60
 		}, HealthCritical},
 		{"degraded queue degrades node", func(s *Snapshot) {
-			s.Queues = []QueueView{logQueue(func(q *QueueView) { q.Backpressure.QueueFullEvents = 1 })}
+			s.Queues = []QueueView{logQueue(withRecent("queue_full_events", 1))}
 		}, HealthWarn},
 		{"calm queues leave node calm", func(s *Snapshot) {
 			s.Queues = []QueueView{logQueue(), taskQueue()}

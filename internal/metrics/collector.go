@@ -24,7 +24,6 @@ type Collector struct {
 	cfg     Config
 	sources []Source
 
-	latest   atomic.Pointer[Snapshot]
 	lastTick atomic.Pointer[Snapshot]
 	history  *RingBuffer[Snapshot]
 
@@ -110,9 +109,8 @@ func (c *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	snap := c.build(ctx)
 	if last := c.lastTick.Load(); last != nil {
-		snap.Process.CPUCores = last.Process.CPUCores
+		inheritTick(last, &snap)
 	}
-	c.latest.Store(&snap)
 	return snap, nil
 }
 
@@ -165,13 +163,46 @@ func (c *Collector) run(ctx context.Context) {
 	}
 }
 
+// tick builds one snapshot and derives everything that needs a baseline: rates
+// and CPU from the previous tick, recent events from the start of the health window.
 func (c *Collector) tick(ctx context.Context) {
 	snap := c.build(ctx)
-	snap.Process.CPUCores = cpuCores(c.lastTick.Load(), snap)
+	prev := c.lastTick.Load()
+	snap.Process.CPUCores = cpuCores(prev, snap)
+	if prev != nil {
+		computeRates(prev, &snap)
+	}
+	cutoff := snap.Timestamp.Add(-HealthWindow)
+	base, ok := c.history.First(func(s *Snapshot) bool { return !s.Timestamp.Before(cutoff) })
+	if !ok && prev != nil {
+		base, ok = *prev, true
+	}
+	if ok {
+		computeRecent(&base, &snap)
+	} else {
+		computeRecent(nil, &snap)
+	}
 	c.lastTick.Store(&snap)
 	c.history.Push(snap)
-	c.latest.Store(&snap)
 	c.fanout(snap)
+}
+
+// inheritTick copies the tick-derived readings into an on-demand snapshot, so a
+// caller polling between ticks never shrinks the window they were measured over.
+func inheritTick(last *Snapshot, snap *Snapshot) {
+	snap.Process.CPUCores = last.Process.CPUCores
+	snap.RecentSec = last.RecentSec
+	index := make(map[string]*QueueView, len(last.Queues))
+	for i := range last.Queues {
+		q := &last.Queues[i]
+		index[QueueScope(q.Kind, q.Name)] = q
+	}
+	for i := range snap.Queues {
+		q := &snap.Queues[i]
+		if prev, ok := index[QueueScope(q.Kind, q.Name)]; ok {
+			q.Rates, q.Recent = prev.Rates, prev.Recent
+		}
+	}
 }
 
 func (c *Collector) fanout(snap Snapshot) {
@@ -196,9 +227,6 @@ func (c *Collector) build(ctx context.Context) Snapshot {
 		src.Collect(ctx, &snap)
 	}
 	c.mergeScopes(&snap)
-	if prev := c.latest.Load(); prev != nil {
-		computeRates(prev, &snap)
-	}
 	slices.SortFunc(snap.Queues, compareQueues)
 	snap.Totals = totalize(snap)
 	return snap
@@ -327,6 +355,31 @@ func computeRates(prev *Snapshot, next *Snapshot) {
 			DequeuesPerSec: rate(p.Counters["dequeues"], n.Counters["dequeues"], elapsed),
 			BytesInPerSec:  rate(p.Counters["bytes_in"], n.Counters["bytes_in"], elapsed),
 			BytesOutPerSec: rate(p.Counters["bytes_out"], n.Counters["bytes_out"], elapsed),
+		}
+	}
+}
+
+// computeRecent records each queue's counter increases since base, the start of
+// the health window; with no base every count is recent, since the node just started.
+func computeRecent(base *Snapshot, next *Snapshot) {
+	prevIndex := make(map[string]QueueView)
+	if base != nil {
+		next.RecentSec = next.Timestamp.Sub(base.Timestamp).Seconds()
+		for _, q := range base.Queues {
+			prevIndex[QueueScope(q.Kind, q.Name)] = q
+		}
+	}
+	for i := range next.Queues {
+		n := &next.Queues[i]
+		p := prevIndex[QueueScope(n.Kind, n.Name)]
+		n.Recent = nil
+		for name, cur := range n.Counters {
+			if delta := cur - p.Counters[name]; delta > 0 {
+				if n.Recent == nil {
+					n.Recent = make(map[string]int64)
+				}
+				n.Recent[name] = delta
+			}
 		}
 	}
 }

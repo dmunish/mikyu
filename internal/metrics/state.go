@@ -43,15 +43,16 @@ const (
 //
 //	Queue signals — worst one wins.
 //
-//	Signal                                Warn      Critical
-//	backpressure.wal_channel_fill         >= 0.5    >= 0.9
-//	backpressure.queue_full_events        > 0
-//	backpressure.retry_budget_drops       > 0
-//	producers.blocked_on_wal              > 0
-//	log queue: group lag / retained range  > 0.5     > 0.9
-//	log queue: group committed < min_offset           any
-//	task queue: dead_letters               > 0
-//	task queue: active / max_in_flight     >= 0.8    >= 0.95
+//	Signal                                   Warn      Critical
+//	backpressure.wal_channel_fill            >= 0.5    >= 0.9
+//	recent queue_full_events                 > 0
+//	recent retry_budget_drops                > 0
+//	recent dlq_overflow                                > 0
+//	producers.blocked_on_wal                 > 0
+//	log queue: group lag / retained range    > 0.5     > 0.9
+//	log queue: group committed < min_offset            any
+//	task queue: dead_letters                 > 0
+//	task queue: active / max_in_flight       >= 0.8    >= 0.95
 //
 //	Node signals — worst one wins over the worst queue's state.
 //
@@ -59,6 +60,10 @@ const (
 //	storage.cache_bytes / cache_limit     >= 0.95
 //	gc.pause.p99_ms                       > 10     > 50
 //	process.cpu_cores / gomaxprocs        > 0.8    > 0.95
+//
+// Event counters grade on Recent, their increase over the last HealthWindow, so an
+// event degrades its queue for a minute rather than until the node restarts. A
+// dropped dead letter is data loss, so it is critical.
 //
 // A signal sitting at zero reads as absent rather than as a violation, so a
 // quiet queue is always healthy and an unconfigured bound never trips a ratio.
@@ -68,17 +73,17 @@ const (
 // anywhere in [0, 1]. It measures batching, not pressure. max_in_flight bounds
 // every active task, leased or waiting, so saturation divides active, not in_flight.
 const (
-	walFillWarn  = 0.5
-	walFillCrit  = 0.9
-	lagWarn      = 0.5
-	lagCrit      = 0.9
-	activeWarn   = 0.8
-	activeCrit   = 0.95
-	cacheWarn    = 0.95
-	pauseWarnMs  = 10
-	pauseCritMs  = 50
-	cpuWarn      = 0.8
-	cpuCrit      = 0.95
+	walFillWarn = 0.5
+	walFillCrit = 0.9
+	lagWarn     = 0.5
+	lagCrit     = 0.9
+	activeWarn  = 0.8
+	activeCrit  = 0.95
+	cacheWarn   = 0.95
+	pauseWarnMs = 10
+	pauseCritMs = 50
+	cpuWarn     = 0.8
+	cpuCrit     = 0.95
 )
 
 // String names the state the way the UI speaks it.
@@ -175,11 +180,14 @@ func GroupHealth(q QueueView, g GroupView) Health {
 	return above(q.groupLagRatio(g), lagWarn, lagCrit)
 }
 
-// QueueHealth derives one queue's state from a single snapshot, with no history and no wall clock.
+// QueueHealth derives one queue's state from a single snapshot; the collector has already folded the history it needs into Recent.
 func QueueHealth(q QueueView) Health {
 	h := atOrAbove(q.Backpressure.WALChannelFill, walFillWarn, walFillCrit)
-	h = worst(h, present(q.Backpressure.QueueFullEvents))
-	h = worst(h, present(q.Backpressure.RetryBudgetDrops))
+	h = worst(h, present(q.Recent["queue_full_events"]))
+	h = worst(h, present(q.Recent["retry_budget_drops"]))
+	if q.Recent["dlq_overflow"] > 0 {
+		h = HealthCritical
+	}
 	h = worst(h, present(q.Producers.BlockedOnWAL))
 	if q.IsTask() {
 		h = worst(h, present(q.Tasks.DeadLetters))
