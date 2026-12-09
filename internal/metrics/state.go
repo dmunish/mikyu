@@ -53,6 +53,7 @@ const (
 //	task queue: dead_letters                 > 0
 //	task queue: active / max_in_flight       >= 0.8    >= 0.95
 //	task queue: oldest_ready_age             >= 1m     >= 10m
+//	task queue: hold p99 / lease             >= 0.8
 //
 //	Node signals — worst one wins over the worst queue's state.
 //
@@ -93,6 +94,7 @@ const (
 	cpuCrit     = 0.95
 	fdWarn      = 0.8
 	fdCrit      = 0.95
+	leaseWarn   = 0.8
 	// A ready task no worker took for a whole health window means consumers are not keeping up.
 	readyAgeWarn = HealthWindow
 	readyAgeCrit = 10 * time.Minute
@@ -168,6 +170,11 @@ func (q QueueView) RetentionShare(g GroupView) float64 {
 	return share
 }
 
+// LeaseUse is the recent p99 hold time as a fraction of the lease: near 1, workers' tasks start expiring under them.
+func (q QueueView) LeaseUse() float64 {
+	return fraction(q.Histograms["hold_duration"].Recent.P99, q.Lease().Seconds())
+}
+
 // MaxTimeLag is the age of the oldest record any consumer group has not committed.
 func (q QueueView) MaxTimeLag() time.Duration {
 	var worst time.Duration
@@ -202,6 +209,7 @@ func QueueHealth(q QueueView) Health {
 		tasks := q.Tasks()
 		h = worst(h, present(tasks.DeadLetters))
 		h = worst(h, atOrAbove(tasks.OldestReady.Seconds(), readyAgeWarn.Seconds(), readyAgeCrit.Seconds()))
+		h = worst(h, atLeast(q.LeaseUse(), leaseWarn))
 		return worst(h, atOrAbove(
 			fraction(float64(tasks.Active), float64(q.MaxInFlight())), activeWarn, activeCrit))
 	}

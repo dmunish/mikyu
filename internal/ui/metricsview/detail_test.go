@@ -181,6 +181,23 @@ func TestDetailLatencyOnlyWhenObserved(t *testing.T) {
 	assert.NotContains(t, renderDetail(t, observed, []string{"events"}), "LATENCY", "calls that left the window are not recent latency")
 }
 
+// TestDetailLeaseUse: a task queue that settled deliveries in the window shows its hold latency and how much of the lease it uses.
+func TestDetailLeaseUse(t *testing.T) {
+	assert.NotContains(t, renderDetail(t, fixtureSnapshot(), []string{"jobs"}), "lease use", "no recent holds, no reading")
+	snap := fixtureSnapshot()
+	for i, q := range snap.Queues {
+		if q.Name == "jobs" {
+			q.Histograms = map[string]metrics.HistogramView{"hold_duration": {
+				Recent: metrics.RecentView{Count: 40, P50: 1, P90: 2, P99: 3, Max: 4},
+			}}
+			snap.Queues[i] = q
+		}
+	}
+	out := renderDetail(t, snap, []string{"jobs"})
+	assert.Contains(t, out, "hold  p50 1s  p90 2s  p99 3s  max 4s")
+	assert.Contains(t, out, "lease use p99   10.0 %", "a 3 s p99 hold against the 30 s session lease")
+}
+
 // TestDetailLocksSectionHiddenWhenQuiet: contention sections don't render when
 // nothing ever waited (invariant I8).
 func TestDetailLocksSectionHiddenWhenQuiet(t *testing.T) {

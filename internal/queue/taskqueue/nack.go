@@ -24,6 +24,7 @@ func (q *queue) Nack(ctx context.Context, ref Ref, opts ...NackOption) error {
 		return err
 	}
 	delay := ResolveNackOptions(state.task, opts...)
+	q.recordSettle(state)
 	if state.task.Attempts >= state.task.MaxAttempts {
 		if q.maxDeadLetters > 0 && uint32(len(q.dlq)) >= q.maxDeadLetters {
 			// Drop the oldest DLQ entry by offset.

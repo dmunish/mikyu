@@ -141,6 +141,7 @@ func (q *queue) takeDueLocked(ctx context.Context, now time.Time) (*taskState, t
 		state.task.Attempts++
 		state.task.DeliveryID = deliveryID
 		state.task.Lease = now.Add(state.lease)
+		state.deliveredAt = now
 		state.version++
 		q.pushScheduleLocked(state)
 		q.dirty++

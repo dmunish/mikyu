@@ -90,24 +90,22 @@ type latencyPair struct {
 
 // logLatencies collects the log queue's latency histograms in render order.
 func logLatencies(q metrics.QueueView) []latencyPair {
-	return namedLatencies(q, "append_duration", "read_duration", "append", "read")
+	return namedLatencies(q, [2]string{"append_duration", "append"}, [2]string{"read_duration", "read"})
 }
 
 // taskLatencies collects the task queue's latency histograms in render order.
 func taskLatencies(q metrics.QueueView) []latencyPair {
-	return namedLatencies(q, "enqueue_duration", "delivery_delay", "enqueue", "delivery delay")
+	return namedLatencies(q,
+		[2]string{"enqueue_duration", "enqueue"}, [2]string{"delivery_delay", "delivery delay"}, [2]string{"hold_duration", "hold"})
 }
 
 // namedLatencies pairs the named histograms with their labels, dropping the ones
 // with no recent observations (invariant I8: empty sections don't render).
-func namedLatencies(q metrics.QueueView, first, second, firstLabel, secondLabel string) []latencyPair {
+func namedLatencies(q metrics.QueueView, names ...[2]string) []latencyPair {
 	var out []latencyPair
-	for _, pair := range []struct{ name, label string }{
-		{first, firstLabel},
-		{second, secondLabel},
-	} {
-		if h, ok := q.Histograms[pair.name]; ok && h.Recent.Count > 0 {
-			out = append(out, latencyPair{label: pair.label, view: h})
+	for _, pair := range names {
+		if h, ok := q.Histograms[pair[0]]; ok && h.Recent.Count > 0 {
+			out = append(out, latencyPair{label: pair[1], view: h})
 		}
 	}
 	return out
@@ -210,6 +208,9 @@ func leasesSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner 
 		{"delayed", f.Count(tasks.Delayed)},
 		{"oldest ready", f.Duration(tasks.OldestReady)},
 		{"parked dequeues", f.Count(q.Consumers().ParkedDequeues)},
+	}
+	if q.Histograms["hold_duration"].Recent.Count > 0 && q.Lease() > 0 {
+		rows = append(rows, [2]string{"lease use p99", f.Percent(q.LeaseUse())})
 	}
 	return kv(t, "leases", rows, true, inner)
 }

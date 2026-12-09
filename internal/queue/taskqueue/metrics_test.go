@@ -386,3 +386,31 @@ func TestTaskGaugeDrift(t *testing.T) {
 
 	assert.Equal(t, want, publishedTaskView(reg.Scope("tasks")))
 }
+
+// TestHoldDuration: each ack and nack records how long the worker held the delivery.
+func TestHoldDuration(t *testing.T) {
+	reg := metrics.NewRegistry(metrics.Config{Histograms: true})
+	q := newScopedQueue(t, reg, Defaults{})
+	ctx := t.Context()
+	for range 2 {
+		_, err := q.Enqueue(ctx, []byte("job"))
+		require.NoError(t, err)
+	}
+	hold := reg.Scope("tasks").Histogram("hold_duration", nil)
+
+	task, err := q.Dequeue(ctx)
+	require.NoError(t, err)
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, q.Ack(ctx, task))
+	snap := hold.Snapshot()
+	assert.EqualValues(t, 1, snap.Total)
+	assert.GreaterOrEqual(t, snap.Sum, 0.02, "the hold runs from delivery to the ack")
+
+	task, err = q.Dequeue(ctx)
+	require.NoError(t, err)
+	require.NoError(t, q.Nack(ctx, task))
+	assert.EqualValues(t, 2, hold.Snapshot().Total, "a nack settles the delivery too")
+
+	require.ErrorIs(t, q.Ack(ctx, task), ErrTaskNotInflight)
+	assert.EqualValues(t, 2, hold.Snapshot().Total, "a refused ack holds nothing")
+}

@@ -29,14 +29,14 @@ func logQueue(mutate ...func(*QueueView)) QueueView {
 
 // taskQueue builds a calm task queue whose max_in_flight bounds its active tasks at 100.
 func taskQueue(mutate ...func(*QueueView)) QueueView {
-	max := uint32(100)
+	max, lease := uint32(100), spec.Duration(30*time.Second)
 	q := QueueView{
 		Name: "jobs",
 		Kind: kindTask,
 		Gauges: map[string]int64{
 			gaugeSegments: 2, gaugeSizeBytes: 2048, "active": 40, "in_flight": 10, "ready": 30,
 		},
-		Effective: spec.Spec{Task: spec.TaskSpec{MaxInFlight: &max}},
+		Effective: spec.Spec{Task: spec.TaskSpec{MaxInFlight: &max, Lease: &lease}},
 	}
 	for _, m := range mutate {
 		m(&q)
@@ -104,6 +104,8 @@ func TestQueueHealthSignals(t *testing.T) {
 		{"ready task waiting under a minute", taskQueue(withOldestReady(59 * time.Second)), HealthOK},
 		{"ready task waiting a minute", taskQueue(withOldestReady(time.Minute)), HealthWarn},
 		{"ready task waiting ten minutes", taskQueue(withOldestReady(10 * time.Minute)), HealthCritical},
+		{"hold well inside the lease", taskQueue(withHoldP99(10 * time.Second)), HealthOK},
+		{"hold p99 at most of the lease", taskQueue(withHoldP99(24 * time.Second)), HealthWarn},
 		{"active below warn", taskQueue(withActive(79, 0)), HealthOK},
 		{"active at warn", taskQueue(withActive(80, 0)), HealthWarn},
 		{"active at crit", taskQueue(withActive(95, 0)), HealthCritical},
@@ -138,6 +140,13 @@ func withRecent(counter string, n int64) func(*QueueView) {
 func withActive(active, inFlight int64) func(*QueueView) {
 	return func(q *QueueView) {
 		q.Gauges["active"], q.Gauges["in_flight"], q.Gauges["ready"] = active, inFlight, active-inFlight
+	}
+}
+
+// withHoldP99 sets the recent p99 time workers held a delivery, against the fixture's 30 s lease.
+func withHoldP99(d time.Duration) func(*QueueView) {
+	return func(q *QueueView) {
+		q.Histograms = map[string]HistogramView{"hold_duration": {Recent: RecentView{Count: 100, P99: d.Seconds()}}}
 	}
 }
 

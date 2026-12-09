@@ -21,6 +21,7 @@ type taskMetrics struct {
 	dequeueParks       *metrics.Counter
 	enqueueDur         *metrics.Histogram
 	deliveryDelay      *metrics.Histogram
+	holdDur            *metrics.Histogram
 	parkedDequeues     *metrics.Gauge
 	active             *metrics.Gauge
 	inFlight           *metrics.Gauge
@@ -48,6 +49,7 @@ func newTaskMetrics(scope *metrics.Scope) *taskMetrics {
 		dequeueParks:       scope.Counter("dequeue_parks"),
 		enqueueDur:         scope.Histogram("enqueue_duration", metrics.DurationBounds),
 		deliveryDelay:      scope.Histogram("delivery_delay", metrics.DurationBounds),
+		holdDur:            scope.Histogram("hold_duration", metrics.DurationBounds),
 		parkedDequeues:     scope.Gauge("parked_dequeues"),
 		active:             scope.Gauge("active"),
 		inFlight:           scope.Gauge("in_flight"),
@@ -146,6 +148,11 @@ func (q *queue) recordEnqueue(start time.Time) {
 func (q *queue) recordDequeue(due time.Time) {
 	q.m.dequeues.Inc()
 	q.m.deliveryDelay.Observe(max(time.Since(due).Seconds(), 0))
+}
+
+// recordSettle records how long a worker held a delivery before acking or nacking it.
+func (q *queue) recordSettle(state *taskState) {
+	q.m.holdDur.Observe(max(time.Since(state.deliveredAt).Seconds(), 0))
 }
 
 // recordStall counts a lease that expired and redelivers its task.

@@ -154,6 +154,7 @@ var Table = []Def{
 	{Name: "uncheckpointed", Type: TypeGauge, Owner: OwnerTask, Debug: true, Help: "Dead letters recorded since the last checkpoint."},
 	{Name: "enqueue_duration", Type: TypeHistogram, Unit: UnitSeconds, Owner: OwnerTask, Help: "Enqueue latency."},
 	{Name: "delivery_delay", Type: TypeHistogram, Unit: UnitSeconds, Owner: OwnerTask, Help: "Time from a task falling due to its delivery."},
+	{Name: "hold_duration", Type: TypeHistogram, Unit: UnitSeconds, Owner: OwnerTask, Help: "Time a worker held a delivery before acking or nacking it."},
 
 	// The wire server.
 	{Name: ServerConnections, Type: TypeGauge, Owner: OwnerServer, Help: "Open client connections."},
