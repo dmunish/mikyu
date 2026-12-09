@@ -16,11 +16,6 @@ const (
 	GaugeKeyIndex   = "key_index"
 )
 
-// ioDurationBounds are latency buckets, in seconds, for storage operations.
-var ioDurationBounds = []float64{
-	1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1, 5e-1, 1,
-}
-
 // queueMetrics caches a queue's instruments so hot paths avoid map lookups.
 type queueMetrics struct {
 	recordsIn     *metrics.Counter
@@ -50,8 +45,8 @@ func newQueueMetrics(scope *metrics.Scope) *queueMetrics {
 		cacheHits:     scope.Counter("cache_hits"),
 		cacheMisses:   scope.Counter("cache_misses"),
 		fetchParks:    scope.Counter("fetch_parks"),
-		appendDur:     scope.Histogram("append_duration", ioDurationBounds),
-		readDur:       scope.Histogram("read_duration", ioDurationBounds),
+		appendDur:     scope.Histogram("append_duration", metrics.DurationBounds),
+		readDur:       scope.Histogram("read_duration", metrics.DurationBounds),
 		inFlightApp:   scope.Gauge("in_flight_appends"),
 		inFlightRead:  scope.Gauge("in_flight_reads"),
 		parkedFetches: scope.Gauge("parked_fetches"),
@@ -73,7 +68,7 @@ type walMetrics struct {
 func newWALMetrics(scope *metrics.Scope) *walMetrics {
 	return &walMetrics{
 		commits:          scope.Counter("wal_commits"),
-		commitDur:        scope.Histogram("wal_commit_duration", ioDurationBounds),
+		commitDur:        scope.Histogram("wal_commit_duration", metrics.DurationBounds),
 		bytes:            scope.Counter("wal_bytes"),
 		unflushed:        scope.Gauge("wal_unflushed_bytes"),
 		blockEvents:      scope.Counter("wal_block_events"),

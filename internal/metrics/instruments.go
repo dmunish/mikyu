@@ -55,12 +55,25 @@ func (g *Gauge) Load() int64 {
 	return g.v.Load()
 }
 
+// DurationBounds are every duration histogram's buckets, in seconds: 1-2-5 steps from 1 µs to 1 h.
+var DurationBounds = durationBounds()
+
+// durationBounds builds the 1-2-5 series; an hour bounds long polls and delayed tasks.
+func durationBounds() []float64 {
+	var b []float64
+	for decade := 1e-6; decade < 1000; decade *= 10 {
+		b = append(b, decade, 2*decade, 5*decade)
+	}
+	return append(b, 1000, 2000, 3600)
+}
+
 // HistogramSnapshot is an immutable point-in-time copy of a histogram.
 type HistogramSnapshot struct {
 	Bounds []float64 `json:"bounds"`
 	Counts []uint64  `json:"counts"`
 	Sum    float64   `json:"sum"`
 	Total  uint64    `json:"total"`
+	Max    float64   `json:"max"` // largest observation; 0 when only the buckets are known
 }
 
 // Percentile returns the approximate p-th quantile, interpolating within the rank bucket.
@@ -78,11 +91,21 @@ func (h HistogramSnapshot) Percentile(p float64) float64 {
 			continue
 		}
 		lower, upper := h.interval(i)
+		if h.Max > 0 && i < len(h.Counts) {
+			upper = min(upper, h.Max)
+			if i == len(h.Bounds) {
+				upper = h.Max
+			}
+			lower = min(lower, upper)
+		}
 		if count == 0 || upper <= lower {
 			return upper
 		}
 		frac := (rank - float64(prev)) / float64(count)
 		return lower + frac*(upper-lower)
+	}
+	if h.Max > 0 {
+		return h.Max
 	}
 	if len(h.Bounds) > 0 {
 		return h.Bounds[len(h.Bounds)-1]
@@ -105,23 +128,6 @@ func (h HistogramSnapshot) interval(i int) (lower, upper float64) {
 	return lower, upper
 }
 
-// Max returns the highest bound with a non-zero count, or zero when empty.
-func (h HistogramSnapshot) Max() float64 {
-	for i, v := range slices.Backward(h.Counts) {
-		if v == 0 {
-			continue
-		}
-		if i < len(h.Bounds) {
-			return h.Bounds[i]
-		}
-		if len(h.Bounds) > 0 {
-			return h.Bounds[len(h.Bounds)-1]
-		}
-		return 0
-	}
-	return 0
-}
-
 // viewOf renders a histogram snapshot as its wire view.
 func viewOf(s HistogramSnapshot) HistogramView {
 	return HistogramView{
@@ -134,7 +140,7 @@ func viewOf(s HistogramSnapshot) HistogramView {
 		P95:    s.Percentile(0.95),
 		P99:    s.Percentile(0.99),
 		P999:   s.Percentile(0.999),
-		Max:    s.Max(),
+		Max:    s.Percentile(1),
 	}
 }
 
@@ -144,6 +150,7 @@ type Histogram struct {
 	counts []atomic.Uint64
 	sum    atomic.Uint64
 	total  atomic.Uint64
+	max    atomic.Uint64 // float bits of the largest observation
 }
 
 // NewHistogram builds a histogram with the given upper bounds.
@@ -161,10 +168,21 @@ func (h *Histogram) Observe(v float64) {
 	i, _ := slices.BinarySearch(h.bounds, v)
 	h.counts[i].Add(1)
 	h.total.Add(1)
+	raiseMax(&h.max, v)
 	for {
 		old := h.sum.Load()
 		next := math.Float64bits(math.Float64frombits(old) + v)
 		if h.sum.CompareAndSwap(old, next) {
+			return
+		}
+	}
+}
+
+// raiseMax lifts the float stored as bits to v when v is larger.
+func raiseMax(bits *atomic.Uint64, v float64) {
+	for {
+		cur := bits.Load()
+		if v <= math.Float64frombits(cur) || bits.CompareAndSwap(cur, math.Float64bits(v)) {
 			return
 		}
 	}
@@ -180,6 +198,7 @@ func (h *Histogram) Snapshot() HistogramSnapshot {
 		Counts: make([]uint64, len(h.counts)),
 		Sum:    math.Float64frombits(h.sum.Load()),
 		Total:  h.total.Load(),
+		Max:    math.Float64frombits(h.max.Load()),
 	}
 	for i := range h.counts {
 		s.Counts[i] = h.counts[i].Load()

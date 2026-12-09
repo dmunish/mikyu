@@ -671,7 +671,7 @@ var skipFields = map[string]string{
 	"Snapshot.Server.Ops[].Duration.P95":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
 	"Snapshot.Server.Ops[].Duration.P99":  "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
 	"Snapshot.Server.Ops[].Duration.P999": "histogram_quantile over mikyu_server_op_duration_seconds gives any quantile",
-	"Snapshot.Server.Ops[].Duration.Max":  "a bucket bound, not an observation; the buckets carry it",
+	"Snapshot.Server.Ops[].Duration.Max":  "Prometheus histograms carry no max; the buckets bound it",
 }
 
 // walkLeaves reports every leaf field path of t, using [] for slice elements.

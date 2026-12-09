@@ -2,8 +2,10 @@ package metrics
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,14 +73,16 @@ func TestHistogramPercentileEmpty(t *testing.T) {
 	snap := h.Snapshot()
 	assert.Zero(t, snap.Percentile(0.5))
 	assert.Zero(t, snap.Percentile(0.99))
-	assert.Zero(t, snap.Max())
+	assert.Zero(t, snap.Max)
 }
 
 func TestHistogramPercentileSingleValue(t *testing.T) {
 	h := NewHistogram([]float64{1, 2, 3})
 	h.Observe(1.5)
 	snap := h.Snapshot()
-	assert.InDelta(t, 1.5, snap.Percentile(0.5), 1e-9)
+	got := snap.Percentile(0.5)
+	assert.GreaterOrEqual(t, got, 1.0, "inside the observation's bucket")
+	assert.LessOrEqual(t, got, 1.5, "never past the exact max")
 }
 
 func TestHistogramPercentileAllInFirstBucket(t *testing.T) {
@@ -102,7 +106,8 @@ func TestHistogramPercentileAllInLastBucket(t *testing.T) {
 	snap := h.Snapshot()
 	got := snap.Percentile(0.99)
 	assert.False(t, math.IsNaN(got))
-	assert.LessOrEqual(t, got, 3.0)
+	assert.Greater(t, got, 3.0, "the overflow bucket reaches up to the exact max, not the last bound")
+	assert.LessOrEqual(t, got, 4.0)
 }
 
 func TestHistogramPercentileAtBoundary(t *testing.T) {
@@ -123,7 +128,7 @@ func TestHistogramPercentileMonotonic(t *testing.T) {
 	p90 := snap.Percentile(0.90)
 	p99 := snap.Percentile(0.99)
 	p999 := snap.Percentile(0.999)
-	max := snap.Max()
+	max := snap.Max
 	assert.LessOrEqual(t, p50, p90+1e-9)
 	assert.LessOrEqual(t, p90, p99+1e-9)
 	assert.LessOrEqual(t, p99, p999+1e-9)
@@ -141,12 +146,26 @@ func TestHistogramPercentileKnownDistribution(t *testing.T) {
 	assert.InDelta(t, 99, snap.Percentile(0.99), 5)
 }
 
-func TestHistogramMaxFromCounts(t *testing.T) {
+func TestHistogramMaxIsExact(t *testing.T) {
 	h := NewHistogram([]float64{1, 2, 3})
-	for _, v := range []float64{0.5, 1.5, 2.5} {
+	for _, v := range []float64{0.5, 2.25, 1.5} {
 		h.Observe(v)
 	}
 	snap := h.Snapshot()
-	assert.InDelta(t, 3, snap.Max(), 1e-9)
-	assert.Zero(t, (&Histogram{}).Snapshot().Max())
+	assert.InDelta(t, 2.25, snap.Max, 1e-9, "the observation itself, not its bucket bound")
+	assert.InDelta(t, 2.25, snap.Percentile(1), 1e-9, "no quantile reaches past the max")
+	assert.Zero(t, (&Histogram{}).Snapshot().Max)
+
+	snap.Max = 0
+	assert.InDelta(t, 3, snap.Percentile(1), 1e-9, "buckets alone bound the max by the highest non-empty bucket")
+}
+
+func TestDurationBoundsReachAnHour(t *testing.T) {
+	require.True(t, slices.IsSorted(DurationBounds))
+	assert.InDelta(t, 1e-6, DurationBounds[0], 1e-12)
+	assert.InDelta(t, 3600, DurationBounds[len(DurationBounds)-1], 1e-9)
+	h := NewHistogram(DurationBounds)
+	h.Observe((5 * time.Minute).Seconds())
+	snap := h.Snapshot()
+	assert.Zero(t, snap.Counts[len(snap.Counts)-1], "a five-minute long poll lands in a bucket, not the overflow")
 }

@@ -6,11 +6,6 @@ import (
 	"github.com/dmunish/mikyu/internal/metrics"
 )
 
-// taskDurationBounds are latency buckets, in seconds, for task operations.
-var taskDurationBounds = []float64{
-	1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1, 5e-1, 1,
-}
-
 // taskMetrics caches a task queue's instruments so hot paths avoid map lookups.
 type taskMetrics struct {
 	enqueues           *metrics.Counter
@@ -51,8 +46,8 @@ func newTaskMetrics(scope *metrics.Scope) *taskMetrics {
 		deadLettersDropped: scope.Counter("dead_letters_dropped"),
 		deadLetterAcks:     scope.Counter("dead_letter_acks"),
 		dequeueParks:       scope.Counter("dequeue_parks"),
-		enqueueDur:         scope.Histogram("enqueue_duration", taskDurationBounds),
-		deliveryDelay:      scope.Histogram("delivery_delay", taskDurationBounds),
+		enqueueDur:         scope.Histogram("enqueue_duration", metrics.DurationBounds),
+		deliveryDelay:      scope.Histogram("delivery_delay", metrics.DurationBounds),
 		parkedDequeues:     scope.Gauge("parked_dequeues"),
 		active:             scope.Gauge("active"),
 		inFlight:           scope.Gauge("in_flight"),

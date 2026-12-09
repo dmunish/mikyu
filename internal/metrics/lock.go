@@ -1,11 +1,9 @@
 package metrics
 
 import (
-	"math"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -24,11 +22,9 @@ type LockViewSource interface {
 
 // LockObserver times contention on a mutex, charging only the contended path.
 type LockObserver struct {
-	name        string
-	mu          sync.Mutex
-	waits       atomic.Int64
-	maxBits     atomic.Uint64
-	hist        *Histogram
+	name string
+	mu   sync.Mutex
+	hist *Histogram
 }
 
 // NewLockObserver returns an observer named name; empty bounds select the defaults.
@@ -57,7 +53,7 @@ func (l *LockObserver) Lock() {
 	}
 	start := time.Now()
 	l.mu.Lock()
-	chargeWait(&l.waits, &l.maxBits, l.hist, time.Since(start))
+	chargeWait(l.hist, time.Since(start))
 }
 
 // Unlock releases the mutex.
@@ -73,7 +69,7 @@ func (l *LockObserver) Snapshot() LockView {
 	if l == nil {
 		return LockView{}
 	}
-	return lockView(l.name, &l.waits, &l.maxBits, l.hist)
+	return lockView(l.name, l.hist)
 }
 
 // LockViews returns the lock's single contention row.
@@ -86,14 +82,10 @@ func (l *LockObserver) LockViews() []LockView {
 
 // RWLockObserver times write and read contention on an RWMutex separately.
 type RWLockObserver struct {
-	name         string
-	mu           sync.RWMutex
-	wwaits       atomic.Int64
-	wmax         atomic.Uint64
-	whist        *Histogram
-	rwaits       atomic.Int64
-	rmax         atomic.Uint64
-	rhist        *Histogram
+	name  string
+	mu    sync.RWMutex
+	whist *Histogram
+	rhist *Histogram
 }
 
 // NewRWLockObserver returns an RW observer named name; empty bounds select the defaults.
@@ -122,7 +114,7 @@ func (l *RWLockObserver) Lock() {
 	}
 	start := time.Now()
 	l.mu.Lock()
-	chargeWait(&l.wwaits, &l.wmax, l.whist, time.Since(start))
+	chargeWait(l.whist, time.Since(start))
 }
 
 // Unlock releases the write lock.
@@ -143,7 +135,7 @@ func (l *RWLockObserver) RLock() {
 	}
 	start := time.Now()
 	l.mu.RLock()
-	chargeWait(&l.rwaits, &l.rmax, l.rhist, time.Since(start))
+	chargeWait(l.rhist, time.Since(start))
 }
 
 // RUnlock releases the read lock.
@@ -159,7 +151,7 @@ func (l *RWLockObserver) WriteView() LockView {
 	if l == nil {
 		return LockView{}
 	}
-	return lockView(l.name, &l.wwaits, &l.wmax, l.whist)
+	return lockView(l.name, l.whist)
 }
 
 // ReadView returns the read-contention row, named for the lock's read mode.
@@ -167,7 +159,7 @@ func (l *RWLockObserver) ReadView() LockView {
 	if l == nil {
 		return LockView{}
 	}
-	return lockView(l.name+".read", &l.rwaits, &l.rmax, l.rhist)
+	return lockView(l.name+".read", l.rhist)
 }
 
 // LockViews returns the write row followed by the read row.
@@ -215,30 +207,16 @@ func SnapshotLockObservers() []LockView {
 
 // chargeWait records one contended acquisition; waits are timed in float seconds
 // because a sub-resolution wait truncates to zero nanoseconds on some platforms.
-func chargeWait(waits *atomic.Int64, maxBits *atomic.Uint64, hist *Histogram, d time.Duration) {
-	waits.Add(1)
-	hist.Observe(d.Seconds())
-	raiseMax(maxBits, d.Seconds())
-}
+func chargeWait(hist *Histogram, d time.Duration) { hist.Observe(d.Seconds()) }
 
-// raiseMax stores seconds as the longest wait when it exceeds the stored maximum.
-func raiseMax(maxBits *atomic.Uint64, seconds float64) {
-	for {
-		cur := maxBits.Load()
-		if seconds <= math.Float64frombits(cur) || maxBits.CompareAndSwap(cur, math.Float64bits(seconds)) {
-			return
-		}
-	}
-}
-
-// lockView assembles one contention row from its instruments.
-func lockView(name string, waits *atomic.Int64, maxBits *atomic.Uint64, hist *Histogram) LockView {
+// lockView assembles one contention row from its histogram.
+func lockView(name string, hist *Histogram) LockView {
 	snap := hist.Snapshot()
 	return LockView{
 		Name:        name,
-		Waits:       waits.Load(),
+		Waits:       int64(snap.Total),
 		TotalWaitMs: snap.Sum * 1e3,
-		MaxWaitMs:   math.Float64frombits(maxBits.Load()) * 1e3,
+		MaxWaitMs:   snap.Max * 1e3,
 		P50WaitMs:   snap.Percentile(0.50) * 1e3,
 		P99WaitMs:   snap.Percentile(0.99) * 1e3,
 	}

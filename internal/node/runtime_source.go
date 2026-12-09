@@ -84,7 +84,7 @@ func (s *RuntimeSource) Collect(_ context.Context, dst *metrics.Snapshot) {
 		P50Ms: s.pauses.Percentile(0.50) * 1000,
 		P90Ms: s.pauses.Percentile(0.90) * 1000,
 		P99Ms: s.pauses.Percentile(0.99) * 1000,
-		MaxMs: s.pauses.Max() * 1000,
+		MaxMs: s.pauses.Percentile(1) * 1000,
 	}
 	dst.Scheduler.Latency = metrics.LatencyView{
 		P50: s.latencies.Percentile(0.50),
