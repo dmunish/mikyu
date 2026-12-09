@@ -1,8 +1,10 @@
 package bench
 
 import (
+	"context"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dmunish/mikyu"
@@ -52,12 +54,14 @@ func walQueue(name string, appends, flushes, blocks, hits, misses int64, commitC
 
 func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 	names := []string{"q0", "q1"}
-	before := mikyu.Metrics{Queues: []metrics.QueueView{
+	at := time.Unix(1000, 0)
+	before := mikyu.Metrics{Timestamp: at, Queues: []metrics.QueueView{
 		walQueue("q0", 100, 10, 1, 5, 5, []uint64{10, 0, 0, 0}),
 		walQueue("q1", 100, 10, 1, 5, 5, []uint64{10, 0, 0, 0}),
 		walQueue("other", 1e6, 1e6, 1e6, 1e6, 1e6, []uint64{0, 0, 0, 1e6}),
 	}}
 	after := mikyu.Metrics{
+		Timestamp: at.Add(2 * time.Second),
 		Queues: []metrics.QueueView{
 			walQueue("q0", 600, 20, 4, 35, 5, []uint64{10, 9, 1, 0}),
 			walQueue("q1", 600, 20, 1, 5, 5, []uint64{10, 10, 0, 0}),
@@ -67,7 +71,7 @@ func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 
 	prev := totalsOf(before, names)
 	row := result.NewRow(1, "measure")
-	next := sampleStorage(&row, after, names, prev, 2)
+	next := sampleStorage(&row, after, names, prev)
 
 	get := func(c result.Column) float64 {
 		t.Helper()
@@ -90,9 +94,9 @@ func TestSampleStorageDiffsCountersAgainstThePreviousRow(t *testing.T) {
 }
 
 func TestSampleStorageLeavesRatesAbsentWithoutABaseline(t *testing.T) {
-	snap := mikyu.Metrics{Queues: []metrics.QueueView{walQueue("q0", 10, 1, 0, 0, 0, []uint64{1, 0, 0, 0})}}
+	snap := mikyu.Metrics{Timestamp: time.Unix(1000, 0), Queues: []metrics.QueueView{walQueue("q0", 10, 1, 0, 0, 0, []uint64{1, 0, 0, 0})}}
 	row := result.NewRow(1, "measure")
-	sampleStorage(&row, snap, []string{"q0"}, storageTotals{}, 1)
+	sampleStorage(&row, snap, []string{"q0"}, storageTotals{})
 	for _, c := range []result.Column{result.ColWALCommitRate, result.ColWALCommitRecords, result.ColWALCommitP99, result.ColCacheHitRatio} {
 		_, ok := row.Get(c)
 		assert.False(t, ok, c.Spec().Key)
@@ -103,10 +107,10 @@ func TestSampleStorageLeavesRatesAbsentWithoutABaseline(t *testing.T) {
 
 func TestSampleStorageWithoutReadsOrCommits(t *testing.T) {
 	q := walQueue("q0", 10, 1, 0, 3, 3, []uint64{1, 0, 0, 0})
-	snap := mikyu.Metrics{Queues: []metrics.QueueView{q}}
-	prev := totalsOf(snap, []string{"q0"})
+	prev := totalsOf(mikyu.Metrics{Timestamp: time.Unix(1000, 0), Queues: []metrics.QueueView{q}}, []string{"q0"})
+	snap := mikyu.Metrics{Timestamp: time.Unix(1001, 0), Queues: []metrics.QueueView{q}}
 	row := result.NewRow(1, "measure")
-	sampleStorage(&row, snap, []string{"q0"}, prev, 1)
+	sampleStorage(&row, snap, []string{"q0"}, prev)
 
 	v, ok := row.Get(result.ColWALCommitRate)
 	assert.True(t, ok)
@@ -240,4 +244,90 @@ func TestMixRunSeriesCarriesBothSides(t *testing.T) {
 	assert.Nil(t, res.Metrics.Resources.Client)
 	assert.Contains(t, res.Notes, "broker resources include the load generator; use --access daemon to separate them")
 	assert.Empty(t, seriesOf(t, opts.Out, result.ColOfferedRate), "a closed-loop run offers no rate")
+}
+
+func TestSampleStorageRatesOnTheSnapshotClock(t *testing.T) {
+	q := func(commits int64) metrics.QueueView {
+		return walQueue("q0", commits, commits, 0, 0, 0, []uint64{1, 0, 0, 0})
+	}
+	prev := totalsOf(mikyu.Metrics{Timestamp: time.Unix(1000, 0), Queues: []metrics.QueueView{q(100)}}, []string{"q0"})
+	row := result.NewRow(1, "measure")
+	sampleStorage(&row, mikyu.Metrics{Timestamp: time.Unix(1004, 0), Queues: []metrics.QueueView{q(500)}}, []string{"q0"}, prev)
+	v, ok := row.Get(result.ColWALCommitRate)
+	require.True(t, ok)
+	assert.Equal(t, 100.0, v, "400 commits over the broker's 4 s")
+
+	stale := result.NewRow(2, "measure")
+	sampleStorage(&stale, mikyu.Metrics{Queues: []metrics.QueueView{q(600)}}, []string{"q0"}, prev)
+	_, ok = stale.Get(result.ColWALCommitRate)
+	assert.False(t, ok, "a snapshot without a timestamp has no interval")
+}
+
+// slowMetrics is a client whose snapshots count 100 WAL commits per broker second and whose chosen calls answer late.
+type slowMetrics struct {
+	mikyu.Client
+	origin time.Time
+	calls  int
+	delay  map[int]time.Duration
+}
+
+// Metrics reads the counters at the call's start, then takes the call's delay to answer, as a busy broker does.
+func (c *slowMetrics) Metrics(context.Context) (mikyu.Metrics, error) {
+	now := time.Now()
+	commits := int64(now.Sub(c.origin) / time.Second * 100)
+	delay := c.delay[c.calls]
+	c.calls++
+	time.Sleep(delay)
+	return mikyu.Metrics{Timestamp: now, Queues: []metrics.QueueView{walQueue("q0", commits, commits, 0, 0, 0, []uint64{1, 0, 0, 0})}}, nil
+}
+
+// observeSlowCalls runs the observer for 6.5 s over a producer that makes 50 calls, with the 3 s sample answering 1.2 s late.
+func observeSlowCalls(t *testing.T) []result.SeriesRow {
+	dir := t.TempDir()
+	env, err := newEnvelope(dir, result.Result{Version: result.CurrentVersion})
+	require.NoError(t, err)
+	client := &slowMetrics{origin: time.Now(), delay: map[int]time.Duration{3: 1200 * time.Millisecond}}
+	r := newRunner(Options{Mode: ModeProduce, Workload: Workload{Kind: KindLog, Batch: 1}}, client, []string{"q0"})
+	r.current = PhaseMeasure
+	obs := newObserver(r, env, io.Discard)
+	obs.Start(t.Context())
+	for range 50 {
+		time.Sleep(100 * time.Millisecond)
+		r.producers.Record(time.Millisecond, 1)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	obs.Stop()
+	require.NoError(t, env.series.Close())
+	rows, err := result.ReadSeries(dir)
+	require.NoError(t, err)
+	return rows
+}
+
+func TestObserverRatesBrokerCountersOnTheSnapshotClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rows := observeSlowCalls(t)
+		require.NotEmpty(t, rows)
+		for _, row := range rows {
+			v, ok := row.Get(result.ColWALCommitRate)
+			require.True(t, ok, "row at %.3f", row.T)
+			assert.Equal(t, 100.0, v, "row at %.3f: the broker's rate, whatever the call took", row.T)
+		}
+	})
+}
+
+func TestObserverSkipsCatchUpTicksWithoutLosingCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rows := observeSlowCalls(t)
+		require.NotEmpty(t, rows)
+		var samples float64
+		last := 0.0
+		for _, row := range rows {
+			assert.GreaterOrEqual(t, row.T-last, 0.5, "row at %.3f follows the previous one by a sliver", row.T)
+			last = row.T
+			v, ok := row.Get(result.ColProduceSamples)
+			require.True(t, ok)
+			samples += v
+		}
+		assert.Equal(t, 50.0, samples, "every call lands in exactly one row")
+	})
 }

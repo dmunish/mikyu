@@ -2137,10 +2137,10 @@ func (o *observer) Start(ctx context.Context)   // takes the counter baseline th
 func (o *observer) Stop()
 ```
 
-`run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`:
+`run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`; a catch-up tick that lands under half a second after the last row (a slow `Metrics` call) is skipped, so its counts fold into the next row instead of a sliver:
 
 - `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
-- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_unflushed_bytes`, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`), WAL commits/s, records per commit (`records_in`/`wal_commits`), commit p99 (diffed `wal_commit_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
+- `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_unflushed_bytes`, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`, rated over the snapshots' own timestamps), WAL commits/s, records per commit (`records_in`/`wal_commits`), commit p99 (diffed `wal_commit_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
 - `sampleBacklog` — in runs that consume: the head minus the slowest cursor (log) or the active task count (task).
 - `sampleResources` — from the same snapshot and, under daemon or remote access, `readHostStats`: broker memory (`Heap.Sys − Heap.Released`, what the Go runtime holds, so mapped segment pages never count), and against the previous reading broker CPU cores, broker GC CPU cores, and client CPU cores. Broker deltas use the snapshot's own timestamp, so a remote host's clock never mixes with the bench's. Measure-phase rows also feed the run's `resourceMeter` peaks.
 

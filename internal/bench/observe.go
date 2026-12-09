@@ -65,10 +65,13 @@ func (o *observer) Stop() {
 	}
 }
 
+// sampleEvery is the observer's cadence: one row per second.
+const sampleEvery = time.Second
+
 // run samples on a one-second cadence until the context ends.
 func (o *observer) run() {
 	defer close(o.done)
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(sampleEvery)
 	defer ticker.Stop()
 	for {
 		select {
@@ -80,8 +83,11 @@ func (o *observer) run() {
 	}
 }
 
-// tick appends one row.
+// tick appends one row; a catch-up tick after a slow call is skipped, so its interval folds into the next row.
 func (o *observer) tick() {
+	if time.Since(o.lastAt) < sampleEvery/2 {
+		return
+	}
 	began := time.Now()
 	snapshot, err := o.r.client.Metrics(o.ctx)
 	o.calls.Record(time.Since(began))
@@ -97,7 +103,7 @@ func (o *observer) tick() {
 
 	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
 	o.r.sampleClient(&row, now, elapsed)
-	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev, elapsed)
+	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev)
 	o.r.sampleBacklog(&row, snapshot)
 	cur := readUsage(snapshot, o.r.separateClient())
 	sampleResources(&row, o.prevUsage, cur)
@@ -178,6 +184,7 @@ func (r *runner) sampleBacklog(row *result.SeriesRow, snapshot mikyu.Metrics) {
 // storageTotals are the cumulative engine counters a row diffs against.
 type storageTotals struct {
 	valid   bool
+	at      time.Time // the broker's snapshot time, so rates never mix in the bench's clock
 	appends int64
 	commits int64
 	blocks  int64
@@ -188,7 +195,7 @@ type storageTotals struct {
 
 // totalsOf sums the run's queues' cumulative counters.
 func totalsOf(snapshot mikyu.Metrics, names []string) storageTotals {
-	t := storageTotals{valid: true}
+	t := storageTotals{valid: true, at: snapshot.Timestamp}
 	for _, q := range runQueues(snapshot, names) {
 		t.appends += q.Counters["records_in"]
 		t.commits += q.Counters["wal_commits"]
@@ -217,8 +224,8 @@ func mergeCounts(acc metrics.HistogramSnapshot, h metrics.HistogramView) metrics
 	return acc
 }
 
-// sampleStorage fills the engine columns from one snapshot and returns the totals the next row diffs against.
-func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals, elapsed float64) storageTotals {
+// sampleStorage fills the engine columns from one snapshot, rating counters over the broker's snapshot interval, and returns the next row's baseline.
+func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals) storageTotals {
 	queues := runQueues(snapshot, names)
 	var stored, pending int64
 	for _, q := range queues {
@@ -240,7 +247,8 @@ func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string
 		}
 	}
 	cur := totalsOf(snapshot, names)
-	if !prev.valid || elapsed <= 0 {
+	elapsed := cur.at.Sub(prev.at).Seconds()
+	if !prev.valid || prev.at.IsZero() || elapsed <= 0 {
 		return cur
 	}
 	commits := cur.commits - prev.commits
