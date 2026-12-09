@@ -48,7 +48,7 @@ func benchSnapshot() Snapshot {
 				Kind:     "task",
 				Counters: map[string]int64{"enqueues": 5, "dequeues": 4, "acks": 3},
 				Gauges: map[string]int64{
-					"size_bytes": 1024, "active": 42, "in_flight": 8, "scheduled": 34, "dead_letters": 2, "checkpoint_lag": 3,
+					"size_bytes": 1024, "active": 42, "in_flight": 8, "ready": 30, "delayed": 4, "dead_letters": 2, "checkpoint_lag": 3,
 				},
 			},
 		},

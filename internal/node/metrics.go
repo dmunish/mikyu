@@ -6,6 +6,7 @@ import (
 
 	"github.com/dmunish/mikyu/internal/manager"
 	"github.com/dmunish/mikyu/internal/metrics"
+	"github.com/dmunish/mikyu/internal/queue/taskqueue"
 )
 
 // MetricsConfig carries the session-level settings that shape the node's collector.
@@ -34,6 +35,17 @@ func newCollector(reg *metrics.Registry, mc MetricsConfig, sources ...metrics.So
 
 // Collector returns the node's metrics collector.
 func (n *Node) Collector() *metrics.Collector { return n.metrics }
+
+// dueSource has every task driver publish its due backlog before the collector reads the scopes.
+type dueSource struct{ n *Node }
+
+// Collect stamps each task queue's ready and delayed counts as of now.
+func (s dueSource) Collect(context.Context, *metrics.Snapshot) {
+	now := time.Now()
+	for _, q := range s.n.installedTaskQueues() {
+		taskqueue.PublishDue(q, now)
+	}
+}
 
 // configSource stamps configuration facts into a snapshot: the session layer once, then each queue's sparse stored spec.
 type configSource struct{ n *Node }

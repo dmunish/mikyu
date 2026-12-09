@@ -9,6 +9,7 @@ import (
 	"github.com/dmunish/mikyu/internal/engine"
 	"github.com/dmunish/mikyu/internal/manager"
 	"github.com/dmunish/mikyu/internal/metrics"
+	"github.com/dmunish/mikyu/internal/queue/taskqueue"
 	"github.com/dmunish/mikyu/internal/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -627,4 +628,31 @@ func TestEveryInstrumentIsATableRow(t *testing.T) {
 			check(key, metrics.TypeHistogram)
 		}
 	}
+}
+
+// TestSnapshotReportsDueBacklog: each snapshot carries the task queue's ready and delayed counts as of that moment.
+func TestSnapshotReportsDueBacklog(t *testing.T) {
+	n, release, err := Acquire(t.TempDir(), spec.Spec{}, WithMetrics(MetricsConfig{Enabled: true, Interval: time.Hour, History: 4}))
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+
+	ctx := t.Context()
+	createTask(t, n, "jobs", spec.Spec{})
+	tq, err := n.TaskQueue("jobs")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = tq.Enqueue(ctx, []byte("now"))
+		require.NoError(t, err)
+	}
+	_, err = tq.Enqueue(ctx, []byte("later"), taskqueue.WithScheduledAt(time.Now().Add(time.Hour)))
+	require.NoError(t, err)
+
+	snap, err := n.Metrics(ctx)
+	require.NoError(t, err)
+	q, ok := snap.QueueOf("task", "jobs")
+	require.True(t, ok)
+	tasks := q.Tasks()
+	assert.EqualValues(t, 2, tasks.Ready)
+	assert.EqualValues(t, 1, tasks.Delayed)
+	assert.Positive(t, tasks.OldestReady)
 }

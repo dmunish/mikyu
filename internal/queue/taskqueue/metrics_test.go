@@ -50,7 +50,6 @@ func publishedTaskView(scope *metrics.Scope) metrics.TaskView {
 	return metrics.TaskView{
 		Active:         scope.Gauge("active").Load(),
 		InFlight:       scope.Gauge("in_flight").Load(),
-		Scheduled:      scope.Gauge("scheduled").Load(),
 		DeadLetters:    scope.Gauge("dead_letters").Load(),
 		Uncheckpointed: scope.Gauge("uncheckpointed").Load(),
 		ScheduleHeap:   scope.Gauge("schedule_heap").Load(),
@@ -110,7 +109,8 @@ func TestTaskGaugesAtRest(t *testing.T) {
 	view := publishedTaskView(reg.Scope("tasks"))
 	assert.EqualValues(t, 5, view.Active)
 	assert.Zero(t, view.InFlight)
-	assert.EqualValues(t, 5, view.Scheduled)
+	q.publishDue(time.Now())
+	assert.EqualValues(t, 5, reg.Scope("tasks").Gauge("ready").Load())
 	assert.Zero(t, view.DeadLetters)
 }
 
@@ -129,7 +129,8 @@ func TestTaskGaugesInFlight(t *testing.T) {
 	view := publishedTaskView(reg.Scope("tasks"))
 	assert.EqualValues(t, 5, view.Active)
 	assert.EqualValues(t, 3, view.InFlight)
-	assert.EqualValues(t, 2, view.Scheduled)
+	q.publishDue(time.Now())
+	assert.EqualValues(t, 2, reg.Scope("tasks").Gauge("ready").Load())
 }
 
 func TestTaskGaugesDeadLetters(t *testing.T) {
@@ -209,7 +210,48 @@ func TestTaskGaugeInFlightCount(t *testing.T) {
 	view := publishedTaskView(reg.Scope("tasks"))
 	assert.EqualValues(t, 3, view.Active)
 	assert.EqualValues(t, 1, view.InFlight)
-	assert.EqualValues(t, 2, view.Scheduled)
+	q.publishDue(time.Now())
+	assert.EqualValues(t, 2, reg.Scope("tasks").Gauge("ready").Load(), "a nacked task's stale lease entry is not counted twice")
+}
+
+// TestPublishDueSplitsReadyFromDelayed: the clock alone moves a task from delayed to ready, and the oldest ready task's age grows with it.
+func TestPublishDueSplitsReadyFromDelayed(t *testing.T) {
+	reg := metrics.NewRegistry(metrics.Config{})
+	q := newScopedQueue(t, reg, Defaults{})
+	ctx := t.Context()
+	start := time.Now()
+	for range 3 {
+		_, err := q.Enqueue(ctx, []byte("now"))
+		require.NoError(t, err)
+	}
+	_, err := q.Enqueue(ctx, []byte("later"), WithScheduledAt(start.Add(time.Hour)))
+	require.NoError(t, err)
+	_, err = q.Dequeue(ctx)
+	require.NoError(t, err)
+
+	scope := reg.Scope("tasks")
+	read := func() (ready, delayed int64, age time.Duration) {
+		return scope.Gauge("ready").Load(), scope.Gauge("delayed").Load(), time.Duration(scope.Gauge("oldest_ready_age").Load())
+	}
+
+	q.publishDue(start.Add(time.Minute))
+	ready, delayed, age := read()
+	assert.EqualValues(t, 2, ready, "the leased task is not waiting")
+	assert.EqualValues(t, 1, delayed)
+	assert.GreaterOrEqual(t, age, time.Minute-time.Second)
+	assert.LessOrEqual(t, age, time.Minute+time.Second)
+
+	q.publishDue(start.Add(2 * time.Hour))
+	ready, delayed, age = read()
+	assert.EqualValues(t, 3, ready, "the scheduled task fell due")
+	assert.Zero(t, delayed)
+	assert.Greater(t, age, time.Hour)
+
+	q.publishDue(start.Add(-time.Hour))
+	ready, delayed, age = read()
+	assert.Zero(t, ready)
+	assert.EqualValues(t, 3, delayed)
+	assert.Zero(t, age, "no ready task has no age")
 }
 
 func TestDequeueParkEvents(t *testing.T) {

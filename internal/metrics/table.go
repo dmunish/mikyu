@@ -36,6 +36,7 @@ const (
 	UnitBytes
 	UnitSeconds
 	UnitOffset
+	UnitNanos // a gauge holding a duration, exported in seconds
 )
 
 // Owner says which scopes carry a row: every queue, one kind of queue, or the wire server.
@@ -85,6 +86,11 @@ func (d Def) PromName() string {
 		return prefix + d.Name + "_total"
 	case TypeHistogram:
 		return prefix + d.Name + "_seconds"
+	}
+	if d.Unit == UnitNanos {
+		return prefix + d.Name + "_seconds"
+	}
+	switch d.Type {
 	default:
 		return prefix + d.Name
 	}
@@ -139,7 +145,9 @@ var Table = []Def{
 	{Name: "parked_dequeues", Type: TypeGauge, Owner: OwnerTask, Help: "Dequeues parked waiting for a task now."},
 	{Name: "active", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks not yet acknowledged, leased or waiting; max_in_flight bounds it."},
 	{Name: "in_flight", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks leased to a worker."},
-	{Name: "scheduled", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks waiting for delivery, due or delayed."},
+	{Name: "ready", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks due and waiting for a worker, as of the last collector tick."},
+	{Name: "delayed", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks waiting for a scheduled time or a retry backoff, as of the last collector tick."},
+	{Name: "oldest_ready_age", Type: TypeGauge, Unit: UnitNanos, Owner: OwnerTask, Help: "How long the longest-waiting ready task has been due, as of the last collector tick."},
 	{Name: "dead_letters", Type: TypeGauge, Owner: OwnerTask, Help: "Tasks in the dead-letter queue."},
 	{Name: "checkpoint_lag", Type: TypeGauge, Owner: OwnerTask, Help: "Records a restart would replay past the last checkpoint."},
 	{Name: "schedule_heap", Type: TypeGauge, Owner: OwnerTask, Debug: true, Help: "Scheduler heap entries, stale ones included."},

@@ -61,6 +61,9 @@ mikyu_queue_checkpoint_lag{kind="task",queue="jobs"} 3
 # HELP mikyu_queue_dead_letters Tasks in the dead-letter queue.
 # TYPE mikyu_queue_dead_letters gauge
 mikyu_queue_dead_letters{kind="task",queue="jobs"} 2
+# HELP mikyu_queue_delayed Tasks waiting for a scheduled time or a retry backoff, as of the last collector tick.
+# TYPE mikyu_queue_delayed gauge
+mikyu_queue_delayed{kind="task",queue="jobs"} 4
 # HELP mikyu_queue_enqueue_rejections_total Enqueues refused because active tasks reached max_in_flight.
 # TYPE mikyu_queue_enqueue_rejections_total counter
 mikyu_queue_enqueue_rejections_total{kind="task",queue="jobs"} 1
@@ -89,18 +92,21 @@ mikyu_queue_info{compaction="none",durability="sync",encryption="none",kind="tas
 # HELP mikyu_queue_last_offset Next offset the queue assigns.
 # TYPE mikyu_queue_last_offset gauge
 mikyu_queue_last_offset{kind="log",queue="events"} 10
+# HELP mikyu_queue_oldest_ready_age_seconds How long the longest-waiting ready task has been due, as of the last collector tick.
+# TYPE mikyu_queue_oldest_ready_age_seconds gauge
+mikyu_queue_oldest_ready_age_seconds{kind="task",queue="jobs"} 1.5
 # HELP mikyu_queue_parked_fetches Fetches parked waiting for data now.
 # TYPE mikyu_queue_parked_fetches gauge
 mikyu_queue_parked_fetches{kind="log",queue="events"} 2
+# HELP mikyu_queue_ready Tasks due and waiting for a worker, as of the last collector tick.
+# TYPE mikyu_queue_ready gauge
+mikyu_queue_ready{kind="task",queue="jobs"} 30
 # HELP mikyu_queue_records_in_total Records appended, including a task queue's own bookkeeping records.
 # TYPE mikyu_queue_records_in_total counter
 mikyu_queue_records_in_total{kind="log",queue="events"} 10
 # HELP mikyu_queue_records_out_total Records read.
 # TYPE mikyu_queue_records_out_total counter
 mikyu_queue_records_out_total{kind="log",queue="events"} 4
-# HELP mikyu_queue_scheduled Tasks waiting for delivery, due or delayed.
-# TYPE mikyu_queue_scheduled gauge
-mikyu_queue_scheduled{kind="task",queue="jobs"} 34
 # HELP mikyu_queue_segments Segments on disk.
 # TYPE mikyu_queue_segments gauge
 mikyu_queue_segments{kind="log",queue="events"} 1

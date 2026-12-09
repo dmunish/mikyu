@@ -59,7 +59,7 @@ func goldenSnapshot() Snapshot {
 			Kind:     "task",
 			Counters: map[string]int64{"enqueues": 5, "enqueue_rejections": 1},
 			Gauges: map[string]int64{
-				"size_bytes": 1024, "segments": 1, "active": 42, "in_flight": 8, "scheduled": 34,
+				"size_bytes": 1024, "segments": 1, "active": 42, "in_flight": 8, "ready": 30, "delayed": 4, "oldest_ready_age": 1500000000,
 				"dead_letters": 2, "checkpoint_lag": 3, "schedule_heap": 40,
 			},
 		}},
@@ -691,4 +691,10 @@ func walkLeaves(t reflect.Type, path string, fn func(string)) {
 			fn(p)
 		}
 	}
+}
+
+// TestExpositionDurationGaugeInSeconds: a gauge holding nanoseconds is exported in seconds under a _seconds name.
+func TestExpositionDurationGaugeInSeconds(t *testing.T) {
+	out := renderCollector(t, goldenSnapshot(), CollectOptions{PerQueue: true})
+	assert.Contains(t, out, `mikyu_queue_oldest_ready_age_seconds{kind="task",queue="jobs"} 1.5`)
 }

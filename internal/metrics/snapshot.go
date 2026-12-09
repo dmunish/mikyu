@@ -229,7 +229,9 @@ type BackpressureView struct {
 type TaskView struct {
 	Active         int64
 	InFlight       int64
-	Scheduled      int64
+	Ready          int64
+	Delayed        int64
+	OldestReady    time.Duration // how long the longest-waiting ready task has been due
 	DeadLetters    int64
 	CheckpointLag  int64
 	ScheduleHeap   int64
@@ -272,7 +274,9 @@ func (q QueueView) Tasks() TaskView {
 	return TaskView{
 		Active:         q.Gauges["active"],
 		InFlight:       q.Gauges["in_flight"],
-		Scheduled:      q.Gauges["scheduled"],
+		Ready:          q.Gauges["ready"],
+		Delayed:        q.Gauges["delayed"],
+		OldestReady:    time.Duration(q.Gauges["oldest_ready_age"]),
 		DeadLetters:    q.Gauges["dead_letters"],
 		CheckpointLag:  q.Gauges["checkpoint_lag"],
 		ScheduleHeap:   q.Gauges["schedule_heap"],

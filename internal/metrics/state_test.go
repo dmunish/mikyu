@@ -34,7 +34,7 @@ func taskQueue(mutate ...func(*QueueView)) QueueView {
 		Name: "jobs",
 		Kind: kindTask,
 		Gauges: map[string]int64{
-			gaugeSegments: 2, gaugeSizeBytes: 2048, "active": 40, "in_flight": 10, "scheduled": 30,
+			gaugeSegments: 2, gaugeSizeBytes: 2048, "active": 40, "in_flight": 10, "ready": 30,
 		},
 		Effective: spec.Spec{Task: spec.TaskSpec{MaxInFlight: &max}},
 	}
@@ -120,7 +120,7 @@ func withRecent(counter string, n int64) func(*QueueView) {
 // withActive sets a task queue's active tasks and how many of them are leased.
 func withActive(active, inFlight int64) func(*QueueView) {
 	return func(q *QueueView) {
-		q.Gauges["active"], q.Gauges["in_flight"], q.Gauges["scheduled"] = active, inFlight, active-inFlight
+		q.Gauges["active"], q.Gauges["in_flight"], q.Gauges["ready"] = active, inFlight, active-inFlight
 	}
 }
 

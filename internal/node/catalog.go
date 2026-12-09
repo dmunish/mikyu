@@ -244,6 +244,15 @@ func (n *Node) maintenanceLoop(ctx context.Context) {
 
 // sweepCheckpoints checkpoints every installed queue that has unwritten state.
 func (n *Node) sweepCheckpoints() {
+	for _, q := range n.installedTaskQueues() {
+		if err := taskqueue.Checkpoint(q); err != nil {
+			slog.Warn("task queue checkpoint failed", "queue", q.Name(), "err", err)
+		}
+	}
+}
+
+// installedTaskQueues returns every task driver whose install finished cleanly, skipping, not awaiting, one still in flight.
+func (n *Node) installedTaskQueues() []taskqueue.Queue {
 	n.mu.RLock()
 	entries := make([]*taskEntry, 0, len(n.taskCatalog))
 	for _, e := range n.taskCatalog {
@@ -251,17 +260,16 @@ func (n *Node) sweepCheckpoints() {
 	}
 	n.mu.RUnlock()
 
+	queues := make([]taskqueue.Queue, 0, len(entries))
 	for _, e := range entries {
 		select {
 		case <-e.ready:
 		default:
-			continue // install still in flight
-		}
-		if e.err != nil || e.q == nil {
 			continue
 		}
-		if err := taskqueue.Checkpoint(e.q); err != nil {
-			slog.Warn("task queue checkpoint failed", "queue", e.q.Name(), "err", err)
+		if e.err == nil && e.q != nil {
+			queues = append(queues, e.q)
 		}
 	}
+	return queues
 }

@@ -43,7 +43,7 @@ func taskQueueView(mutate ...func(*metrics.QueueView)) metrics.QueueView {
 		Kind: "task",
 		Gauges: map[string]int64{
 			"segments": 2, "size_bytes": 8192, "last_offset": 5000,
-			"active": 120, "in_flight": 30, "scheduled": 90, "dead_letters": 2,
+			"active": 120, "in_flight": 30, "ready": 80, "delayed": 10, "oldest_ready_age": 2500000000, "dead_letters": 2,
 		},
 		Rates: map[string]float64{"enqueues": 7, "dequeues": 6.6},
 		Spec:  spec.Spec{Task: spec.TaskSpec{MaxInFlight: &maxInFlight, MaxDeadLetters: &maxDead}},
@@ -66,7 +66,7 @@ func hot() metrics.QueueView {
 		q.Name = "billing"
 		q.Gauges = map[string]int64{
 			"segments": 1, "size_bytes": 65536, "last_offset": 91,
-			"active": 980, "in_flight": 960, "scheduled": 20, "dead_letters": 17,
+			"active": 980, "in_flight": 960, "ready": 20, "dead_letters": 17,
 		}
 		q.Rates = map[string]float64{"enqueues": 120, "dequeues": 118}
 		q.Counters = map[string]int64{"enqueue_rejections": 3}
@@ -145,7 +145,7 @@ func colorOfLine(raw, substr string) string {
 // TestSummaryColumnContract is the invariant I5 test: a header change breaks it.
 func TestSummaryColumnContract(t *testing.T) {
 	assert.Equal(t, []string{"NAME", "RECORDS", "SIZE", "IN/s", "OUT/s", "LAG", "STATE"}, logQueueHeaders)
-	assert.Equal(t, []string{"NAME", "ACTIVE", "IN-FLIGHT", "SCHEDULED", "DEAD", "ENQ/s", "DEQ/s", "STATE"}, taskQueueHeaders)
+	assert.Equal(t, []string{"NAME", "ACTIVE", "IN-FLIGHT", "READY", "DEAD", "ENQ/s", "DEQ/s", "STATE"}, taskQueueHeaders)
 	assert.Equal(t, map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}, logQueueNumeric)
 	assert.Equal(t, map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}, taskQueueNumeric)
 	assert.False(t, logQueueNumeric[0], "NAME is a word, not a quantity")
@@ -170,9 +170,9 @@ func TestSummaryGolden(t *testing.T) {
 		" audit       100  1.0 KiB     0      0  95.0 %  ○     ",
 		" events     1.2M  4.0 GiB    42     12   4.4 %  ●     ",
 		"TASK QUEUES",
-		" NAME     ACTIVE  IN-FLIGHT  SCHEDULED  DEAD  ENQ/s  DEQ/s  STATE ",
-		" billing     980        960         20    17    120    118  ○     ",
-		" jobs        120         30         90     2      7      7  ◐     ",
+		" NAME     ACTIVE  IN-FLIGHT  READY  DEAD  ENQ/s  DEQ/s  STATE ",
+		" billing     980        960     20    17    120    118  ○     ",
+		" jobs        120         30     80     2      7      7  ◐     ",
 		"",
 	}, plainLines(t, fixtureSnapshot()))
 }

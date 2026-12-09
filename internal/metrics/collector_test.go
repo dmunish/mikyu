@@ -159,7 +159,7 @@ func TestMergeScopesTaskGauges(t *testing.T) {
 	scope := reg.Scope(QueueScope("task", "jobs"))
 	scope.Gauge("active").Set(3)
 	scope.Gauge("in_flight").Set(1)
-	scope.Gauge("scheduled").Set(2)
+	scope.Gauge("ready").Set(2)
 	scope.Gauge("dead_letters").Set(2)
 
 	c := New(reg, Config{Interval: time.Hour})
@@ -167,7 +167,7 @@ func TestMergeScopesTaskGauges(t *testing.T) {
 	require.NoError(t, err)
 	qv, ok := snap.QueueOf("task", "jobs")
 	require.True(t, ok)
-	assert.Equal(t, TaskView{Active: 3, InFlight: 1, Scheduled: 2, DeadLetters: 2}, qv.Tasks())
+	assert.Equal(t, TaskView{Active: 3, InFlight: 1, Ready: 2, DeadLetters: 2}, qv.Tasks())
 	assert.EqualValues(t, 3, qv.Gauges["active"])
 
 	data, err := json.Marshal(qv)

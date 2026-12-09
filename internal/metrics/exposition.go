@@ -363,7 +363,11 @@ func (e exposition) queueRow(d Def, q QueueView) {
 		}
 	case TypeGauge:
 		if v, ok := q.Gauges[d.Name]; ok && (!d.Sparse || v != 0) {
-			e.series(d.PromName(), d.Help, dto.MetricType_GAUGE, float64(v), queueLabels(q)...)
+			value := float64(v)
+			if d.Unit == UnitNanos {
+				value /= 1e9
+			}
+			e.series(d.PromName(), d.Help, dto.MetricType_GAUGE, value, queueLabels(q)...)
 		}
 	case TypeHistogram:
 		if h, ok := q.Histograms[d.Name]; ok {

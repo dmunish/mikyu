@@ -134,7 +134,7 @@ func openNode(dir string, defaults spec.Spec, ao acquireOptions) (*Node, error) 
 		keys:            masters,
 		tap:             logtap.New(logtap.DefaultCapacity),
 	}
-	n.metrics = newCollector(mreg, ao.metrics, newRuntimeSource(), mgr, configSource{n})
+	n.metrics = newCollector(mreg, ao.metrics, newRuntimeSource(), mgr, configSource{n}, dueSource{n})
 	n.installAll(infos)
 	n.retentionWG.Go(func() { n.retention.Start(ctx) })
 	n.retentionWG.Go(func() { n.maintenanceLoop(ctx) })

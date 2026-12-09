@@ -34,7 +34,7 @@ type Task struct {
 	Payload     []byte
 	Attempts    uint32
 	MaxAttempts uint32
-	Lease  time.Time
+	Lease       time.Time
 	ScheduledAt time.Time
 	DeliveryID  string
 	Offset      uint64
@@ -99,22 +99,29 @@ func Checkpoint(q Queue) error {
 	return nil
 }
 
+// PublishDue records q's due and delayed backlog as of now; the collector calls it once per tick, since time alone moves a task from delayed to ready.
+func PublishDue(q Queue, now time.Time) {
+	if d, ok := q.(interface{ publishDue(time.Time) }); ok {
+		d.publishDue(now)
+	}
+}
+
 // EnqueueOption configures a task at enqueue time.
 type EnqueueOption func(*enqueueOptions)
 
 type enqueueOptions struct {
-	lease time.Duration
-	maxAttempts       uint32
-	scheduledAt       time.Time
-	key               []byte
+	lease       time.Duration
+	maxAttempts uint32
+	scheduledAt time.Time
+	key         []byte
 }
 
 // resolveEnqueueOptionsLocked applies opts over this queue's live defaults.
 func (q *queue) resolveEnqueueOptionsLocked(opts ...EnqueueOption) (lease time.Duration, maxAttempts uint32, scheduledAt time.Time, key []byte) {
 	o := enqueueOptions{
-		lease: q.defaultLease,
-		maxAttempts:       q.defaultMaxAttempts,
-		scheduledAt:       time.Now(),
+		lease:       q.defaultLease,
+		maxAttempts: q.defaultMaxAttempts,
+		scheduledAt: time.Now(),
 	}
 	for _, opt := range opts {
 		if opt != nil {

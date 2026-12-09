@@ -29,7 +29,9 @@ type taskMetrics struct {
 	parkedDequeues     *metrics.Gauge
 	active             *metrics.Gauge
 	inFlight           *metrics.Gauge
-	scheduled          *metrics.Gauge
+	ready              *metrics.Gauge
+	delayed            *metrics.Gauge
+	oldestReadyAge     *metrics.Gauge
 	deadLetters        *metrics.Gauge
 	checkpointLag      *metrics.Gauge
 	scheduleHeap       *metrics.Gauge
@@ -54,7 +56,9 @@ func newTaskMetrics(scope *metrics.Scope) *taskMetrics {
 		parkedDequeues:     scope.Gauge("parked_dequeues"),
 		active:             scope.Gauge("active"),
 		inFlight:           scope.Gauge("in_flight"),
-		scheduled:          scope.Gauge("scheduled"),
+		ready:              scope.Gauge("ready"),
+		delayed:            scope.Gauge("delayed"),
+		oldestReadyAge:     scope.Gauge("oldest_ready_age"),
 		deadLetters:        scope.Gauge("dead_letters"),
 		checkpointLag:      scope.Gauge("checkpoint_lag"),
 		scheduleHeap:       scope.Gauge("schedule_heap"),
@@ -66,7 +70,6 @@ func newTaskMetrics(scope *metrics.Scope) *taskMetrics {
 func (m *taskMetrics) publish(v metrics.TaskView) {
 	m.active.Set(v.Active)
 	m.inFlight.Set(v.InFlight)
-	m.scheduled.Set(v.Scheduled)
 	m.deadLetters.Set(v.DeadLetters)
 	m.checkpointLag.Set(v.CheckpointLag)
 	m.scheduleHeap.Set(v.ScheduleHeap)
@@ -83,12 +86,54 @@ func (q *queue) viewLocked() metrics.TaskView {
 	return metrics.TaskView{
 		Active:         int64(len(q.active)),
 		InFlight:       q.inFlightCount,
-		Scheduled:      int64(len(q.active)) - q.inFlightCount,
 		DeadLetters:    int64(len(q.dlq)),
 		Uncheckpointed: int64(len(q.dlqUncheckpointed)),
 		ScheduleHeap:   int64(len(q.schedule)),
 		CheckpointLag:  int64(q.scanNext - q.checkpointCovered),
 	}
+}
+
+// publishDue records, as of now, how many waiting tasks are due, how many are not yet, and how long the oldest due one has waited.
+func (q *queue) publishDue(now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var ready int64
+	var oldest time.Time
+	if !q.closed {
+		ready, oldest = q.dueLocked(now)
+	}
+	waiting := int64(len(q.active)) - q.inFlightCount
+	if q.closed {
+		waiting = 0
+	}
+	var age time.Duration
+	if ready > 0 {
+		age = now.Sub(oldest)
+	}
+	q.m.ready.Set(ready)
+	q.m.delayed.Set(waiting - ready)
+	q.m.oldestReadyAge.Set(int64(age))
+}
+
+// dueLocked walks the schedule heap's due prefix, pruning every subtree that falls due after now, so it costs the backlog, not the queue.
+func (q *queue) dueLocked(now time.Time) (ready int64, oldest time.Time) {
+	var walk func(i int)
+	walk = func(i int) {
+		if i >= len(q.schedule) || q.schedule[i].due.After(now) {
+			return
+		}
+		item := q.schedule[i]
+		if state, ok := q.active[item.id]; ok && state.version == item.version && !state.inFlight {
+			ready++
+			if oldest.IsZero() || item.due.Before(oldest) {
+				oldest = item.due
+			}
+		}
+		walk(2*i + 1)
+		walk(2*i + 2)
+	}
+	walk(0)
+	return ready, oldest
 }
 
 // publishLocked mirrors driver state into the queue scope. Callers hold q.mu.

@@ -197,7 +197,9 @@ func leasesSection(q metrics.QueueView, t style.Theme, f human.Formatter, inner 
 	rows := [][2]string{
 		{"active", f.Count(tasks.Active)},
 		{"in flight", f.Count(tasks.InFlight)},
-		{"scheduled", f.Count(tasks.Scheduled)},
+		{"ready", f.Count(tasks.Ready)},
+		{"delayed", f.Count(tasks.Delayed)},
+		{"oldest ready", f.Duration(tasks.OldestReady)},
 		{"parked dequeues", f.Count(q.Consumers().ParkedDequeues)},
 	}
 	return kv(t, "leases", rows, true, inner)

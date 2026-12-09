@@ -26,7 +26,7 @@ const (
 // is a visible break rather than a quiet reformat.
 var (
 	logQueueHeaders  = []string{"NAME", "RECORDS", "SIZE", "IN/s", "OUT/s", "LAG", "STATE"}
-	taskQueueHeaders = []string{"NAME", "ACTIVE", "IN-FLIGHT", "SCHEDULED", "DEAD", "ENQ/s", "DEQ/s", "STATE"}
+	taskQueueHeaders = []string{"NAME", "ACTIVE", "IN-FLIGHT", "READY", "DEAD", "ENQ/s", "DEQ/s", "STATE"}
 )
 
 // Numeric columns per invariant I1: these hold quantities, so they align right.
@@ -107,7 +107,7 @@ func queueRow(q metrics.QueueView, t style.Theme, f human.Formatter, kind queueK
 			q.Name,
 			f.Count(tasks.Active),
 			f.Count(tasks.InFlight),
-			f.Count(tasks.Scheduled),
+			f.Count(tasks.Ready),
 			f.Count(tasks.DeadLetters),
 			rate(q.Rates["enqueues"], f),
 			rate(q.Rates["dequeues"], f),
