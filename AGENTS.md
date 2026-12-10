@@ -686,6 +686,8 @@ func (c Config) EncryptedStorage() bool  { return c.Encryption == spec.Encryptio
 func (c Config) EncryptedPayloads() bool { return c.Encryption == spec.EncryptionAES }
 ```
 
+`tunables` holds the five fields a live queue may change (`MaxSegmentAge`, `MaxCache`, `MaxFlushBytes`, `MaxFlushWait`, `FlushLinger`); `split`, `with`, and `merge` move them between a `Config` and the live set. Every other field is create-only.
+
 ### 6.3 Sentinels
 
 `ErrQueueExists, ErrQueueNotFound, ErrOffsetNotFound, ErrMessageTooLarge, ErrRecordTooLarge, ErrOffsetTruncated, ErrQueueClosed, ErrNoData, ErrRecordCompacted, ErrDiskFull, ErrCorruptRecord, ErrEncryptionKey`.
@@ -719,7 +721,8 @@ func (m *Manager) Close() error
 type Queue struct {
     name              string
     dir               string
-    cfg               Config
+    cfg               Config     // create-only; never written after open, read without the lock (tunable fields are zero)
+    tune              tunables   // max_segment_age, max_cache, max_flush_bytes, max_flush_wait, flush linger; guarded by mu
     active            *segment
     segments          []*segment
     nextOffset        uint64
@@ -755,6 +758,8 @@ type reservation struct {
     state      int   // resPending / resCommitted / resAborted
 }
 ```
+
+`Config.split()` separates create-only config from `tunables` at open. `ApplyConfig` merges positive tunables into `q.tune` under `q.mu` and never writes `q.cfg`, so the lock-free append prologue (`Async`, `MaxPayload`, `MaxSegment`, encryption, compaction, `GateCache`) reads `q.cfg` race-free. A WAL built by `roll()` receives `q.cfg.with(q.tune)`.
 
 `openQueue(parentDir, name, cfg, store, scopes...)` opens the queue directory through `os.Root` scoped to `parentDir`, so a hostile name cannot escape. The initial preallocation is `min(8 MiB, MaxSegment)`. When `EncryptedPayloads()`, `openQueueCipher` loads the queue's `keys.dat` (or mints the first data key for a fresh queue) after `loadSegments`; on failure it stops the WAL and closes the loaded segments, leaving no resource behind — `keys.dat` missing while sealed data exists is unrecoverable and fails closed.
 
@@ -843,7 +848,9 @@ Which writer runs is `iow.New`'s business, never the WAL's: the portable pool ev
 
 ```go
 type wal struct {
-    cfg    Config
+    cfg    Config     // create-only; tunable fields are zero
+    flushWait, flushLinger time.Duration   // guarded by mu
+    flushBytes atomic.Int64                 // max_flush_bytes; the async path reads it unlocked
     files  *sink      // log+idx adapter
     writer iow.Writer
 
@@ -882,7 +889,9 @@ var indexWriteHook func(off, n int)// receives every index write
 
 **Async path.** `pushAsyncBatch(ctx, entries)` takes one of the `slots` (`wal_block_events` counter, `wal_blocked_producers` gauge) and submits the batch's records as one slab write plus one index write; its completion recycles the slab and the entry buffers, releases the slot, and advances `asyncNext`. Producers block on the slot, not inside the writer.
 
-**Async backpressure**: `slots` capacity = `max(1, MaxFlushBytes/4096)` batches; the writer's queue is at least as deep so the blocking point stays measurable.
+**Async backpressure**: `slots` capacity = `max(1, MaxFlushBytes/4096)` batches; the writer's queue is at least as deep so the blocking point stays measurable. The capacity is fixed when the WAL is built, so a `max_flush_bytes` update reaches it only at the next segment roll.
+
+**Live updates.** `UpdateConfig` swaps `flushBytes`, `flushWait`, and `flushLinger`; the WAL never mutates its `cfg`.
 
 **Wake-token correctness.** `wake` has buffer 1 and is drained inside `flush()` under lock, preventing producer hangs when `adaptiveFlush` is mid-linger.
 
@@ -1175,7 +1184,7 @@ func (q *queue) resolveLeaseLocked(ref Ref) (*taskState, error)
 - **Nack** — `resolveLeaseLocked`; on `Attempts ≥ MaxAttempts` → dead-letter (with DLQ overflow drop of the oldest when `MaxDLQ` exceeded); else reset `inFlight`, clear `DeliveryID`, `nextAt = now + retryAfter`, bump version, re-push.
 - **Extend** — extends `Lease` forward only; never increments `Attempts`.
 - **DeadLetters** — offset-sorted snapshot; **AckDeadLetter** verifies `Offset`/`Attempts` in strict mode, appends `recordDLQAck`, deletes, `dead_letter_acks++`.
-- **Archive** — resolves against `active` first (strict), then `dlq`. Encodes an `archiveEnvelope`, appends to `<queue>-archive` (created lazily via `ArchiveLogFor`), removes from source. On failure task stays put; returns `ErrArchiveFailed`.
+- **Archive** — resolves against `active` first (strict), then `dlq`, under `q.mu`; then releases `q.mu` to resolve `<queue>-archive` through `ArchiveLogFor` (created lazily; serialized per source by `archiveMu`), because the node's factory takes `persistMu`, which `UpdateQueue` holds while calling `SetDefaults`. It retakes `q.mu`, resolves the ref again (a concurrent ack, nack, re-lease, or close wins), and appends the `archiveEnvelope` and removes the task in one critical section. On failure task stays put; returns `ErrArchiveFailed`.
 
 **Scheduler** (`scheduler.go`): binary min-heap ordered by `(due, seq)`. `pushScheduleLocked` bumps `q.sequence`; `pruneScheduleLocked` rebuilds when `len(schedule) > len(active)*3 + 1024`.
 
@@ -1451,7 +1460,7 @@ type QueueEntry struct { Name string; Kind manager.Kind; Spec spec.Spec }
 type registry    struct { Version int; Queues map[string]QueueEntry } // keyed "kind/name"
 ```
 
-`loadRegistry` uses `DisallowUnknownFields`; missing file → empty; corrupt → `ErrRegistryCorrupt`. `saveRegistry` writes atomically via temp + rename + `SyncDir`. Create, update, and delete build a copy of the registry, save it under `persistMu` (which serializes registry changes, so an older registry never lands after a newer one) with `n.mu` released, and only then publish it under `n.mu`; lookups never wait on the fsync, and the caller still returns only after the registry is durable. `reconcileRegistry` purges missing entries, adopts orphan directories with the kind their path declares, rewrites cached kinds that disagree with the path.
+`loadRegistry` uses `DisallowUnknownFields`; missing file → empty; corrupt → `ErrRegistryCorrupt`. `saveRegistry` writes atomically via temp + rename + `SyncDir`. Create, update, and delete build a copy of the registry, save it under `persistMu` (which serializes registry changes, so an older registry never lands after a newer one) with `n.mu` released, and only then publish it under `n.mu`; lookups never wait on the fsync, and the caller still returns only after the registry is durable. A driver never calls into the node while holding its own lock, so `persistMu` may call into drivers (`SetDefaults`) without a cycle. `reconcileRegistry` purges missing entries, adopts orphan directories with the kind their path declares, rewrites cached kinds that disagree with the path.
 
 **Lock** (`lock.go`): `acquireDirLock(dir)` opens `<dir>/mikyu.lock` and tries an exclusive non-blocking flock; contention → `ErrLocked`.
 
@@ -1835,7 +1844,7 @@ type enumValue struct { param spec.Param; value string; changed bool }   // flag
 
 **Log fan-out.** `node.Node` owns a `logtap.Tap` (`logtap.DefaultCapacity` = 4096 plain-text lines, fixed constant, not a spec param). `Tap.Write` tolerates partial-line writes (bytes accumulate to the newline); `Subscribe` returns backlog and channel atomically under the ring lock, so replay and tail never gap or overlap; a follower whose 256-line buffer fills is dropped and its channel closed. The tap never backpressures the daemon.
 
-**Wire (`OpLogs = 0x0D`).** Request `u8 follow` (`protocol.EncodeLogsSubscribe`). The response is streamed frames of one rendered line each; an empty frame ends the stream. `server.handleLogs` subscribes, writes the backlog, then tails the channel until ctx done (client detach), follower drop, or daemon stop; dispatch marks it streamed.
+**Wire (`OpLogs = 0x0D`).** Request `u8 follow` (`protocol.EncodeLogsSubscribe`). The response is streamed frames of one rendered line each; an empty frame ends the stream. `server.handleLogs` subscribes, writes the backlog, then tails the channel until ctx done (client detach), follower drop, or daemon stop; dispatch marks it streamed. A connected client that stops reading parks only its own handler on the socket write (the tap has already dropped it); `Server.Stop` or the client's disconnect releases it.
 
 **Metrics HTTP** (`metrics_http.go`): four fixed routes.
 
@@ -2195,7 +2204,7 @@ The histogram is log-linear: bucket 0 covers `[0, 1 ns)` and bucket i covers `[b
 
 `tailSamples` keeps the largest `tailCapacity` observations in a min-heap (`tailHeap`), so `Snapshot` can report up to the top 0.1 %. `Start` returns an `Observation` capturing both scheduled and actual start; `Finish` records **latency** (`now - scheduled`, coordinated-omission corrected) and **service time** (`now - started`). `Tick` returns only what was recorded since the previous tick by diffing each track's counts against its `prev`, so per-second rows stay accurate without snapshotting the full histogram. The runner owns one `Measure` per side (`producers`, `consumers`) plus the mix-only `e2e` track.
 
-`TimerOverhead()` returns the measured cost of one `time.Now()` call; the bench starts this measurement in `init()` over 100,000 samples.
+`TimerOverhead()` returns the measured cost of one `time.Now()` call, calibrated once on first use: it starts at a clock-tick edge and times at least 100,000 calls over at least 100 ms, so a coarse clock such as Windows' 15.6 ms tick never reads as free. The mean is rounded up to whole nanoseconds, with a floor of 1 ns.
 
 ### Resources — `resources.go`, `host*.go`
 
@@ -2441,8 +2450,8 @@ func exitCode(err error) int {
 
 | Structure | Lock | Protects | Notes |
 |---|---|---|---|
-| `engine.Queue.mu` (RWMutex) | read for `Read`/`ReadBatch`/`Fetch`; write for `AppendBatch`, `roll`, `Close`, `TruncateBefore` | `segments`, `active`, offsets, `closed`, `notify`, `keyIndex`, reservations | `broadcastLocked` only under write lock. `roll()` polls `hasPendingReservation()` under lock until the frontier drains. |
-| `engine.wal.mu` (Mutex + cond) | staged buffers, pending entries, `pushedBytes`, `publishedBytes`, `asyncNext`, `err` | `pushedBytes > publishedBytes` while a flush is in flight; `wait(seq)` blocks until `publishedBytes ≥ seq` or `err`; async path advances `asyncNext` under the same lock after `writeRun`. |
+| `engine.Queue.mu` (RWMutex) | read for `Read`/`ReadBatch`/`Fetch`; write for `AppendBatch`, `roll`, `Close`, `TruncateBefore` | `segments`, `active`, offsets, `closed`, `notify`, `keyIndex`, reservations, `tune` (live tunables; `cfg` is create-only and read lock-free) | `broadcastLocked` only under write lock. `roll()` polls `hasPendingReservation()` under lock until the frontier drains. |
+| `engine.wal.mu` (Mutex + cond) | staged buffers, pending entries, `pushedBytes`, `publishedBytes`, `asyncNext`, `err`, `flushWait`, `flushLinger` (`flushBytes` is atomic) | `pushedBytes > publishedBytes` while a flush is in flight; `wait(seq)` blocks until `publishedBytes ≥ seq` or `err`; async path advances `asyncNext` under the same lock after `writeRun`. |
 | `engine.OffsetStore.mu` (`metrics.RWLockObserver`) | in-memory offsets + append-only writer | `Commit` serialized; `compactLocked` under write lock; registered as `engine.offsets`. |
 | `engine.ringCache.mu` (Mutex) | `Put`, `Evict*`, `SetMaxBytes`, `curBytes`, `head` | `Get` is lock-free; slot matches offset and has non-zero timestamp. |
 | `engine.segment.mapMu` (RWMutex) | `mmapData`, `idxMMap`, `sendFile` | `views()` readers copy out under RLock; `enableMMap`/`unmap`/`sendFD` take the write lock. |
@@ -2454,7 +2463,8 @@ func exitCode(err error) int {
 | `iow.iocpPort.mu` (Mutex) | `inflight`, `writers`, `keys` | Operation rooting and handle registry. |
 | `iow.iocpBatch.mu` (Mutex) | `writes`, `err`, `settled` | Moves the batch toward completion; settles exactly once. |
 | `logqueue.queue.mu` (RWMutex) | `groups` map | Group creation under write lock; reads under read lock. |
-| `taskqueue.queue.mu` (Mutex) | `active`, `dlq`, `dlqUncheckpointed`, `schedule`, `scanNext`, `checkpointOffset`, `dirty`, `notify`, `closing`/`closed` | Every state mutation in one critical section; metric counters bumped inside it. |
+| `taskqueue.queue.mu` (Mutex) | `active`, `dlq`, `dlqUncheckpointed`, `schedule`, `scanNext`, `checkpointOffset`, `dirty`, `notify`, `closing`/`closed` | Every state mutation in one critical section; metric counters bumped inside it. Never held across a call into the node (`ArchiveLogFor`), so node locks (`persistMu`, `n.mu`) always order before it. |
+| `taskqueue.queue.archiveMu` (Mutex) | archive-log resolution | Taken without `q.mu`, so concurrent first archives of one queue never race to create `<queue>-archive`. |
 | `retention.Coordinator.mu` (`metrics.RWLockObserver`) + `Target.mu` | targets map; each target's policy + driver | `ReconcileAt` holds target lock while reading policy and calling driver floor. |
 | `node.Node.mu` (`metrics.RWLockObserver`) | catalog maps, `closed`, the published registry | Write lock only to publish; lookups take read lock; install builds drivers and registry saves run outside the lock. |
 | `node.Node.persistMu` (Mutex) | registry changes (create, update, delete) | Held across the `queues.json` save and the update's engine apply, so saves land in order; `Close` waits it out after setting `closed`. |
@@ -2510,7 +2520,7 @@ func exitCode(err error) int {
 - Engine-specific perf tests:
   - `TestWALByteBackpressure`, `TestWALAsyncBatchWrites`, `TestWALAsyncBatchIndexWrites`, `TestOverlappedSingleSyscall`,
     `TestCommitSyncBatchesIndexWrites`, `TestWALWakeTokenLossRace` (synctest), `TestConcurrentWritesDoNotInterleave`,
-    `TestRollDeclinesWhenTheSegmentHasRoom`.
+    `TestRollDeclinesWhenTheSegmentHasRoom`, `TestApplyConfigRacesAppends`.
   - `TestAppendBatchDoesNotHoldLockOnChannelBlock`, `TestAppendBatchRollbackOnCtxCancel`, `TestAppendBatchPreservesOffsetsUnderContention`.
   - `TestRingCacheConcurrentReaderWriter`, `TestRingCacheGetUnderEviction`.
   - `TestReadBatchBulksLogReads`, `TestReadBatchMatchesRead`.
@@ -2594,6 +2604,8 @@ func exitCode(err error) int {
 | **Record ID is `[8B random prefix][8B counter]`, not UUIDv7** | Process-stable prefix from `crypto/rand` at init, monotonic per-process counter; unique across restarts, sortable, no per-record entropy cost. |
 | **`spawnDetached` uses a separate child env, not a flag** | `MIKYU_BENCH_CHILD=1` is unambiguous in the process table and survives both parent and `os.Executable` re-exec. |
 | **Async append commits in three steps: reserve, push, commit** | A full `asyncChan` must not stall other producers or hold `q.mu`; the reservation FIFO keeps segment end and `publishedOffset` monotonic without blocking writers. |
+| **Live tunables are split from create-only config** | `ApplyConfig` writes only `q.tune` under `q.mu`; `q.cfg` is never written after open, so the lock-free append prologue reads it race-free without taking a lock on the hot path. |
+| **Timer overhead calibrates lazily over many clock ticks** | A fixed 100k-call loop fits inside one Windows clock tick and measured 0 ns; spanning ≥100 ms from a tick edge bounds the error, and calibrating on first use keeps CLI startup free. |
 | **`node.mu` is an `RWLockObserver`** | Contention is real telemetry; the fast path only pays `TryLock` and only contended acquisitions are timed. |
 | **Sealed payloads use `NewGCMWithRandomNonce`, not offset-derived nonces** | Random-nonce `Seal` runs in the lock-free encode loop; offset-derived nonces would force the seal into the staging loop under `q.mu`, serializing ~1 µs of AES+CRC across all producers. The 12 B nonce rides inside the 28 B overhead instead of a hand-maintained uniqueness invariant. |
 | **Envelope encryption: per-queue data key under a master key** | A master key encrypting records directly would share one key across queues, so nonce spaces would collide; per-queue data keys also make master rotation a re-wrap, never a re-encryption. |
