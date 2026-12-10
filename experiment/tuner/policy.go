@@ -1,0 +1,104 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+// setting is one point in the search space: the two coupled flush knobs.
+type setting struct {
+	Wait  time.Duration // max_flush_wait
+	Bytes int64         // max_flush_bytes
+}
+
+// String renders a setting the way the CSV and logs show it.
+func (s setting) String() string { return fmt.Sprintf("wait=%s bytes=%d", s.Wait, s.Bytes) }
+
+// space is the box the tuners search, normalized to [0,1]² in log space so a step means the same on either axis.
+type space struct {
+	MinWait, MaxWait   time.Duration
+	MinBytes, MaxBytes int64
+}
+
+// defaultSpace is EXPERIMENT.md §7: wait in [0.2 ms, 50 ms], bytes in [16 KiB, 4 MiB].
+var defaultSpace = space{
+	MinWait: 200 * time.Microsecond, MaxWait: 50 * time.Millisecond,
+	MinBytes: 16 << 10, MaxBytes: 4 << 20,
+}
+
+// normalize maps s into [0,1]², clamping points outside the box.
+func (sp space) normalize(s setting) (x, y float64) {
+	return unitLog(float64(s.Wait), float64(sp.MinWait), float64(sp.MaxWait)),
+		unitLog(float64(s.Bytes), float64(sp.MinBytes), float64(sp.MaxBytes))
+}
+
+// denormalize maps a point of [0,1]² back to a setting, clamping and rounding to whole microseconds and KiB.
+func (sp space) denormalize(x, y float64) setting {
+	wait := fromUnitLog(x, float64(sp.MinWait), float64(sp.MaxWait))
+	bytes := fromUnitLog(y, float64(sp.MinBytes), float64(sp.MaxBytes))
+	return setting{
+		Wait:  time.Duration(math.Round(wait/float64(time.Microsecond))) * time.Microsecond,
+		Bytes: int64(math.Round(bytes/1024)) * 1024,
+	}
+}
+
+// unitLog places v on [lo, hi] in log space, clamped to [0,1].
+func unitLog(v, lo, hi float64) float64 {
+	if v <= lo {
+		return 0
+	}
+	if v >= hi {
+		return 1
+	}
+	return math.Log(v/lo) / math.Log(hi/lo)
+}
+
+// fromUnitLog inverts unitLog.
+func fromUnitLog(u, lo, hi float64) float64 {
+	u = min(max(u, 0), 1)
+	return lo * math.Exp(u*math.Log(hi/lo))
+}
+
+// observation is what a policy sees at the end of one control interval.
+type observation struct {
+	At      time.Time
+	P99     time.Duration // the interval's append_duration p99; 0 when the interval had no appends
+	Signal  time.Duration // median of the last three non-empty interval p99s
+	Floor   time.Duration // sliding-window minimum of Signal
+	Samples uint64        // appends observed in the interval
+	Current setting       // the queue's effective setting as the snapshot reports it
+	Commits float64       // wal_commits per second over the interval
+	Records float64       // records_in per second over the interval
+}
+
+// decision is what a policy asks the loop to do; Apply false holds the current setting.
+type decision struct {
+	Apply  bool
+	Next   setting
+	State  string // the policy's own state label, e.g. hold or adapt
+	Reason string // one word on why, for the CSV
+}
+
+// policy decides one control interval at a time; implementations hold their own state.
+type policy interface {
+	Name() string
+	Decide(obs observation) decision
+}
+
+// nullPolicy is arm N: it observes on the same cadence as a tuner and never changes anything.
+type nullPolicy struct{}
+
+func (nullPolicy) Name() string { return "null" }
+
+func (nullPolicy) Decide(observation) decision { return decision{State: "observe", Reason: "null"} }
+
+// newPolicy resolves a policy name; the search tuners (GA, GT, LA, LT) arrive in later commits.
+func newPolicy(name string) (policy, error) {
+	switch name {
+	case "null":
+		return nullPolicy{}, nil
+	default:
+		return nil, fmt.Errorf("unknown policy %q (have: null)", name)
+	}
+}

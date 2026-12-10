@@ -1,0 +1,144 @@
+// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), and the step-response atlas (0d). Analysis reads the run outputs separately.
+//
+//	phase0 plan --campaign experiment/runs/0a --stages 0a
+//	phase0 run  --campaign experiment/runs/0a
+//	phase0 plan --campaign experiment/runs/p0 --stages 0b,0c,cache,0d --capacity-from experiment/runs/0a
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+func main() {
+	if err := dispatch(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "phase0:", err)
+		os.Exit(1)
+	}
+}
+
+// dispatch routes the subcommand.
+func dispatch(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: phase0 plan|run [flags]")
+	}
+	switch args[0] {
+	case "plan":
+		return planCmd(args[1:])
+	case "run":
+		return runCmd(args[1:])
+	default:
+		return fmt.Errorf("unknown subcommand %q (have: plan, run)", args[0])
+	}
+}
+
+// planCmd writes a campaign manifest.
+func planCmd(args []string) error {
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	campaign := fs.String("campaign", "", "campaign directory to create")
+	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d")
+	capacity := fs.Float64("capacity", 0, "capacity C in messages/s; loads are fractions of it")
+	capacityFrom := fs.String("capacity-from", "", "take C as the median throughput of a finished 0a campaign")
+	o := planOptions{}
+	fs.Uint64Var(&o.Seed, "seed", uint64(time.Now().UnixNano()), "seed of the interleaved run order")
+	fs.IntVar(&o.Workers, "workers", 32, "producer workers")
+	fs.IntVar(&o.Batch, "batch", 8, "messages per append call; 32 workers × 8 KiB lets a group reach the 64–256 KiB thresholds")
+	fs.IntVar(&o.MsgSize, "msg-size", 1024, "message size in bytes")
+	fs.IntVar(&o.CapacityReps, "capacity-reps", 3, "0a repetitions")
+	fs.IntVar(&o.NoiseReps, "noise-reps", 10, "0b repetitions of static")
+	fs.IntVar(&o.NullReps, "null-reps", 5, "0b repetitions with the null tuner observing (the signal's noise, and a first N − S)")
+	fs.IntVar(&o.LandscapeReps, "landscape-reps", 1, "0c repetitions per setting")
+	fs.IntVar(&o.CacheReps, "cache-reps", 3, "repetitions per max_cache size")
+	fs.IntVar(&o.AtlasReps, "atlas-reps", 3, "0d repetitions per transition and load")
+	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *campaign == "" {
+		return errors.New("--campaign is required")
+	}
+	o.Stages = splitList(*stages)
+	o.Capacity = *capacity
+	if *capacityFrom != "" {
+		c, err := readCapacity(*capacityFrom)
+		if err != nil {
+			return err
+		}
+		o.Capacity = c
+	}
+	m, err := buildPlan(o)
+	if err != nil {
+		return err
+	}
+	if err := writeManifest(*campaign, m); err != nil {
+		return err
+	}
+	var total time.Duration
+	for _, r := range m.Runs {
+		total += time.Duration(r.Duration) + 10*time.Second
+	}
+	fmt.Printf("%d runs, about %s of bench time, written to %s\n", len(m.Runs), total.Round(time.Minute), filepath.Join(*campaign, "manifest.json"))
+	return nil
+}
+
+// runCmd executes a campaign, resuming past runs that already completed.
+func runCmd(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	o := execOptions{}
+	fs.StringVar(&o.Campaign, "campaign", "", "campaign directory holding manifest.json")
+	fs.StringVar(&o.Mikyu, "mikyu", filepath.Join("experiment", "bin", exe("mikyu")), "mikyu binary (go build -o experiment/bin/ ./cmd/mikyu)")
+	fs.StringVar(&o.Tuner, "tuner", filepath.Join("experiment", "bin", exe("tuner")), "tuner binary (go build -o experiment/bin/ ./experiment/tuner)")
+	fs.StringVar(&o.DataRoot, "data-root", filepath.Join("experiment", "data"), "where each run's fresh data directory is made; keep it on the disk under test")
+	fs.BoolVar(&o.KeepData, "keep-data", false, "keep each run's data directory")
+	fs.BoolVar(&o.DryRun, "dry-run", false, "print the commands without running anything")
+	fs.StringVar(&o.Only, "only", "", "run only IDs with this prefix, e.g. 0d-l090")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if o.Campaign == "" {
+		return errors.New("--campaign is required")
+	}
+	if !o.DryRun {
+		for _, bin := range []string{o.Mikyu, o.Tuner} {
+			if _, err := os.Stat(bin); err != nil {
+				return fmt.Errorf("%s: %w (build it first)", bin, err)
+			}
+		}
+	}
+	root, err := filepath.Abs(o.DataRoot)
+	if err != nil {
+		return err
+	}
+	o.DataRoot = root
+	o.Log = func(format string, a ...any) { fmt.Printf(format+"\n", a...) }
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return executeCampaign(ctx, o)
+}
+
+// splitList splits a comma-separated flag value.
+func splitList(s string) []string {
+	var out []string
+	for part := range strings.SplitSeq(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// exe adds the platform's executable suffix.
+func exe(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}

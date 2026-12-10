@@ -50,6 +50,8 @@ components:
   cli:        { in: internal/ui/cli }
   repl:       { in: internal/ui/repl }
   cmd:        { in: cmd/mikyu }    # the CLI binary main
+  tuner:      { in: experiment/tuner }   # EXPERIMENT.md §7: a client of the public SDK only
+  phase0:     { in: experiment/phase0 }  # EXPERIMENT.md §5: drives the mikyu binary, reads bench envelopes
 
 deps:
   # ---- bottoms ---- (anyVendorDeps: stdlib allowed, no internal deps)
@@ -137,3 +139,9 @@ deps:
     mayDependOn: [mikyu, client, daemon, command, spec, style, metricsview, bench, benchview]
   cmd:
     mayDependOn: [mikyu, daemon, cli, repl, bench]
+
+  # ---- experiment (branch tune): outside the product, held to its own edges ----
+  tuner:
+    mayDependOn: [mikyu]
+  phase0:
+    mayDependOn: [result]

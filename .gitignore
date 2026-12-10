@@ -7,3 +7,6 @@ skills-lock.json
 /bench-scratch/
 /bench/
 /tune/
+/experiment/bin/
+/experiment/data/
+/experiment/runs/*/*/
