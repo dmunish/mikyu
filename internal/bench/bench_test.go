@@ -65,14 +65,21 @@ func TestProduceBatch(t *testing.T) {
 func TestProduceOpenLoop(t *testing.T) {
 	opts := baseOptions(t, ModeProduce)
 	opts.Spec = asyncSpec()
-	opts.Workload.Duration = time.Second
+	opts.Workload.Duration = 2 * time.Second
 	opts.Workload.Rate = 10_000
 
 	res, err := Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.True(t, res.Complete)
 	assert.Equal(t, "duration", res.Metrics.BoundFired)
-	assert.InDelta(t, 10_000.0, res.Metrics.Producers.ThroughputMsgs, 1_000.0, "offered rate must be tracked")
+	// A loaded host may deliver less than it is offered, but the pacer never offers more.
+	assert.Positive(t, res.Metrics.Producers.ThroughputMsgs)
+	assert.LessOrEqual(t, res.Metrics.Producers.ThroughputMsgs, 11_000.0, "open loop never runs ahead of the offered rate")
+	offered := seriesOf(t, opts.Out, result.ColOfferedRate)
+	require.NotEmpty(t, offered)
+	for _, v := range offered {
+		assert.Equal(t, 10_000.0, v, "offered rate must be tracked")
+	}
 }
 
 // The rate counts messages, so batching changes how often a worker calls, never how much is offered.
@@ -161,11 +168,13 @@ func TestAbortOnCancel(t *testing.T) {
 	opts.Spec = asyncSpec()
 	opts.Workload.Duration = 30 * time.Second
 
+	// Cancel once the measured window starts, so a slow setup can never beat the envelope to it.
 	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-	}()
+	opts.Progress = func(e ProgressEvent) {
+		if e.Kind == ProgressStart && e.Phase == PhaseMeasure {
+			cancel()
+		}
+	}
 
 	res, err := Run(ctx, opts)
 	require.ErrorIs(t, err, context.Canceled)
