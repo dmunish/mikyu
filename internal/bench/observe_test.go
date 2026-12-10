@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"testing/synctest"
@@ -269,24 +270,32 @@ type slowMetrics struct {
 	origin time.Time
 	calls  int
 	delay  map[int]time.Duration
+	fail   map[int]bool
 }
 
 // Metrics reads the counters at the call's start, then takes the call's delay to answer, as a busy broker does.
 func (c *slowMetrics) Metrics(context.Context) (mikyu.Metrics, error) {
 	now := time.Now()
 	commits := int64(now.Sub(c.origin) / time.Second * 100)
-	delay := c.delay[c.calls]
+	delay, fail := c.delay[c.calls], c.fail[c.calls]
 	c.calls++
 	time.Sleep(delay)
+	if fail {
+		return mikyu.Metrics{}, errors.New("broker unreachable")
+	}
 	return mikyu.Metrics{Timestamp: now, Queues: []metrics.QueueView{walQueue("q0", commits, commits, 0, 0, 0, []uint64{1, 0, 0, 0})}}, nil
 }
 
 // observeSlowCalls runs the observer for 6.5 s over a producer that makes 50 calls, with the 3 s sample answering 1.2 s late.
 func observeSlowCalls(t *testing.T) []result.SeriesRow {
+	return observeCalls(t, &slowMetrics{origin: time.Now(), delay: map[int]time.Duration{3: 1200 * time.Millisecond}})
+}
+
+// observeCalls runs the observer for 6.5 s over client and a producer that makes 50 calls.
+func observeCalls(t *testing.T, client *slowMetrics) []result.SeriesRow {
 	dir := t.TempDir()
 	env, err := newEnvelope(dir, result.Result{Version: result.CurrentVersion})
 	require.NoError(t, err)
-	client := &slowMetrics{origin: time.Now(), delay: map[int]time.Duration{3: 1200 * time.Millisecond}}
 	r := newRunner(Options{Mode: ModeProduce, Workload: Workload{Kind: KindLog, Batch: 1}}, client, []string{"q0"})
 	r.current = PhaseMeasure
 	obs := newObserver(r, env, io.Discard)
@@ -330,4 +339,50 @@ func TestObserverSkipsCatchUpTicksWithoutLosingCounts(t *testing.T) {
 		}
 		assert.Equal(t, 50.0, samples, "every call lands in exactly one row")
 	})
+}
+
+func TestObserverSamplesOnWholeSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rows := observeSlowCalls(t)
+		var at []float64
+		for _, row := range rows {
+			at = append(at, row.T)
+		}
+		// The 3 s sample's call answers at 4.2 s, so the 4 s point is skipped and its interval folds into 5 s.
+		assert.Equal(t, []float64{1, 2, 3, 5, 6}, at)
+	})
+}
+
+func TestObserverKeepsTheBenchSideWhenMetricsFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rows := observeCalls(t, &slowMetrics{origin: time.Now(), fail: map[int]bool{2: true}})
+		var samples float64
+		for _, row := range rows {
+			v, ok := row.Get(result.ColProduceSamples)
+			require.True(t, ok, "row at %.3f", row.T)
+			samples += v
+			if row.T == 2 {
+				_, ok := row.Get(result.ColWALCommitRate)
+				assert.False(t, ok, "a failed call leaves the broker columns absent")
+			}
+		}
+		assert.Equal(t, 50.0, samples, "a failed call still writes the bench's own readings")
+	})
+}
+
+func TestNextSample(t *testing.T) {
+	origin := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(s float64) time.Time { return origin.Add(time.Duration(s * float64(time.Second))) }
+	cases := []struct {
+		name            string
+		last, now, want float64
+	}{
+		{"next whole second", 1, 1.0004, 2},
+		{"a slow call skips the missed second", 3, 4.2, 5},
+		{"a baseline just before a second waits for the one after", 0.7, 0.7, 2},
+		{"exactly on a second moves to the next", 2, 2, 3},
+	}
+	for _, c := range cases {
+		assert.Equal(t, at(c.want), nextSample(origin, at(c.last), at(c.now)), c.name)
+	}
 }

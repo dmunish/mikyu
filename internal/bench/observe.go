@@ -68,46 +68,61 @@ func (o *observer) Stop() {
 // sampleEvery is the observer's cadence: one row per second.
 const sampleEvery = time.Second
 
-// run samples on a one-second cadence until the context ends.
+// run samples on whole seconds of the series clock until the context ends.
 func (o *observer) run() {
 	defer close(o.done)
-	ticker := time.NewTicker(sampleEvery)
-	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	<-timer.C
+	defer timer.Stop()
 	for {
+		timer.Reset(time.Until(nextSample(o.r.origin, o.lastAt, time.Now())))
 		select {
 		case <-o.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			o.tick()
 		}
 	}
 }
 
-// tick appends one row; a catch-up tick after a slow call is skipped, so its interval folds into the next row.
-func (o *observer) tick() {
-	if time.Since(o.lastAt) < sampleEvery/2 {
-		return
+// nextSample is the first whole second of the series clock after now that lies at least half a second past the last row.
+func nextSample(origin, last, now time.Time) time.Time {
+	next := origin.Add((now.Sub(origin)/sampleEvery + 1) * sampleEvery)
+	if next.Sub(last) < sampleEvery/2 {
+		next = next.Add(sampleEvery)
 	}
+	return next
+}
+
+// tick appends one row: the bench's own readings at the grid instant first, then the broker's from one Metrics call.
+func (o *observer) tick() {
+	now := time.Now()
+	elapsed := now.Sub(o.lastAt).Seconds()
+	o.lastAt = now
+	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
+	o.r.sampleClient(&row, now, elapsed)
+
 	began := time.Now()
 	snapshot, err := o.r.client.Metrics(o.ctx)
 	o.calls.Record(time.Since(began))
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			fmt.Fprintf(o.stderr, "bench observer: metrics: %v\n", err)
+		if errors.Is(err, context.Canceled) {
+			return
 		}
+		fmt.Fprintf(o.stderr, "bench observer: metrics: %v\n", err)
+		o.append(row)
 		return
 	}
-	now := time.Now()
-	elapsed := now.Sub(o.lastAt).Seconds()
-	o.lastAt = now
-
-	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
-	o.r.sampleClient(&row, now, elapsed)
 	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev)
 	o.r.sampleBacklog(&row, snapshot)
 	cur := readUsage(snapshot, o.r.separateClient())
 	sampleResources(&row, o.prevUsage, cur)
 	o.prevUsage = cur
+	o.append(row)
+}
+
+// append folds a measure-phase row into the run's resource peaks and writes it to the series.
+func (o *observer) append(row result.SeriesRow) {
 	if row.Phase == string(PhaseMeasure) {
 		o.r.resources.observe(row)
 	}

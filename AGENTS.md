@@ -2137,7 +2137,7 @@ func (o *observer) Start(ctx context.Context)   // takes the counter baseline th
 func (o *observer) Stop()
 ```
 
-`run` ticks once per second and appends one `SeriesRow` built from `result.NewRow`; a catch-up tick that lands under half a second after the last row (a slow `Metrics` call) is skipped, so its counts fold into the next row instead of a sliver:
+`run` samples on whole seconds of the series clock (`nextSample`) and appends one `SeriesRow` built from `result.NewRow` per sample. Each tick reads the bench's own columns at the grid instant first, then makes one `Metrics` call for the broker's; a grid point a slow call overran, or one under half a second after the last row, is skipped, so its counts fold into the next row instead of a sliver. A failed `Metrics` call still writes the bench's columns, leaving the broker's absent:
 
 - `sampleClient` — offered rate and send backlog (open loop only); each driven side's rate, sample count, and — only when the second had calls — p50/p99 (and produce max and service p99) from `Measure.Tick`; delivery p50/p99 in mix runs.
 - `sampleStorage` — from one `client.Metrics` snapshot, over the run's own queues: stored bytes, `wal_unflushed_bytes`, the effective `max_flush_wait`/`max_flush_bytes`/`max_cache` (`QueueView.EffectiveSpec`), and, against the previous totals (`storageTotals`, rated over the snapshots' own timestamps), WAL commits/s, records per commit (`records_in`/`wal_commits`), commit p99 (diffed `wal_commit_duration` buckets), blocked-producer events/s, and the cache hit ratio. A rate with no baseline, a ratio with no denominator, and a percentile with no samples stay absent rather than zero.
