@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -46,13 +47,30 @@ func TestVerifyOverhead(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing assertions are meaningless under the race detector")
 	}
+	const (
+		records = 100_000
+		rounds  = 9
+	)
 	payload := make([]byte, 256)
+	scratch := make([]byte, 256)
 	payloadFor(1, 1, payload)
-	start := time.Now()
-	for range 1_000_000 {
-		if err := verifyPayload(1, 1, payload); err != nil {
-			t.Fatalf("matching payload reported an error: %v", err)
+	bestVerify, bestGenerate := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range rounds {
+		start := time.Now()
+		for range records {
+			if err := verifyPayload(1, 1, payload); err != nil {
+				t.Fatalf("matching payload reported an error: %v", err)
+			}
 		}
+		bestVerify = min(bestVerify, time.Since(start))
+		start = time.Now()
+		for range records {
+			payloadFor(1, 1, scratch)
+		}
+		bestGenerate = min(bestGenerate, time.Since(start))
 	}
-	assert.Less(t, time.Since(start), time.Second, "verification must stay well under 1µs per record")
+	verify, generate := bestVerify/records, bestGenerate/records
+	t.Logf("best of %d rounds per 256 B record: verify %v, generate %v", rounds, verify, generate)
+	assert.Less(t, verify, 2*generate+50*time.Nanosecond, "verifying a record must cost about what producing it does")
+	assert.Less(t, verify, 2*time.Microsecond, "verification must stay around 1µs per record even on a loaded host")
 }
