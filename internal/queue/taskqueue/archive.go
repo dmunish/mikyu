@@ -15,37 +15,69 @@ var ErrArchiveFailed = errors.New("archive append failed")
 
 // Archive moves an in-flight or DLQ task to the archive log.
 func (q *queue) Archive(ctx context.Context, ref Ref) error {
+	// Validate first so a bad ref never creates the archive log.
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	defer q.publishLocked()
-	if q.closed || q.closing {
-		return ErrTaskClosed
-	}
-	if err := q.refreshLocked(ctx); err != nil {
+	_, _, err := q.archiveSourceLocked(ctx, ref)
+	archiveLog := q.archiveLog
+	q.publishLocked()
+	q.mu.Unlock()
+	if err != nil {
 		return err
 	}
-
-	// Resolve: active first (strict), then dlq.
-	if state, err := q.resolveLeaseLocked(ref); err == nil {
-		return q.archiveActiveLocked(ctx, state, "inflight")
-	} else if !errors.Is(err, ErrTaskNotFound) {
-		return err // stale or not-inflight: don't fall through
-	}
-	if dl, ok := q.dlq[ref.taskID()]; ok {
-		return q.archiveDLLocked(ctx, dl, "dlq")
-	}
-	return ErrTaskNotFound
-}
-
-func (q *queue) archiveActiveLocked(ctx context.Context, state *taskState, from string) error {
-	env := encodeArchiveEnvelope(state.task, q.name, from)
-	if q.archiveLog == nil {
+	if archiveLog == nil {
 		return fmt.Errorf("%w: archive log not configured", ErrArchiveFailed)
 	}
-	appender, err := q.archiveLog(ctx, q.name)
+
+	// Resolve the archive log without q.mu: the factory may create a queue
+	// through the node, whose locks are held while calling back into q.
+	q.archiveMu.Lock()
+	appender, err := archiveLog(ctx, q.name)
+	q.archiveMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrArchiveFailed, err)
 	}
+	if appender == nil {
+		return fmt.Errorf("%w: archive log unavailable", ErrArchiveFailed)
+	}
+
+	// Resolve again: the task may have been acked, nacked, re-leased, or
+	// dead-lettered, or the queue closed, while q.mu was released.
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	defer q.publishLocked()
+	state, dl, err := q.archiveSourceLocked(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if state != nil {
+		return q.archiveActiveLocked(ctx, appender, state)
+	}
+	return q.archiveDLLocked(ctx, appender, dl)
+}
+
+// archiveSourceLocked resolves ref to an in-flight task (strict) or, failing that, a dead letter.
+func (q *queue) archiveSourceLocked(ctx context.Context, ref Ref) (*taskState, Task, error) {
+	if q.closed || q.closing {
+		return nil, Task{}, ErrTaskClosed
+	}
+	if err := q.refreshLocked(ctx); err != nil {
+		return nil, Task{}, err
+	}
+	state, err := q.resolveLeaseLocked(ref)
+	if err == nil {
+		return state, Task{}, nil
+	}
+	if !errors.Is(err, ErrTaskNotFound) {
+		return nil, Task{}, err // stale or not-inflight: don't fall through
+	}
+	if dl, ok := q.dlq[ref.taskID()]; ok {
+		return nil, dl, nil
+	}
+	return nil, Task{}, ErrTaskNotFound
+}
+
+func (q *queue) archiveActiveLocked(ctx context.Context, appender ArchiveAppender, state *taskState) error {
+	env := encodeArchiveEnvelope(state.task, q.name, "inflight")
 	if _, err := appender.Append(ctx, env); err != nil {
 		return fmt.Errorf("%w: %v", ErrArchiveFailed, err)
 	}
@@ -56,15 +88,8 @@ func (q *queue) archiveActiveLocked(ctx context.Context, state *taskState, from 
 	return nil
 }
 
-func (q *queue) archiveDLLocked(ctx context.Context, dl Task, from string) error {
-	env := encodeArchiveEnvelope(dl, q.name, from)
-	if q.archiveLog == nil {
-		return fmt.Errorf("%w: archive log not configured", ErrArchiveFailed)
-	}
-	appender, err := q.archiveLog(ctx, q.name)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrArchiveFailed, err)
-	}
+func (q *queue) archiveDLLocked(ctx context.Context, appender ArchiveAppender, dl Task) error {
+	env := encodeArchiveEnvelope(dl, q.name, "dlq")
 	if _, err := appender.Append(ctx, env); err != nil {
 		return fmt.Errorf("%w: %v", ErrArchiveFailed, err)
 	}

@@ -40,6 +40,8 @@ type queue struct {
 
 	// archiveLog creates or returns the archive log queue for source.
 	archiveLog ArchiveLogFor
+	// archiveMu serializes archive-log resolution outside mu, so concurrent first archives never race to create it.
+	archiveMu sync.Mutex
 
 	m *taskMetrics
 }

@@ -122,3 +122,68 @@ func TestConcurrentUpdatesLeaveDiskEqualToMemory(t *testing.T) {
 		require.NotNil(t, d.Spec.Flush.MaxWait, name)
 	}
 }
+
+// TestFirstArchiveRacingUpdateDoesNotDeadlock holds UpdateQueue's save while the task queue's first Archive creates its archive log.
+func TestFirstArchiveRacingUpdateDoesNotDeadlock(t *testing.T) {
+	n, release, err := Acquire(t.TempDir(), spec.Spec{})
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+	createTask(t, n, "jobs", spec.Spec{})
+	q, err := n.TaskQueue("jobs")
+	require.NoError(t, err)
+	ctx := t.Context()
+	_, err = q.Enqueue(ctx, []byte("data"))
+	require.NoError(t, err)
+	leased, err := q.Dequeue(ctx)
+	require.NoError(t, err)
+
+	entered, unblock := holdSaves(t)
+	updated := make(chan error, 1)
+	go func() { updated <- n.UpdateQueue(ctx, "jobs", flushWait(3*time.Millisecond)) }()
+	<-entered
+
+	archived := make(chan error, 1)
+	go func() { archived <- q.Archive(ctx, leased) }()
+	// Give Archive time to reach the archive-log create behind the held save.
+	time.Sleep(100 * time.Millisecond)
+	unblock()
+
+	for _, ch := range []chan error{updated, archived} {
+		select {
+		case err := <-ch:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("deadlock: Archive holds the task queue lock while UpdateQueue holds persistMu")
+		}
+	}
+	_, err = n.LogQueue("jobs-archive")
+	require.NoError(t, err)
+}
+
+// TestConcurrentFirstArchivesShareOneArchiveLog archives two tasks at once before the archive log exists.
+func TestConcurrentFirstArchivesShareOneArchiveLog(t *testing.T) {
+	n, release, err := Acquire(t.TempDir(), spec.Spec{})
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+	createTask(t, n, "jobs", spec.Spec{})
+	q, err := n.TaskQueue("jobs")
+	require.NoError(t, err)
+	ctx := t.Context()
+	const tasks = 8
+	for range tasks {
+		_, err = q.Enqueue(ctx, []byte("data"))
+		require.NoError(t, err)
+	}
+	var wg sync.WaitGroup
+	for range tasks {
+		leased, err := q.Dequeue(ctx)
+		require.NoError(t, err)
+		wg.Go(func() { assert.NoError(t, q.Archive(ctx, leased)) })
+	}
+	wg.Wait()
+	lq, err := n.LogQueue("jobs-archive")
+	require.NoError(t, err)
+	last, err := lq.LastOffset(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(tasks), last)
+}
