@@ -40,7 +40,8 @@ type reservation struct {
 type Queue struct {
 	name              string
 	dir               string
-	cfg               Config
+	cfg               Config   // create-only, never written after open, read without the lock; tunable fields are zero
+	tune              tunables // mutable parameters ApplyConfig changes; guarded by mu
 	active            *segment
 	segments          []*segment
 	nextOffset        uint64
@@ -96,10 +97,12 @@ func openQueue(parentDir, name string, cfg Config, store *OffsetStore, scopes ..
 	initialPrealloc := min(int64(minSegmentPrealloc), cfg.MaxSegment)
 
 	scope := scopeOf(scopes)
+	fixed, tune := cfg.split()
 	q := &Queue{
 		name:              name,
 		dir:               dir,
-		cfg:               cfg,
+		cfg:               fixed,
+		tune:              tune,
 		offsets:           store,
 		cache:             newRingCache(cfg.MaxCache),
 		nextPreallocBytes: initialPrealloc,
@@ -231,7 +234,7 @@ func (q *Queue) loadSegments() error {
 	if len(q.segments) > 0 {
 		q.minOffset = q.segments[0].baseOff
 	}
-	q.w = newWAL(q.active, q.cfg, q.nextOffset, q.scope)
+	q.w = newWAL(q.active, q.cfg.with(q.tune), q.nextOffset, q.scope)
 	q.w.start()
 	return nil
 }
@@ -324,7 +327,7 @@ func (q *Queue) roll() error {
 	// every producer at the boundary would seal a fresh segment behind the first.
 	headroom := int64(minRecordSize) + q.cfg.MaxPayload
 	if q.active.pos+q.reservedPos+headroom <= q.cfg.MaxSegment &&
-		time.Since(q.active.createdAt) <= q.cfg.MaxSegmentAge {
+		time.Since(q.active.createdAt) <= q.tune.MaxSegmentAge {
 		return nil
 	}
 
@@ -385,7 +388,7 @@ func (q *Queue) roll() error {
 		return err
 	}
 	q.m.segmentRolls.Inc()
-	q.w = newWAL(seg, q.cfg, q.nextOffset, q.scope)
+	q.w = newWAL(seg, q.cfg.with(q.tune), q.nextOffset, q.scope)
 	q.w.start()
 	// Flushing a full segment takes as long as the disk needs for its dirty
 	// pages, up to seconds under load, and mapping 256 MiB costs tens of
@@ -448,23 +451,12 @@ func (q *Queue) ApplyConfig(cfg Config) {
 	if q.closed {
 		return
 	}
-	if cfg.MaxSegmentAge > 0 {
-		q.cfg.MaxSegmentAge = cfg.MaxSegmentAge
-	}
+	// Create-only fields of cfg are ignored: q.cfg is never written after open.
+	q.tune = q.tune.merge(cfg)
 	if cfg.MaxCache > 0 {
-		q.cfg.MaxCache = cfg.MaxCache
 		q.cache.SetMaxBytes(cfg.MaxCache)
 	}
-	if cfg.MaxFlushBytes > 0 {
-		q.cfg.MaxFlushBytes = cfg.MaxFlushBytes
-	}
-	if cfg.MaxFlushWait > 0 {
-		q.cfg.MaxFlushWait = cfg.MaxFlushWait
-	}
-	if cfg.FlushLinger > 0 {
-		q.cfg.FlushLinger = cfg.FlushLinger
-	}
 	if q.w != nil {
-		q.w.UpdateConfig(q.cfg.MaxFlushBytes, q.cfg.MaxFlushWait, q.cfg.FlushLinger)
+		q.w.UpdateConfig(q.tune.MaxFlushBytes, q.tune.MaxFlushWait, q.tune.FlushLinger)
 	}
 }

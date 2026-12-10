@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -69,17 +70,30 @@ func TestApplyConfigLiveEffect(t *testing.T) {
 	})
 
 	q.mu.RLock()
-	assert.Equal(t, 2*time.Hour, q.cfg.MaxSegmentAge)
-	assert.Equal(t, int64(64<<20), q.cfg.MaxCache)
-	assert.Equal(t, int64(7), q.cfg.MaxFlushBytes)
-	assert.Equal(t, 42*time.Millisecond, q.cfg.MaxFlushWait)
-	assert.Equal(t, 99*time.Microsecond, q.cfg.FlushLinger)
+	assert.Equal(t, 2*time.Hour, q.tune.MaxSegmentAge)
+	assert.Equal(t, int64(64<<20), q.tune.MaxCache)
+	assert.Equal(t, int64(7), q.tune.MaxFlushBytes)
+	assert.Equal(t, 42*time.Millisecond, q.tune.MaxFlushWait)
+	assert.Equal(t, 99*time.Microsecond, q.tune.FlushLinger)
 	q.mu.RUnlock()
 
 	q.w.mu.Lock()
-	assert.Equal(t, int64(7), q.w.cfg.MaxFlushBytes)
-	assert.Equal(t, 42*time.Millisecond, q.w.cfg.MaxFlushWait)
-	assert.Equal(t, 99*time.Microsecond, q.w.cfg.FlushLinger)
+	assert.Equal(t, int64(7), q.w.flushBytes.Load())
+	assert.Equal(t, 42*time.Millisecond, q.w.flushWait)
+	assert.Equal(t, 99*time.Microsecond, q.w.flushLinger)
+	q.w.mu.Unlock()
+
+	// The WAL a roll builds for the next segment inherits the live values.
+	_, err = q.Append(t.Context(), []byte("roll"))
+	require.NoError(t, err)
+	q.mu.Lock()
+	q.active.pos = q.cfg.MaxSegment - 1
+	require.NoError(t, q.roll())
+	q.mu.Unlock()
+	q.w.mu.Lock()
+	assert.Equal(t, int64(7), q.w.flushBytes.Load())
+	assert.Equal(t, 42*time.Millisecond, q.w.flushWait)
+	assert.Equal(t, 99*time.Microsecond, q.w.flushLinger)
 	q.w.mu.Unlock()
 }
 
@@ -110,7 +124,7 @@ func TestApplyConfigIgnoresImmutable(t *testing.T) {
 	assert.Equal(t, spec.CompactionNone, q.cfg.Compaction)
 	assert.Equal(t, int64(64<<20), q.cfg.MaxSegment)
 	assert.Equal(t, int64(1<<20), q.cfg.MaxPayload)
-	assert.Equal(t, 1250*time.Microsecond, q.cfg.FlushLinger)
+	assert.Equal(t, 1250*time.Microsecond, q.tune.FlushLinger)
 }
 
 func TestMaxAppendPayloadBytes(t *testing.T) {
@@ -127,4 +141,62 @@ func TestMaxAppendPayloadBytes(t *testing.T) {
 	defer q.Close()
 
 	assert.Equal(t, int64(1<<20), q.MaxAppendPayloadBytes())
+}
+
+// TestApplyConfigRacesAppends drives appends, reads, and roll-sized segments
+// against repeated ApplyConfig; run under -race it pins that no hot path reads
+// a tunable without the lock that guards it.
+func TestApplyConfigRacesAppends(t *testing.T) {
+	for _, durability := range []spec.Durability{spec.DurabilitySync, spec.DurabilityAsync} {
+		t.Run(string(durability), func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := openOffsetStore(dir)
+			require.NoError(t, err)
+			defer store.Close()
+
+			cfg := testConfig()
+			cfg.Durability = durability
+			cfg.MaxSegment = 64 << 10
+			cfg.MaxPayload = 1 << 10
+			cfg.MaxFlushWait = time.Millisecond
+			q, err := openQueue(dir, "race", cfg, store, nil)
+			require.NoError(t, err)
+			defer q.Close()
+
+			stop := make(chan struct{})
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Go(func() {
+					batch := [][]byte{make([]byte, 200), make([]byte, 300), make([]byte, 100)}
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						offs, err := q.AppendBatch(t.Context(), batch)
+						if !assert.NoError(t, err) {
+							return
+						}
+						_, err = q.Read(t.Context(), offs[0])
+						if !assert.NoError(t, err) {
+							return
+						}
+					}
+				})
+			}
+			for i := range 200 {
+				q.ApplyConfig(Config{
+					MaxSegmentAge: time.Hour + time.Duration(i)*time.Millisecond,
+					MaxCache:      int64(1<<20 + i),
+					MaxFlushBytes: int64(4<<10 + i),
+					MaxFlushWait:  time.Millisecond + time.Duration(i)*time.Microsecond,
+					FlushLinger:   time.Duration(i) * time.Microsecond,
+				})
+				time.Sleep(100 * time.Microsecond)
+			}
+			close(stop)
+			wg.Wait()
+		})
+	}
 }
