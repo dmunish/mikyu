@@ -44,28 +44,37 @@ The ideas considered and **left out**, with the reason:
 
 ## 2. What FrameMQ reports, precisely
 
-All of the following come from [1].
+All of the following come from [1] and were checked against the published text.
 
-| | Total latency | Jitter |
-|---|---|---|
-| noOpt, noNetem | 259.74 ms | 2.07 ms |
-| Opt, noNetem | 358.64 ms | 7.58 ms |
-| noOpt, Netem | 948.10 ms | 1.12 ms |
-| Opt, Netem | 521.10 ms | 14.79 ms |
+| Mode (Table 2, Camera 2, 60 fps) | Total latency | Reader fps | Jitter | Frame size |
+|---|---|---|---|---|
+| noOpt, noNetem | 259.74 ms | 9.34 | 2.07 ms | 118.18 KB |
+| Opt, noNetem | 358.64 ms | 7.90 | 7.58 ms | 73.29 KB |
+| noOpt, Netem | 948.10 ms | 1.67 | 1.12 ms | 125.61 KB |
+| Opt, Netem | 521.10 ms | 4.32 | 14.79 ms | 55.17 KB |
 
-These are Table 2, Camera 2 at 60 fps. Netem means 150 ms delay, 10 ms jitter, 5 % correlation, 1 % loss and a 10 Mbps cap (§6.2.2).
+Netem means 150 ms delay, 10 ms jitter, 5 % correlation, 1 % loss and a 10 Mbps cap (§6.2.2).
 
 Further details:
-- **Objective.** F = Σ Wᵢ((xᵢ − tᵢ)/tᵢ)², Eq. 15. The weights are (W_L, W_Q, W_P, W_C, W_V) = (3.0, 0.8, 2.5, 4.5, 0.8) in §4.3, but §6.2.2 gives W_Q = 1.08. The latency target is 60 ms, which no condition reaches.
-- **Knobs.** Compression quality, chunk count, parallelism, and resolution level. These are application-side knobs.
-- **Not stated in the text** (Algorithm 1 is an image): PSO swarm size, coefficients, iteration timing, how long each particle is applied, and how jitter is defined. We ask about these in the email (§10).
-- **Future work (§7.2).** Threshold-based updates (for example, act only when deviation is ≥ 40 %), longer update intervals, dynamic weights, and profiling the cost of the abstraction layer.
+- **Objective.** F = F_L + F_Q + F_P + F_C + F_V (Eq. 15). Each term is a weighted squared normalized deviation from a target (Eqs. 10–14), with weights in [0, 10].
+  - §4.3 gives (W_L, W_Q, W_P, W_C, W_V) = (3.0, 0.8, 2.5, 4.5, 0.8). §6.2.2 gives W_L = 3.0, W_Q = 1.08.
+  - The latency target is 60 ms (§6.2.2). No condition reaches it.
+- **Knobs.** x = [Q, C, P, V]: compression quality, chunk count, parallelism/partitions, and resolution level {0, 1, 2}. These are application-side knobs. PSO moves in ℝ⁴, then rounds, snaps and clips to the bounds (§4.3).
+- **Control loop.** The optimization manager runs next to the consumer, computes per-frame metrics, and sends new parameters to the producer "for the next frame" (§4.1.1, Figure 3).
+- **Not stated in the text:** PSO swarm size, coefficients, iterations, how long each particle is applied, and how "average jitter" is computed. Figure 14 shows two jitters, transmission and total, and Table 2 does not say which it reports. We ask about these in the email (§10).
+- **Their reading of the jitter (§6.2.2, §6.4.2).** It is "an expected consequence of the PSO's iterative adjustments", a conscious trade-off.
+- **Future work (§7.2).** Threshold-based changes (for example, only if deviation is ≥ 40 %), longer update intervals, dynamic weights (raise W_Q when stable and W_L under congestion), and profiling the abstraction's own cost.
 
-> Checking note: the PSO and Table 2 details above came from a second reading of the paper; recheck them against the PDF before quoting them in the email. There are also small internal inconsistencies to be aware of:
-> - The degraded-network improvement is given as 52 % in the abstract and 56 % in §1.2, while Table 2 implies about 45 %.
-> - Table 3's optimized mean (591.10 ms) differs from Table 2's.
->
-> Raise these gently in the email, if at all.
+**What Table 2 implies that the paper doesn't discuss.**
+- **The jitter numbers come at very different delivered rates.** noOpt-Netem's 1.12 ms is measured at 1.67 reader fps; Opt-Netem's 14.79 ms at 4.32 fps. Jitter between consecutive frames that arrive 600 ms apart does not compare with jitter between frames 230 ms apart. This is why §9 reports delivered rate next to every latency and jitter number.
+- **On the clean network the optimizer costs something.** It made total latency 38 % worse, jitter 3.7× worse, and reader fps 15 % lower. FrameMQ's own data shows the cost of running a tuner when nothing needs tuning, which is RQ1's observation, exploration and configuration terms.
+
+**Internal inconsistencies.** Be aware of these; raise them gently in the email, if at all.
+- The degraded-network improvement is given as 56 % (587.72 ms) in §1.2, and as 52 % in §6.2.2 and §8. Table 2 implies (948.10 − 521.10)/948.10 ≈ 45 %.
+- §6.2.2 says Network-Only latency "exceeds … 1000 ms"; Table 2 gives 948.10 ms.
+- Table 3's optimized mean is 591.10 ms against Table 2's 521.10 ms. Table 3's 357.00 ms improvement matches 591.10.
+- W_Q is 0.8 in §4.3 and 1.08 in §6.2.2.
+- §4.3 says the components are "defined in Equations (7)–(12)"; they are Eqs. 10–14.
 
 ---
 
@@ -272,7 +281,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 ### Expected outcomes and what each would mean
 
 - **Exploration dominates the decomposition, and LT is close to GA on adaptation while far lower on jitter.** This is the headline: the jitter is the price of global search on a live system. Their §7.2 threshold fixes "when", but "how far" matters at least as much.
-- **The configuration term dominates (F ≈ GA).** PSO converged somewhere jittery. Then the fitness function, not the tuner design, needs to change: add jitter as a term, or pick their dynamic weights.
+- **The configuration term dominates (F ≈ GA).** PSO converged somewhere jittery. Then the fitness function, not the tuner design, needs to change: add jitter as a term, or use their dynamic weights.
 - **The switching term dominates.** Reconfiguration has a real cost even for "hot" knobs. That argues for move-pricing tuners (landscape direction B).
 - **Triggered tuners lose badly on the ramp.** Report it. It bounds where the remedy works.
 - **δ_40 false-triggers on the steady condition and δ_noise doesn't, or the reverse.** That is a direct, concrete answer to FrameMQ's §7.2 proposal.
