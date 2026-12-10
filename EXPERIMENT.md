@@ -34,6 +34,8 @@ Its future-work section proposes threshold-based updates as the remedy, but does
 | Absolute load levels (10k … 200k msg/s) | Loads are **fractions of measured sync capacity** | Phase 0 runs showed `sync` on this laptop cannot hold 20k msg/s with 8 workers (5k with 32 workers worked) |
 | 5 reps, fixed run order | Repetitions sized from the noise floor, **randomized interleaved run order**, bootstrap CIs | Mytkowicz et al. [10], Kalibera & Jones [11] |
 | — | **Budget-matched random search** as a sanity baseline for PSO (optional) | Schmied et al. [6]: random search was within 4 % of BO/RL |
+| One knob, `max_flush_wait` | **Two coupled knobs**, `max_flush_wait` × `max_flush_bytes` (§4.1). Other mutable knobs are Phase 0 checks only | In 1-D, PSO degenerates toward grid search and a local climb can hardly lose, so the global-vs-local factor would be decided by the setup. FrameMQ searched 4-D |
+| Tuner CPU only | The tuner's **three costs**: its own process, the load its polling puts on the broker (arm N), and contention on a shared machine (§7.4) | Tuner overhead as a first-class metric (gap 7); FrameMQ §7.2 lists the abstraction's own cost as unmeasured |
 
 The ideas considered and **left out**, with the reason:
 - **A learned or Bayesian tuner (BO, RL; DMSConfig [2] for Kafka is the closest broker example).** The question is about *how a tuner is run* (when, how far, at what cost), not which optimizer is best. The literature says the field needs evaluation more than another optimizer.
@@ -101,6 +103,34 @@ Further details:
 - **The bench is a client.** The tuner is a third process that `Dial`s the same daemon, so its own CPU and its `Metrics` call latency are measurable separately.
 - **Coordinated-omission-corrected client latency** is the ground truth. The tuner never sees it; it sees only broker metrics, which is realistic.
 
+### 4.1 The knobs
+
+On the sync path, two hot knobs act on the same decision in `wal.adaptiveFlush` (`internal/engine/wal.go`):
+
+```go
+if pending < maxBytes && linger > 0 {   // maxBytes = max_flush_bytes
+    time.Sleep(linger)                  // linger  = max_flush_wait / 8
+}
+```
+
+- **`max_flush_wait`** sets the flusher's ticker and its linger: how long a staged group waits for company before it is flushed.
+- **`max_flush_bytes`** sets when that wait is skipped: once that many bytes are staged, the flusher writes at once.
+
+They are coupled.
+- With the bench default of 4 MiB and 1 KiB messages, the threshold is almost never reached, so every flush lingers and `max_flush_bytes` does nothing.
+- At 16–256 KiB, groups cross it under load, which bypasses the linger. `max_flush_wait` then matters mainly at low load.
+
+So the expected surface has a ridge or diagonal valley. That is the shape where global search and coordinate-wise local steps behave differently, which RQ2 needs. Under `sync` both knobs take effect immediately. (Under `async`, `max_flush_bytes` resizes the slot channel only at the next segment roll.)
+
+The other mutable knobs are handled as follows:
+
+| Knob | Role here | Why |
+|---|---|---|
+| `max_cache` | Phase 0 sensitivity row, in mix mode only | It acts on reads, not on produce latency. As a tuned dimension it would tie the result to one workload. |
+| `max_segment_age` | Step-response atlas only (0d) | It changes the roll cadence, and each roll drains the WAL under the queue lock. It is a "hot" knob whose cost arrives later, which is evidence for move pricing (landscape direction B), not a tuning target. |
+| Retention and task knobs | Out of scope | They change semantics (what is kept, when work is retried), not speed. A performance tuner should not own them. |
+| `durability`, `max_segment`, `encryption`, `compaction` | Not tunable online | These are create-only (`MutCreateOnly`). The write-up names them as the one-way decisions a mutability-aware tuner must treat differently, but they are not run. |
+
 ---
 
 ## 5. Phase 0: calibration (2–3 days, with a go/no-go)
@@ -121,15 +151,24 @@ These numbers set three things:
 - how many repetitions the main grid needs to detect a 20 % change in jitter [11];
 - whether any planned effect is smaller than the noise. If it is, say so.
 
-**0c. Landscape.** Run every combination of `max_flush_wait` ∈ {0.2, 0.5, 1, 2, 5, 10, 20, 50} ms and the five load levels, 60 s each. Record corrected p50/p99, delivered rate, `wal_commits_per_sec`, `wal_commit_records` and `broker_cpu_cores`. From this, build the map *load → cheapest setting whose p99 meets the objective*.
+**0c. Landscape.** Sweep in two dimensions:
+- `max_flush_wait` ∈ {0.2, 0.5, 1, 2, 5, 10, 20, 50} ms;
+- `max_flush_bytes` ∈ {16, 64, 256, 4096} KiB;
+- the five load levels.
 
-- **Go** if the cheapest feasible setting changes with load.
-- **No-go** if one setting wins everywhere. Then:
-  1. add `max_flush_bytes` as a second axis;
-  2. add disk interference as a context;
-  3. if nothing moves, report "static is enough for this broker". That is a negative result worth a short note, but not this experiment.
+At 60 s per run that is 160 runs, about 3 hours. If short on time, start with a coarse pass of 4 × 4 × 3 loads (about 50 minutes) and fill in around the interesting region.
 
-**0d. Step-response atlas** (new; the reconfiguration-cost data). At 0.5·C and 0.9·C, for each transition a→b between neighbouring and distant settings:
+Record corrected p50/p99, delivered rate, `wal_commits_per_sec`, `wal_commit_records` and `broker_cpu_cores`. From this, build the map *load → cheapest (wait, bytes) whose p99 meets the objective*.
+
+Add a sensitivity row for `max_cache` in mix mode at 0.5·C. It stays out of the search unless it moves p99 by more than the noise floor.
+
+- **Go** if the cheapest feasible point changes with load.
+- **Second axis.** If `max_flush_bytes` doesn't move the best point at any load, drop to 1-D. Then the write-up must say the global-vs-local comparison is weak evidence, because one dimension favours local search by construction.
+- **No-go** if one point wins everywhere. Then:
+  1. add disk interference as a context;
+  2. if nothing moves, report "static is enough for this broker". That is a negative result worth a short note, but not this experiment.
+
+**0d. Step-response atlas** (new; the reconfiguration-cost data). At 0.5·C and 0.9·C, for transitions a→b between neighbouring and distant settings along each axis, and a few diagonal moves:
 - hold a for 30 s;
 - switch to b with `--schedule`;
 - hold b for 30 s.
@@ -138,6 +177,8 @@ Measure three things:
 - **transient cost**: excess p99 in the 10 s after the switch, against b's steady state;
 - **settling time**: seconds until p99 stays within the noise band of b's steady state;
 - **asymmetry**: whether a→b differs from b→a.
+
+Add a handful of `max_segment_age` changes (for example, 1 h → 10 s and back) to see whether a change whose cost lands at the next roll, not at the switch, shows a delayed transient.
 
 This table gives the cost of each move, which the switching term in §6 needs. It also sets the tuners' dwell and cooldown times. If transients turn out to be about zero, that is itself a finding: for hot-swappable knobs, the jitter comes from searching, not from switching.
 
@@ -149,7 +190,7 @@ This table gives the cost of each move, which the switching term in §6 needs. I
 
 | Arm | What | Role |
 |---|---|---|
-| **S** static default | `max_flush_wait` 10 ms, untouched | FrameMQ's "noOpt" |
+| **S** static default | `max_flush_wait` 10 ms, `max_flush_bytes` 4 MiB (the bench defaults), untouched | FrameMQ's "noOpt" |
 | **O** oracle | Best setting per phase from 0c, switched exactly at the disturbance edges by `--schedule` | Upper bound; it knows the future |
 
 ### Tuner arms: 2×2 over *when* × *how far*
@@ -191,11 +232,11 @@ Each control interval (2 s; the observer's `Metrics` p99 was 95–150 ms after t
 1. takes a snapshot;
 2. computes the queue's `append_duration` p99 for the interval by **diffing cumulative buckets** (the snapshot's `Recent` window is 30–60 s, too slow);
 3. decides;
-4. calls `UpdateQueue(ctx, name, mikyu.WithMaxFlushWait(...))` if needed.
+4. calls `UpdateQueue(ctx, name, mikyu.WithMaxFlushWait(...), mikyu.WithMaxFlushBytes(...))` if needed.
 
-It writes `tuner.csv` with: t, signal, state, decision, applied value, `Metrics` latency, and its own CPU.
+It writes `tuner.csv` (columns in §7.4).
 
-The knob is searched in log space within [0.2 ms, 50 ms]. The search can be extended to 2-D with `max_flush_bytes` if 0c says so.
+The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `max_flush_bytes` ∈ [16 KiB, 4 MiB]. Both axes are normalized to [0, 1] in log space, so a step means the same on either. It falls back to 1-D if 0c finds the second axis flat.
 
 ### 7.1 Global: PSO (GA, GT)
 
@@ -209,7 +250,7 @@ The knob is searched in log space within [0.2 ms, 50 ms]. The search can be exte
 
 ### 7.2 Local: safe hill-climb (LA, LT)
 
-- **Step:** ×√2 or ÷√2 in log space.
+- **Step:** coordinate-wise, ×√2 or ÷√2 along one axis at a time. Each move tries the axis whose last move helped most, and alternates when neither has a record. Coordinate steps are deliberately honest about local search's weakness on a diagonal valley.
 - **Trust region:** at most 2 steps from the last-known-good setting, in the spirit of SafeOpt [9] and OnlineTune [3].
 - **Direction:** the first move under violation comes from the 0c map (under load, less linger). Keep a move if p99 improved; otherwise reverse.
 - **Cooldown:** wait the atlas settling time after each move.
@@ -229,6 +270,25 @@ The knob is searched in log space within [0.2 ms, 50 ms]. The search can be exte
   - **δ_noise:** from 0b, the 95th percentile of within-run 2 s deviation, with k = 3;
   - **δ_40:** FrameMQ's §7.2 rule, deviation ≥ 40 % of the floor, with k = 1.
 - **Relax path (LT only):** after 30 s at p99 < 0.5 × objective, take one step cheaper, and revert at once if that step violates.
+
+### 7.4 What the tuner records about itself
+
+A tuner's cost lands in three places, each measured differently:
+
+| Cost | Where it lands | How it's measured |
+|---|---|---|
+| Its own process | Tuner | Cumulative CPU-seconds (user + system) and peak RSS, read every tick with `getrusage` / `GetProcessTimes`. Rates are diffed in analysis, as the bench does. It is a small per-OS file in `experiment/tuner/`, because the tuner imports only the public `mikyu` package and so cannot reuse `internal/bench/host_*.go`. |
+| Load on the broker | Daemon | Every `Metrics` call makes the broker build a full snapshot. The tuner can't see this from its side; arm N measures it as broker CPU and p99, N − S. |
+| Contention | The shared machine | Bench, daemon and tuner share one laptop, so tuner CPU is CPU the broker loses. Report cores per process, and pin processes to separate cores if 0b shows contention. |
+
+`tuner.csv` columns, one row per control interval:
+- `wall_ns`: UNIX nanoseconds at the start of the interval. Analysis maps this onto the bench's series clock through `result.json`'s `StartedAt`, so "the tuner moved at 66 s" and "p99 spiked at 67 s" line up exactly.
+- `metrics_ns`: how long the `Metrics` call took.
+- `signal_p99_ns`, `floor_ns`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
+- `update_ns`: how long `UpdateQueue` took, when there was one.
+- `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
+
+This is also the measurement FrameMQ §7.2 lists as missing ("profile the CPU and memory usage" of the abstraction).
 
 ---
 
@@ -258,8 +318,11 @@ Every number is reported per arm × condition: the median over repetitions with 
   3. the variance used in the RQ1 decomposition, which is additive. This is the variance of per-second p99 around the arm's own run mean.
 - **Adaptation:** time to adapt at each edge, measured as the seconds until p99 has been within the objective for 5 s in a row.
 - **Safety:** the number of unsafe intervals, and SLO-violating seconds overall.
-- **Configuration moves:** how many, and the total log-distance travelled.
-- **Cost:** `wal_commits_per_sec`, broker CPU per message, tuner CPU, and the tuner's `Metrics` latency.
+- **Configuration moves:** how many, and the total normalized log-distance travelled, per axis and overall.
+- **Cost:**
+  - broker: `wal_commits_per_sec` and CPU per message;
+  - tuner (§7.4): CPU cores, peak RSS, `Metrics` and `UpdateQueue` latency;
+  - polling: broker CPU and p99 for N − S.
 
 ### Methodology
 
@@ -274,9 +337,10 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 1. **Decomposition figure (RQ1).** One stacked bar of jitter per condition: S → +observation (N) → +configuration (F) → +switching (atlas) → +exploration (R) → total GA.
 2. **Factorial figure (RQ2/RQ3).** Jitter against time to adapt, one point per tuner arm and condition, with CIs. Read it as a trade-off frontier.
-3. **Time series (FrameMQ Fig. 9 style).** Per-second p99, `cfg_max_flush_wait`, and delivered rate for S, GA and LT, with the disturbance shaded.
-4. **Step-response atlas.** A heatmap of transient cost over a→b at each load.
-5. **Table** in the style of FrameMQ's Table 2.
+3. **Time series (FrameMQ Fig. 9 style).** Per-second p99, `cfg_max_flush_wait`, `cfg_max_flush_bytes`, and delivered rate for S, GA and LT, with the disturbance shaded.
+4. **Landscape and paths.** The 0c surface (p99 and cost over wait × bytes at each load), with GA's and LT's trajectories drawn on it. This shows directly whether local search stalls on a valley that PSO crosses.
+5. **Step-response atlas.** A heatmap of transient cost over a→b at each load.
+6. **Table** in the style of FrameMQ's Table 2.
 
 ### Expected outcomes and what each would mean
 
@@ -317,7 +381,8 @@ Every number is reported per arm × condition: the median over repetitions with 
 ## 12. Threats to validity
 
 - **One laptop SSD under Windows.** fsync latency is noisy and platform-specific. 0b quantifies the noise, and the results are not generalized across operating systems.
-- **One knob (maybe two) on the broker, versus four application knobs in [1].** The claim is about how a tuner is run, which transfers across domains. The specific numbers don't.
+- **Two knobs on the broker, versus four application knobs in [1].** Fewer dimensions favour local search, so a win for LT on two knobs says less about four. If 0c drops the search to 1-D, the RQ2 global-vs-local result is reported as weak evidence.
+- **Broker knobs, versus application knobs in [1].** The claim is about how a tuner is run, which transfers across domains. The specific numbers don't.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
 - **PSO settings [1] leaves unstated are our choices.** They are stated, and RS checks that the conclusions don't hinge on PSO specifics.
 - **R replays GA's trajectory open-loop.** If GA's moves depended on transient state that replay does not reproduce, R − F slightly misattributes. The GA − R residual reports how much.
