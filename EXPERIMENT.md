@@ -1,6 +1,6 @@
 # Experiment plan: where does online-tuning jitter come from, and what removes it?
 
-Branch: `tune`. This plan replaces `tune/experiment-plan.md`, which is local and not in git. It keeps that plan's design and its findings from the code, and adds four ideas taken from the tuning literature (§1).
+Branch: `tune`. Code: [`experiment/`](experiment/README.md).
 
 ---
 
@@ -22,22 +22,21 @@ Its future-work section proposes threshold-based updates as the remedy, but does
 
 ---
 
-## 1. What changed from the first plan, and why
+## 1. Design choices and their sources
 
-| First plan | This plan | Inspired by |
+| Choice | Reason | Source |
 |---|---|---|
-| One question: triggered tuner vs always-on PSO | Two questions. Where does the jitter come from (a decomposition), and which design factor causes it (a factorial) | The confounding in FrameMQ's Table 2, and the closed-loop stability gap (landscape gap 3) |
-| Ablation D (frozen gBest) separates searching from configuration | Adds **R (replay)** and **N (null tuner)**. Together with F, they split observation, switching, exploration and configuration costs | Tuner overhead as a first-class metric (gap 7) |
-| Tuner arms C (PSO) and E (triggered hill-climb) differ in two ways at once | A **2×2 of the tuner factors**: always/triggered × global/local. Each factor's effect is measured on its own | Safe exploration: OnlineTune [3], SafeOpt [9] |
-| Reconfiguration cost not measured | **Step-response atlas** in Phase 0: for each knob transition a→b and each load, the transient spike, settling time and asymmetry | Reconfiguration cost ignored (gap 1); classic control step response [12] |
-| Trigger threshold chosen by hand (k = 3) | The trigger threshold comes from a **measured noise floor**. FrameMQ's own "≥ 40 % deviation" rule is tested as a second setting | TUNA [4] on noise; FrameMQ §7.2 [1] |
-| Absolute load levels (10k … 200k msg/s) | Loads are **fractions of measured sync capacity** | Phase 0 runs showed `sync` on this laptop cannot hold 20k msg/s with 8 workers (5k with 32 workers worked) |
-| 5 reps, fixed run order | Repetitions sized from the noise floor, **randomized interleaved run order**, bootstrap CIs | Mytkowicz et al. [10], Kalibera & Jones [11] |
-| — | **Budget-matched random search** as a sanity baseline for PSO (optional) | Schmied et al. [6]: random search was within 4 % of BO/RL |
-| One knob, `max_flush_wait` | **Two coupled knobs**, `max_flush_wait` × `max_flush_bytes` (§4.1). Other mutable knobs are Phase 0 checks only | In 1-D, PSO degenerates toward grid search and a local climb can hardly lose, so the global-vs-local factor would be decided by the setup. FrameMQ searched 4-D |
-| Tuner CPU only | The tuner's **three costs**: its own process, the load its polling puts on the broker (arm N), and contention on a shared machine (§7.4) | Tuner overhead as a first-class metric (gap 7); FrameMQ §7.2 lists the abstraction's own cost as unmeasured |
+| Decompose the jitter (arms N, F, R and the atlas) before comparing tuners | FrameMQ's Table 2 confounds four costs in one number | [1] |
+| A 2×2 of tuner factors: always/triggered × global/local | Each factor's effect is measured on its own | Safe exploration: OnlineTune [3], SafeOpt [9] |
+| A step-response atlas in Phase 0 | Reconfiguration cost is rarely measured, and the decomposition needs it | Classic control step response [12] |
+| The trigger threshold comes from a measured noise floor; FrameMQ's ≥ 40 % rule is the comparison | A per-interval p99 is noisy | TUNA [4]; FrameMQ §7.2 [1] |
+| Loads are fractions of measured sync capacity | `sync` on this laptop could not hold 20k msg/s with 8 workers; 5k with 32 worked | — |
+| Randomized interleaved run order, bootstrap CIs, repetitions sized from noise | Otherwise drift lands on one arm | Mytkowicz et al. [10], Kalibera & Jones [11] |
+| Budget-matched random search (optional) | Checks that PSO's structure buys anything | Schmied et al. [6]: random search was within 4 % of BO/RL |
+| Two coupled knobs, `max_flush_wait` × `max_flush_bytes` (§4.1) | In 1-D, PSO degenerates toward grid search and a local climb can hardly lose, so the global-vs-local factor would be decided by the setup | FrameMQ searched 4-D [1] |
+| The tuner's three costs: its own process, its polling load on the broker (arm N), contention on a shared machine (§7.4) | Tuner overhead is usually unreported | FrameMQ §7.2 lists the abstraction's own cost as unmeasured [1] |
 
-The ideas considered and **left out**, with the reason:
+Out of scope, with the reason:
 - **A learned or Bayesian tuner (BO, RL; DMSConfig [2] for Kafka is the closest broker example).** The question is about *how a tuner is run* (when, how far, at what cost), not which optimizer is best. The literature says the field needs evaluation more than another optimizer.
 - **Context-aware lookup tuning** (load → precomputed config, as in Oboe [13]). Its map would come from Phase 0 and would nearly equal arm O under a load step. It is noted as a §11 follow-up.
 - **Netem and cross-layer codec + broker tuning.** These belong to the collaboration proposal (§11), not the first result.
@@ -96,8 +95,8 @@ Further details:
 ## 4. Why mikyu can answer this and FrameMQ's setup cannot
 
 - **Hot knobs with a recorded trajectory.**
-  - `max_flush_wait` and `max_flush_bytes` are `MutMutable`. `UpdateQueue` applies them without a restart. Since `26aefe6` they no longer race appends.
-  - Every `series.csv` row records `cfg_max_flush_wait_ns` and `cfg_max_flush_bytes`, sampled on whole seconds of the run clock since `aacae53`.
+  - `max_flush_wait` and `max_flush_bytes` are `MutMutable`. `UpdateQueue` applies them without a restart, and an update does not race appends.
+  - Every `series.csv` row records `cfg_max_flush_wait_ns` and `cfg_max_flush_bytes`, sampled on whole seconds of the run clock.
   - Every schedule step is a timestamped `EventView`.
 - **Replay.** `--schedule` applies knob changes at fixed times, with no tuner process. A tuner's recorded trajectory can be **replayed open-loop** on the same workload. This is the key to RQ1.
 - **The bench is a client.** The tuner is a third process that `Dial`s the same daemon, so its own CPU and its `Metrics` call latency are measurable separately.
@@ -137,11 +136,13 @@ The other mutable knobs are handled as follows:
 
 Setup for every Phase 0 run:
 - `durability: sync`. Under `async`, the knobs barely act: async slots are sized at WAL build and refreshed only at the next segment roll.
-- 1 KiB messages, open loop, daemon access, and a fresh data directory per run.
+- 1 KiB messages, open loop, a fresh data directory per run.
+- 32 workers, 8 messages per call. With one message per call, 32 workers can stage at most 32 KiB, so every `max_flush_bytes` setting above 16 KiB would be flat by construction. At 8 per call a group can reach 256 KiB.
+- The driver (`experiment/phase0`) starts its own daemon per run, with latency histograms on, and points the bench at it with remote access. The bench's daemon access picks a random port no other process can learn, and the tuner must dial the same daemon.
 
 **0a. Capacity.** Run closed loop with 32 workers and default knobs, and record the sustained throughput C. All later loads are given as fractions of C: {0.1, 0.25, 0.5, 0.75, 0.9}·C.
 
-**0b. Noise floor.** Run 10 repetitions of static default at 0.5·C, 120 s each, interleaved with other runs. Report:
+**0b. Noise floor.** Run 10 repetitions of static default at 0.5·C, 120 s each, interleaved with other runs, plus 5 with the null tuner observing, since only a running tuner sees its own signal. Those 5 also give a first look at N − S. Report:
 - the coefficient of variation of the per-second p99 within a run;
 - the spread of run-level p99 across runs;
 - the distribution of the broker-side 2 s-window p99, which is the tuner's signal.
@@ -168,7 +169,7 @@ Add a sensitivity row for `max_cache` in mix mode at 0.5·C. It stays out of the
   1. add disk interference as a context;
   2. if nothing moves, report "static is enough for this broker". That is a negative result worth a short note, but not this experiment.
 
-**0d. Step-response atlas** (new; the reconfiguration-cost data). At 0.5·C and 0.9·C, for transitions a→b between neighbouring and distant settings along each axis, and a few diagonal moves:
+**0d. Step-response atlas** (the reconfiguration-cost data). At 0.5·C and 0.9·C, for transitions a→b between neighbouring and distant settings along each axis, and a few diagonal moves:
 - hold a for 30 s;
 - switch to b with `--schedule`;
 - hold b for 30 s.
@@ -226,9 +227,9 @@ The same ablations can be run for LT if its jitter is not already near S. Report
 
 ## 7. The tuners
 
-A small Go program in `experiment/tuner/` (committed on this branch; `tune/` stays private). It imports only the public `mikyu` package.
+A small Go program in `experiment/tuner/` (committed on this branch; `tune/` stays private). It imports only the public `mikyu` package, which `.go-arch-lint.yml` enforces. It refuses to run against a daemon without latency histograms rather than read zeros.
 
-Each control interval (2 s; the observer's `Metrics` p99 was 95–150 ms after the off-lock seal work) it:
+Each control interval (2 s; a `Metrics` call takes 95–150 ms at p99 on this machine) it:
 1. takes a snapshot;
 2. computes the queue's `append_duration` p99 for the interval by **diffing cumulative buckets** (the snapshot's `Recent` window is 30–60 s, too slow);
 3. decides;
@@ -284,8 +285,9 @@ A tuner's cost lands in three places, each measured differently:
 `tuner.csv` columns, one row per control interval:
 - `wall_ns`: UNIX nanoseconds at the start of the interval. Analysis maps this onto the bench's series clock through `result.json`'s `StartedAt`, so "the tuner moved at 66 s" and "p99 spiked at 67 s" line up exactly.
 - `metrics_ns`: how long the `Metrics` call took.
-- `signal_p99_ns`, `floor_ns`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
-- `update_ns`: how long `UpdateQueue` took, when there was one.
+- `samples`, `p99_ns`: appends in the interval and their p99, from diffed `append_duration` buckets. The engine's buckets are a 1-2-5 series, so the p99 is interpolated within a bucket, not exact.
+- `signal_p99_ns`, `floor_ns`, `commits_per_sec`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
+- `update_ns`, `update_error`: how long `UpdateQueue` took, when there was one, and its error if it failed. A failed `Metrics` call also writes a row, with state `error`.
 - `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
 
 This is also the measurement FrameMQ §7.2 lists as missing ("profile the CPU and memory usage" of the abstraction).
