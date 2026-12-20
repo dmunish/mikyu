@@ -42,7 +42,7 @@ Each run gets:
 The daemon is started by the driver rather than by the bench's daemon access because the bench picks a random port that the tuner could not learn.
 
 Per-run outputs are in `experiment/runs/<campaign>/<id>/`:
-- `bench/`: `result.json` and `series.csv`;
+- `bench/<bench run ID>/`: `result.json` and `series.csv`;
 - `tuner.csv`;
 - `driver.json`: target, free disk space before the run, the exact commands, and any errors;
 - logs from each process.

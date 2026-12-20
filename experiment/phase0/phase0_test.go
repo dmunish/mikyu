@@ -127,7 +127,7 @@ func TestDryRunTouchesNothing(t *testing.T) {
 // fakeRun writes a complete envelope that delivered r.Rate messages/s.
 func fakeRun(t *testing.T, campaign string, r run) {
 	t.Helper()
-	dir := filepath.Join(campaign, r.ID, "bench")
+	dir := filepath.Join(campaign, r.ID, "bench", "bench-1")
 	require.NoError(t, result.WriteResult(dir, result.Result{
 		Version: result.CurrentVersion, RunID: r.ID, Mode: r.Mode, Complete: true,
 		Metrics: &result.MetricsView{Producers: &result.SideView{ThroughputMsgs: float64(r.Rate)}},

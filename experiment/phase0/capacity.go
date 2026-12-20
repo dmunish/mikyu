@@ -20,7 +20,8 @@ func readCapacity(dir string) (float64, error) {
 		if r.Stage != "0a" || !complete(runDir) {
 			continue
 		}
-		res, err := result.ReadResult(filepath.Join(runDir, "bench"))
+		benchDir, _ := benchRun(runDir)
+		res, err := result.ReadResult(benchDir)
 		if err != nil {
 			return 0, err
 		}

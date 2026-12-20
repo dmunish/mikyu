@@ -80,12 +80,24 @@ func executeCampaign(ctx context.Context, o execOptions) error {
 
 // complete reports whether dir holds a bench envelope marked complete.
 func complete(dir string) bool {
-	benchDir := filepath.Join(dir, "bench")
-	if !result.IsRun(benchDir) {
+	benchDir, ok := benchRun(dir)
+	if !ok {
 		return false
 	}
 	r, err := result.ReadResult(benchDir)
 	return err == nil && r.Complete
+}
+
+// benchRun finds the envelope under dir/bench, where the bench makes one directory per run ID.
+func benchRun(dir string) (string, bool) {
+	out := filepath.Join(dir, "bench")
+	entries, _ := os.ReadDir(out)
+	for _, e := range entries {
+		if sub := filepath.Join(out, e.Name()); e.IsDir() && result.IsRun(sub) {
+			return sub, true
+		}
+	}
+	return "", false
 }
 
 // executeRun starts a daemon on a fresh data directory, an optional tuner beside it, and the bench against it over remote access.
@@ -174,14 +186,18 @@ func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
 	return nil
 }
 
+// connections is the bench's pool: one per producer and consumer worker, plus its observer, so no append waits for a socket.
+func connections(r run) int { return 2*r.Workers + 2 }
+
 // daemonArgs starts a foreground daemon with latency histograms on, which the tuner and the commit p99 need.
 func daemonArgs(dataDir, target string) []string {
-	return []string{"daemon", "run", "--data-dir", dataDir, "--target", target, "--metrics-histograms", "--log-level", "warn"}
+	return []string{"daemon", "run", "--data-dir", dataDir, "--target", target, "--metrics-histograms", "--log-level", "warn", "--max-connections", "256"}
 }
 
 // benchArgs renders one run as a bench command line over remote access.
 func benchArgs(r run, target, out string) []string {
 	args := []string{
+		"--max-connections", strconv.Itoa(connections(r)),
 		"bench", "run", "--quiet",
 		"--mode", r.Mode, "--access", "remote", "--target", target, "--out", out,
 		"--kind", "log", "--queues", "1",
