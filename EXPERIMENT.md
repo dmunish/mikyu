@@ -30,7 +30,8 @@ Its future-work section proposes threshold-based updates as the remedy, but does
 | A 2×2 of tuner factors: always/triggered × global/local | Each factor's effect is measured on its own | Safe exploration: OnlineTune [3], SafeOpt [9] |
 | A step-response atlas in Phase 0 | Reconfiguration cost is rarely measured, and the decomposition needs it | Classic control step response [12] |
 | The trigger threshold comes from a measured noise floor; FrameMQ's ≥ 40 % rule is the comparison | A per-interval p99 is noisy | TUNA [4]; FrameMQ §7.2 [1] |
-| Loads are fractions of measured sync capacity | `sync` on this laptop could not hold 20k msg/s with 8 workers; 5k with 32 worked | — |
+| Loads are fractions of measured sync capacity | Capacity under `sync` depends heavily on the disk and worker count, so a fixed rate would mean a different load on each machine | — |
+| One Azure Linux VM with data on its local SSD | A network-attached disk adds other tenants' noise and throughput caps or burst credits, which a tuner could end up adapting to | — |
 | Randomized interleaved run order, bootstrap CIs, repetitions sized from noise | Otherwise drift lands on one arm | Mytkowicz et al. [10], Kalibera & Jones [11] |
 | Budget-matched random search (optional) | Checks that PSO's structure buys anything | Schmied et al. [6]: random search was within 4 % of BO/RL |
 | Two coupled knobs, `max_flush_wait` × `max_flush_bytes` (§4.1) | In 1-D, PSO degenerates toward grid search and a local climb can hardly lose, so the global-vs-local factor would be decided by the setup | FrameMQ searched 4-D [1] |
@@ -221,7 +222,8 @@ The same ablations can be run for LT if its jitter is not already near S. Report
 
 ### Optional
 
-**RS** random search, budget-matched to GA (the same number of configurations evaluated per iteration). This is the sanity baseline from [6]. If RS ≈ GA, PSO's structure buys nothing here.
+- **RS** random search, budget-matched to GA (the same number of configurations evaluated per iteration). This is the sanity baseline from [6]. If RS ≈ GA, PSO's structure buys nothing here.
+- **LM** model-decided local tuner: LT with a general-purpose decision model choosing each move (§7.5). It asks whether the model picks better moves than LT's rule. It is run only after the main grid.
 
 ---
 
@@ -229,7 +231,7 @@ The same ablations can be run for LT if its jitter is not already near S. Report
 
 A small Go program in `experiment/tuner/` (committed on this branch; `tune/` stays private). It imports only the public `mikyu` package, which `.go-arch-lint.yml` enforces. It refuses to run against a daemon without latency histograms rather than read zeros.
 
-Each control interval (2 s; a `Metrics` call takes 95–150 ms at p99 on this machine) it:
+Each control interval (2 s; a `Metrics` call took 95–150 ms at p99 on the development laptop; re-measure on the VM) it:
 1. takes a snapshot;
 2. computes the queue's `append_duration` p99 for the interval by **diffing cumulative buckets** (the snapshot's `Recent` window is 30–60 s, too slow);
 3. decides;
@@ -280,7 +282,7 @@ A tuner's cost lands in three places, each measured differently:
 |---|---|---|
 | Its own process | Tuner | Cumulative CPU-seconds (user + system) and peak RSS, read every tick with `getrusage` / `GetProcessTimes`. Rates are diffed in analysis, as the bench does. It is a small per-OS file in `experiment/tuner/`, because the tuner imports only the public `mikyu` package and so cannot reuse `internal/bench/host_*.go`. |
 | Load on the broker | Daemon | Every `Metrics` call makes the broker build a full snapshot. The tuner can't see this from its side; arm N measures it as broker CPU and p99, N − S. |
-| Contention | The shared machine | Bench, daemon and tuner share one laptop, so tuner CPU is CPU the broker loses. Report cores per process, and pin processes to separate cores if 0b shows contention. |
+| Contention | The shared machine | Bench, daemon and tuner share one VM, so tuner CPU is CPU the broker loses. Report cores per process, and pin processes to separate cores if 0b shows contention. |
 
 `tuner.csv` columns, one row per control interval:
 - `wall_ns`: UNIX nanoseconds at the start of the interval. Analysis maps this onto the bench's series clock through `result.json`'s `StartedAt`, so "the tuner moved at 66 s" and "p99 spiked at 67 s" line up exactly.
@@ -291,6 +293,18 @@ A tuner's cost lands in three places, each measured differently:
 - `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
 
 This is also the measurement FrameMQ §7.2 lists as missing ("profile the CPU and memory usage" of the abstraction).
+
+### 7.5 Optional: a decision model picks the move (LM)
+
+LM keeps LT's trigger (δ_noise), step size, trust region, cooldown, revert rule and relax path. Only the choice of move differs, so LM − LT isolates the decider.
+
+- **Model:** Gemini Decision 2 (`gemini-decision-2`) through the Decisions API [14]. It returns a probability for each listed option, not a number.
+- **Question:** one `choice` with five options: wait up, wait down, bytes up, bytes down, stay.
+- **Input:** JSON text holding the last 15 control intervals. Each row has the setting, p99, commits per second, appends in the interval, the move made and the change in p99 since the previous row. The changes are computed in code, as the API's documentation advises for numeric comparisons.
+- **Budget:** under 1,600 input tokens per request, which keeps one call per 2 s interval inside the free tier's per-minute token limit.
+- **Recorded:** model ID, option probabilities and call latency for every decision. The API documents no seed or repeatability setting.
+- **Cost:** the tuner's CPU and memory are reported as in §7.4, since a remote decider still spends client CPU on the call and polls the broker the same way.
+- **Key:** read from `GEMINI_API_KEY` on the VM, never committed.
 
 ---
 
@@ -332,7 +346,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 - **Data directory:** fresh for each run, on one disk.
 - **Free space:** recorded per run. It affects SSD write latency.
 - **Repetitions:** the count comes from 0b, with a minimum of 5 [11].
-- **Platform:** one machine for the whole grid, stated up front. fsync differs a lot between Windows (`File.Sync`), Linux (`fdatasync`) and macOS (`F_FULLFSYNC`).
+- **Platform:** one Azure Linux VM for Phase 0 and the whole grid, with data on its local SSD. The VM size, kernel and disk are stated with the results. fsync differs a lot between Linux (`fdatasync`), Windows (`File.Sync`) and macOS (`F_FULLFSYNC`).
 - **Artifacts:** all scripts, raw `series.csv`, `result.json` and `tuner.csv` are kept in `experiment/runs/` (raw runs ignored by git; a manifest and the summary table committed).
 
 ### Deliverables
@@ -367,7 +381,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 **Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` and `RS` are dropped.
 
-**Minimum viable version.** Phase 0 plus arms S, N, F, R, GA and LT on `steady` and `step` only, 5 reps: about 4 h of runs. That already answers RQ1 and gives the headline comparison.
+**Minimum viable version.** Phase 0 plus arms S, N, F, R, GA and LT on `steady` and `step` only, 5 reps: about 4 h of grid runs, on top of about 3½ h (coarse 0c) or 5½ h (full) for Phase 0. That already answers RQ1 and gives the headline comparison.
 
 ---
 
@@ -382,7 +396,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 ## 12. Threats to validity
 
-- **One laptop SSD under Windows.** fsync latency is noisy and platform-specific. 0b quantifies the noise, and the results are not generalized across operating systems.
+- **One cloud VM's local SSD.** The host is shared and the VM may be noisy. 0b quantifies the noise, interleaving spreads drift across arms, and the results are not generalized to other disks or operating systems.
 - **Two knobs on the broker, versus four application knobs in [1].** Fewer dimensions favour local search, so a win for LT on two knobs says less about four. If 0c drops the search to 1-D, the RQ2 global-vs-local result is reported as weak evidence.
 - **Broker knobs, versus application knobs in [1].** The claim is about how a tuner is run, which transfers across domains. The specific numbers don't.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
@@ -418,5 +432,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 [12] J. L. Hellerstein, Y. Diao, S. Parekh, D. M. Tilbury. *Feedback Control of Computing Systems.* Wiley, 2004.
 
 [13] Z. Akhtar et al. "Oboe: Auto-tuning Video ABR Algorithms to Network Conditions." SIGCOMM 2018.
+
+[14] Google. "Gemini Decisions API." https://aistudio.google.com/docs/decisions-api
 
 Related, used for framing but not cited in the design: D. Chen, S. Henning, K. Matteussi, R. Rabiser, "Performance Optimization in Stream Processing Systems: Experiment-Driven Configuration Tuning for Kafka Streams," HotCloudPerf 2026, arXiv:2603.04027; P. Chen, J. Gong, T. Chen, "Accuracy Can Lie: On the Impact of Surrogate Model in Configuration Tuning," IEEE TSE 2025, doi:10.1109/TSE.2025.3525955.
