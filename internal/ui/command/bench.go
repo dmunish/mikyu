@@ -157,12 +157,13 @@ func resolveBench(args []string, sess spec.Session, lookup func(string) string) 
 	}
 
 	opts := bench.Options{
-		Mode:     mode,
-		Access:   bench.AccessEmbedded,
-		Dir:      sess.DataDir,
-		KeyFile:  sess.Encryption.KeyFile,
-		Out:      "bench",
-		Workload: bench.DefaultWorkload(),
+		Mode:           mode,
+		Access:         bench.AccessEmbedded,
+		Dir:            sess.DataDir,
+		KeyFile:        sess.Encryption.KeyFile,
+		MaxConnections: sess.MaxConnections,
+		Out:            "bench",
+		Workload:       bench.DefaultWorkload(),
 	}
 	applyBenchEnv(&opts, lookup)
 	if opts.KeyFile == "" {

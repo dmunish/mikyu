@@ -1913,6 +1913,7 @@ type Options struct {
     Target             string
     Dir                string
     KeyFile            string
+    MaxConnections     int   // remote pool size, from the session's max_connections
     Out                string
     RunID              string
     Persist            bool

@@ -65,6 +65,7 @@ type Options struct {
 	Target             string
 	Dir                string
 	KeyFile            string
+	MaxConnections     int // remote connection pool size; 0 keeps the client default
 	Out                string
 	RunID              string
 	Persist            bool

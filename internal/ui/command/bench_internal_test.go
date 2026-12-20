@@ -431,3 +431,11 @@ func TestProgressPrinterSuppressedOffTerminal(t *testing.T) {
 	opts.Quiet = true
 	assert.Nil(t, startProgressPrinter(os.Stderr, opts), "--quiet suppresses the bar")
 }
+
+func TestResolveBenchTakesTheSessionPoolSize(t *testing.T) {
+	sess := spec.BuiltinSession()
+	sess.MaxConnections = 66
+	opts, err := resolveBench([]string{"--dir", "d", "--duration", "1s"}, sess, func(string) string { return "" })
+	require.NoError(t, err)
+	require.Equal(t, 66, opts.MaxConnections)
+}
