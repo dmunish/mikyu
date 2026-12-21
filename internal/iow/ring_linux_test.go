@@ -3,6 +3,7 @@
 package iow
 
 import (
+	"os"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -80,4 +81,31 @@ func TestDrainCopiesReadyCompletions(t *testing.T) {
 	require.Equal(t, int32(-5), out[1].res)
 	require.Equal(t, uint32(2), atomic.LoadUint32(head))
 	require.Zero(t, r.drain(out))
+}
+
+// IORING_OP_FSYNC reads off and len as the byte range to sync and the flags
+// from fsync_flags; a DataSync fsync that put its flag in off synced one byte
+// and left every acknowledged batch dirty in the page cache.
+func TestFsyncSQECoversTheWholeFile(t *testing.T) {
+	var sqe rawSQE
+	require.Equal(t, uintptr(8), unsafe.Offsetof(sqe.off))
+	require.Equal(t, uintptr(24), unsafe.Offsetof(sqe.length))
+	require.Equal(t, uintptr(28), unsafe.Offsetof(sqe.opFlags))
+
+	f, err := os.CreateTemp(t.TempDir(), "fsync")
+	require.NoError(t, err)
+	defer f.Close()
+
+	var r ring
+	r.encodeSQE(&sqe, op{Kind: opFsync, File: f, DataSync: true, Drain: true, Sink: 3, Tag: 9})
+	require.Equal(t, uint8(uringOpFsyncByte), sqe.opcode)
+	require.Equal(t, int32(f.Fd()), sqe.fd)
+	require.Zero(t, sqe.off, "off is the start of the synced range")
+	require.Zero(t, sqe.length, "a zero length syncs to the end of the file")
+	require.Equal(t, uint32(uringFsyncDataSync), sqe.opFlags)
+	require.Equal(t, uint8(sqeFlagDrain), sqe.flags)
+	require.Equal(t, uint64(3)<<32|9, sqe.userData)
+
+	r.encodeSQE(&sqe, op{Kind: opFsync, File: f})
+	require.Zero(t, sqe.opFlags, "a full fsync carries no flags")
 }
