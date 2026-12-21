@@ -115,6 +115,15 @@ func TestTrackTickAndView(t *testing.T) {
 }
 
 func TestTimerOverhead(t *testing.T) {
-	assert.Positive(t, TimerOverhead())
-	assert.Less(t, TimerOverhead(), time.Microsecond)
+	overhead := TimerOverhead()
+	assert.GreaterOrEqual(t, overhead, time.Nanosecond, "a clock read is never reported as free")
+	assert.Less(t, overhead, time.Microsecond)
+	assert.Equal(t, overhead, TimerOverhead(), "the calibration runs once")
+}
+
+func TestMeasureTimerOverheadSpansManyClockTicks(t *testing.T) {
+	start := time.Now()
+	overhead := measureTimerOverhead()
+	assert.GreaterOrEqual(t, time.Since(start), timerMinSpan, "the span must dwarf a coarse clock tick")
+	assert.GreaterOrEqual(t, overhead, time.Nanosecond)
 }

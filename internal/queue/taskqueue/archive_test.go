@@ -3,6 +3,7 @@ package taskqueue
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -538,4 +539,87 @@ func TestArchiveDeadLetterArchiving(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, dls, 0)
 	})
+}
+
+// TestArchiveResolvesLogWithoutQueueLock mirrors the node: the archive factory
+// waits on a lock whose holder calls SetDefaults on the same queue.
+func TestArchiveResolvesLogWithoutQueueLock(t *testing.T) {
+	q := newMemTaskQueue(t, "tasks")
+	ctx := t.Context()
+	_, err := q.Enqueue(ctx, []byte("data"), WithLease(30*time.Second), WithMaxAttempts(3))
+	require.NoError(t, err)
+	leased, err := q.Dequeue(ctx)
+	require.NoError(t, err)
+
+	var persist sync.Mutex
+	persist.Lock()
+	entered := make(chan struct{})
+	var captured []byte
+	q.archiveLog = func(ctx context.Context, source string) (ArchiveAppender, error) {
+		close(entered)
+		persist.Lock()
+		defer persist.Unlock()
+		return &captureArchiveAppender{captured: &captured}, nil
+	}
+
+	archived := make(chan error, 1)
+	go func() { archived <- q.Archive(ctx, leased) }()
+	<-entered
+
+	updated := make(chan struct{})
+	go func() {
+		q.SetDefaults(Defaults{Lease: time.Minute})
+		close(updated)
+	}()
+	select {
+	case <-updated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SetDefaults blocked: Archive holds q.mu while resolving the archive log")
+	}
+	persist.Unlock()
+
+	require.NoError(t, <-archived)
+	assert.NotEmpty(t, captured)
+	_, ok := q.active[leased.ID]
+	assert.False(t, ok, "archived task must leave the active set")
+}
+
+// TestArchiveRevalidatesAfterResolvingLog acks the task while the archive log is resolved, so Archive must not archive it.
+func TestArchiveRevalidatesAfterResolvingLog(t *testing.T) {
+	q := newMemTaskQueue(t, "tasks")
+	ctx := t.Context()
+	_, err := q.Enqueue(ctx, []byte("data"), WithLease(30*time.Second), WithMaxAttempts(3))
+	require.NoError(t, err)
+	leased, err := q.Dequeue(ctx)
+	require.NoError(t, err)
+
+	var captured []byte
+	q.archiveLog = func(ctx context.Context, source string) (ArchiveAppender, error) {
+		require.NoError(t, q.Ack(ctx, leased))
+		return &captureArchiveAppender{captured: &captured}, nil
+	}
+	require.ErrorIs(t, q.Archive(ctx, leased), ErrTaskNotFound)
+	assert.Empty(t, captured, "an acked task must not reach the archive")
+}
+
+// TestArchiveStrictRefRejectsRedelivery re-leases the task while the archive log is resolved, so a strict ref is stale.
+func TestArchiveStrictRefRejectsRedelivery(t *testing.T) {
+	q := newMemTaskQueue(t, "tasks")
+	ctx := t.Context()
+	_, err := q.Enqueue(ctx, []byte("data"), WithLease(30*time.Second), WithMaxAttempts(3))
+	require.NoError(t, err)
+	leased, err := q.Dequeue(ctx)
+	require.NoError(t, err)
+
+	var captured []byte
+	q.archiveLog = func(ctx context.Context, source string) (ArchiveAppender, error) {
+		require.NoError(t, q.Nack(ctx, leased, WithRetryAfter(0)))
+		_, err := q.Dequeue(ctx)
+		require.NoError(t, err)
+		return &captureArchiveAppender{captured: &captured}, nil
+	}
+	require.ErrorIs(t, q.Archive(ctx, leased), ErrTaskStale)
+	assert.Empty(t, captured)
+	_, ok := q.active[leased.ID]
+	assert.True(t, ok, "the redelivered task must stay put")
 }

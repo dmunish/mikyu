@@ -121,11 +121,22 @@ func TestHandleLogsEndsWhenTheFollowerFallsBehind(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 
+	// The handler writes its backlog only after subscribing, so reading this
+	// marker back proves the follower is registered before the flood starts;
+	// otherwise the flood could land in the backlog and never drop anyone.
+	fmt.Fprintf(n.LogTap(), "subscribed\n")
+
 	done := make(chan struct{})
 	go func() {
 		srv.handleLogs(t.Context(), server, encodeSubscribe(true))
 		close(done)
 	}()
+
+	reader := bufio.NewReader(client)
+	op, body, err := protocol.ReadFrame(reader)
+	require.NoError(t, err)
+	require.Equal(t, protocol.OpLogs, op)
+	require.Equal(t, "subscribed", string(body))
 
 	// Write far past the follower buffer without reading: the tap must drop
 	// the follower. The dropped subscription still delivers its buffered
@@ -134,11 +145,16 @@ func TestHandleLogsEndsWhenTheFollowerFallsBehind(t *testing.T) {
 		fmt.Fprintf(n.LogTap(), "flood-%d\n", i)
 	}
 
-	lines := readLogFrames(t, bufio.NewReader(client))
+	lines := readLogFrames(t, reader)
+	assert.Less(t, len(lines), 4096, "the follower was dropped before the flood ended")
 	for _, line := range lines {
 		assert.Contains(t, string(line), "flood-")
 	}
-	<-done
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler did not return after the follower was dropped")
+	}
 }
 
 func TestHandleLogsMalformedRequest(t *testing.T) {

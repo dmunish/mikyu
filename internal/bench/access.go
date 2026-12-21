@@ -35,7 +35,11 @@ func openClient(_ context.Context, opts Options) (*accessHandle, error) {
 	case AccessDaemon:
 		return openDaemon(opts)
 	case AccessRemote:
-		client, err := mikyu.Dial(opts.Target)
+		var dial []mikyu.ClientOption
+		if opts.MaxConnections > 0 {
+			dial = append(dial, mikyu.WithMaxConnections(opts.MaxConnections))
+		}
+		client, err := mikyu.Dial(opts.Target, dial...)
 		if err != nil {
 			return nil, err
 		}

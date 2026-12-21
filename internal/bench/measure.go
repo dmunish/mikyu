@@ -368,18 +368,34 @@ func (h *tailHeap) siftDown(i int) {
 	}
 }
 
-// timerOverheadNS is the measured cost of one time.Now call, established at init.
-var timerOverheadNS int64
+// timerOverhead measures the per-call time.Now cost once, on first use, so the CLI never pays for it at startup.
+var timerOverhead = sync.OnceValue(measureTimerOverhead)
 
-// init measures the per-call time.Now cost, using enough calls to exceed a coarse clock's resolution.
-func init() {
-	const samples = 100_000
-	start := time.Now()
-	for range samples {
-		_ = time.Now()
+// Timer calibration bounds: enough calls, over a span many coarse clock ticks long (Windows ticks every 15.6 ms).
+const (
+	timerMinSamples = 100_000
+	timerMinSpan    = 100 * time.Millisecond
+	timerChunk      = 10_000
+)
+
+// measureTimerOverhead times batches of time.Now calls from a clock-tick edge and rounds the mean up to whole nanoseconds.
+func measureTimerOverhead() time.Duration {
+	edge := time.Now()
+	start := edge
+	for start.Equal(edge) {
+		start = time.Now()
 	}
-	timerOverheadNS = int64(time.Since(start)) / samples
+	var calls int64
+	var span time.Duration
+	for calls < timerMinSamples || span < timerMinSpan {
+		for range timerChunk {
+			_ = time.Now()
+		}
+		calls += timerChunk
+		span = time.Since(start)
+	}
+	return max(time.Duration(math.Ceil(float64(span)/float64(calls))), time.Nanosecond)
 }
 
-// TimerOverhead returns the package-init measured time.Now cost.
-func TimerOverhead() time.Duration { return time.Duration(timerOverheadNS) }
+// TimerOverhead returns the measured cost of one time.Now call, at least 1 ns.
+func TimerOverhead() time.Duration { return timerOverhead() }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dmunish/mikyu/internal/iow"
@@ -137,9 +138,10 @@ func iowDurability(cfg Config) iow.Durability {
 // blocks until publishedBytes reaches the byte offset the push returned. Async
 // backpressure is bounded by the slot channel.
 type wal struct {
-	cfg    Config
+	cfg    Config // create-only, never written after newWAL; tunable fields are zero
 	files  *sink
 	writer iow.Writer
+	wb     *writeback // async only: bounds the segment's dirty pages; nil under sync
 	m      *walMetrics
 
 	mu             sync.Mutex
@@ -149,6 +151,11 @@ type wal struct {
 	pushedBytes    int64
 	publishedBytes int64
 	pendingBytes   int64
+	flushWait      time.Duration // guarded by mu
+	flushLinger    time.Duration // guarded by mu
+
+	// flushBytes is max_flush_bytes, atomic because the async path reads it unlocked.
+	flushBytes atomic.Int64
 
 	stage         staged
 	free          []staged
@@ -188,8 +195,11 @@ func newWAL(seg *segment, cfg Config, startOffset uint64, scopes ...*metrics.Sco
 		Durability:  durability,
 		SyncFiles:   []*os.File{seg.logFile},
 	})
+	fixed, tune := cfg.split()
 	w := &wal{
-		cfg:           cfg,
+		cfg:           fixed,
+		flushWait:     tune.MaxFlushWait,
+		flushLinger:   tune.FlushLinger,
 		files:         &sink{log: seg.logFile, idx: seg.idxFile},
 		writer:        writer,
 		asyncNext:     startOffset,
@@ -201,9 +211,15 @@ func newWAL(seg *segment, cfg Config, startOffset uint64, scopes ...*metrics.Sco
 		done:          make(chan struct{}),
 		m:             newWALMetrics(scopeOf(scopes)),
 	}
+	w.flushBytes.Store(tune.MaxFlushBytes)
 	w.m.slots.Set(int64(cap(w.slots)))
 	w.cond = sync.NewCond(&w.mu)
 	w.flushCtx, w.flushCancel = context.WithCancel(context.Background())
+	if cfg.Async() {
+		// Sync batches are fdatasync'd as they land; async ones stay dirty until
+		// the seal fsync unless their writeback starts along the way.
+		w.wb = newWriteback(seg.logFile)
+	}
 	if err != nil {
 		w.setError(err)
 	}
@@ -230,7 +246,7 @@ func (w *wal) push(rec []byte, pos int64) (seq int64, wake bool, err error) {
 	w.pendingBytes += n
 	w.m.accept(n)
 
-	wake = w.pendingBytes >= w.cfg.MaxFlushBytes
+	wake = w.pendingBytes >= w.flushBytes.Load()
 	return seq, wake, nil
 }
 
@@ -253,7 +269,7 @@ func (w *wal) pushBatch(recs [][]byte, positions []int64) (seq int64, wake bool,
 	seq = w.pushedBytes
 	w.m.accept(total)
 
-	wake = w.pendingBytes >= w.cfg.MaxFlushBytes
+	wake = w.pendingBytes >= w.flushBytes.Load()
 	return seq, wake, nil
 }
 
@@ -298,8 +314,9 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 	})
 
 	encodeKeep := 4 * int(w.cfg.MaxPayload)
-	flushBytes := 2 * int(w.cfg.MaxFlushBytes)
+	flushBytes := 2 * int(w.flushBytes.Load())
 	last := entries[len(entries)-1].offset
+	end := entries[0].pos + total
 	start := time.Now()
 	done := func(err error) {
 		w.m.commitDur.Observe(time.Since(start).Seconds())
@@ -319,6 +336,9 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 			return
 		}
 		w.m.durable(total)
+		if w.wb != nil {
+			w.wb.advance(end)
+		}
 		w.mu.Lock()
 		if next := last + 1; next > w.asyncNext {
 			w.asyncNext = next
@@ -360,9 +380,9 @@ func (w *wal) acquireSlot(ctx context.Context) error {
 // UpdateConfig swaps the WAL's byte budget and timing parameters.
 func (w *wal) UpdateConfig(maxFlushBytes int64, maxFlushWait, flushLinger time.Duration) {
 	w.mu.Lock()
-	w.cfg.MaxFlushBytes = maxFlushBytes
-	w.cfg.MaxFlushWait = maxFlushWait
-	w.cfg.FlushLinger = flushLinger
+	w.flushBytes.Store(maxFlushBytes)
+	w.flushWait = maxFlushWait
+	w.flushLinger = flushLinger
 	w.mu.Unlock()
 	select {
 	case w.configChanged <- struct{}{}:
@@ -374,7 +394,7 @@ func (w *wal) syncLoop() {
 	defer close(w.done)
 
 	w.mu.Lock()
-	interval := w.cfg.MaxFlushWait
+	interval := w.flushWait
 	w.mu.Unlock()
 	if interval <= 0 {
 		interval = 10 * time.Millisecond
@@ -392,7 +412,7 @@ func (w *wal) syncLoop() {
 		case <-w.configChanged:
 			ticker.Stop()
 			w.mu.Lock()
-			interval = w.cfg.MaxFlushWait
+			interval = w.flushWait
 			w.mu.Unlock()
 			if interval <= 0 {
 				interval = 10 * time.Millisecond
@@ -419,8 +439,8 @@ func (w *wal) waitFlushSlot() {
 func (w *wal) adaptiveFlush() {
 	w.mu.Lock()
 	pending := w.pendingBytes
-	maxBytes := w.cfg.MaxFlushBytes
-	linger := w.cfg.FlushLinger
+	maxBytes := w.flushBytes.Load()
+	linger := w.flushLinger
 	w.mu.Unlock()
 
 	if pending == 0 {
@@ -445,7 +465,7 @@ func (w *wal) flush() {
 		w.mu.Unlock()
 		return
 	}
-	maxBytes := w.cfg.MaxFlushBytes
+	maxBytes := w.flushBytes.Load()
 	batch := w.stage
 	w.stage = w.takeStagedLocked(maxBytes)
 	w.pendingBytes = 0
@@ -544,6 +564,9 @@ func (w *wal) drain() error {
 		<-w.done
 		if w.writer != nil {
 			w.setError(w.writer.Close())
+		}
+		if w.wb != nil {
+			w.wb.close()
 		}
 		w.flushCancel()
 	})

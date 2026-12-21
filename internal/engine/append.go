@@ -89,8 +89,8 @@ func (q *Queue) AppendBatch(ctx context.Context, payloads [][]byte, opts ...Appe
 		plains = make([][]byte, len(payloads))
 	}
 
-	// Validate and encode without touching queue state; only immutable
-	// configuration and the atomic reader gate are read here.
+	// Validate and encode without touching queue state; only the create-only
+	// q.cfg, never written after open, and the atomic reader gate are read here.
 	ts := time.Now()
 	cacheable := !q.cacheGated || q.hasReader.Load()
 	recyclable := !q.cfg.Async() || !cacheable
@@ -209,7 +209,7 @@ func (q *Queue) AppendBatch(ctx context.Context, payloads [][]byte, opts ...Appe
 
 	for i := range payloads {
 		recLen := recLens[i]
-		rollRequired := q.active.pos+q.reservedPos+staged.totalLen+recLen > q.cfg.MaxSegment || time.Since(q.active.createdAt) > q.cfg.MaxSegmentAge
+		rollRequired := q.active.pos+q.reservedPos+staged.totalLen+recLen > q.cfg.MaxSegment || time.Since(q.active.createdAt) > q.tune.MaxSegmentAge
 		if rollRequired && len(staged.recs) == 0 {
 			// An old/aged active segment may already be unable to accept the next
 			// record. Roll before staging the record so every group fits entirely
@@ -222,7 +222,7 @@ func (q *Queue) AppendBatch(ctx context.Context, payloads [][]byte, opts ...Appe
 			rollRequired = false
 		}
 		// The staged group also commits once it would overflow the WAL byte budget.
-		flushRequired := len(staged.recs) > 0 && staged.totalLen+recLen > q.cfg.MaxFlushBytes
+		flushRequired := len(staged.recs) > 0 && staged.totalLen+recLen > q.tune.MaxFlushBytes
 		if rollRequired || flushRequired {
 			if q.cfg.Async() {
 				if err := commitAsyncGroup(&staged); err != nil {

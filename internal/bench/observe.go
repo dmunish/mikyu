@@ -65,43 +65,64 @@ func (o *observer) Stop() {
 	}
 }
 
-// run samples on a one-second cadence until the context ends.
+// sampleEvery is the observer's cadence: one row per second.
+const sampleEvery = time.Second
+
+// run samples on whole seconds of the series clock until the context ends.
 func (o *observer) run() {
 	defer close(o.done)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	<-timer.C
+	defer timer.Stop()
 	for {
+		timer.Reset(time.Until(nextSample(o.r.origin, o.lastAt, time.Now())))
 		select {
 		case <-o.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			o.tick()
 		}
 	}
 }
 
-// tick appends one row.
+// nextSample is the first whole second of the series clock after now that lies at least half a second past the last row.
+func nextSample(origin, last, now time.Time) time.Time {
+	next := origin.Add((now.Sub(origin)/sampleEvery + 1) * sampleEvery)
+	if next.Sub(last) < sampleEvery/2 {
+		next = next.Add(sampleEvery)
+	}
+	return next
+}
+
+// tick appends one row: the bench's own readings at the grid instant first, then the broker's from one Metrics call.
 func (o *observer) tick() {
+	now := time.Now()
+	elapsed := now.Sub(o.lastAt).Seconds()
+	o.lastAt = now
+	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
+	o.r.sampleClient(&row, now, elapsed)
+
 	began := time.Now()
 	snapshot, err := o.r.client.Metrics(o.ctx)
 	o.calls.Record(time.Since(began))
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			fmt.Fprintf(o.stderr, "bench observer: metrics: %v\n", err)
+		if errors.Is(err, context.Canceled) {
+			return
 		}
+		fmt.Fprintf(o.stderr, "bench observer: metrics: %v\n", err)
+		o.append(row)
 		return
 	}
-	now := time.Now()
-	elapsed := now.Sub(o.lastAt).Seconds()
-	o.lastAt = now
-
-	row := result.NewRow(o.r.clock(now), string(o.r.phaseOf()))
-	o.r.sampleClient(&row, now, elapsed)
-	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev, elapsed)
+	o.prev = sampleStorage(&row, snapshot, o.r.queueNames, o.prev)
 	o.r.sampleBacklog(&row, snapshot)
 	cur := readUsage(snapshot, o.r.separateClient())
 	sampleResources(&row, o.prevUsage, cur)
 	o.prevUsage = cur
+	o.append(row)
+}
+
+// append folds a measure-phase row into the run's resource peaks and writes it to the series.
+func (o *observer) append(row result.SeriesRow) {
 	if row.Phase == string(PhaseMeasure) {
 		o.r.resources.observe(row)
 	}
@@ -178,6 +199,7 @@ func (r *runner) sampleBacklog(row *result.SeriesRow, snapshot mikyu.Metrics) {
 // storageTotals are the cumulative engine counters a row diffs against.
 type storageTotals struct {
 	valid   bool
+	at      time.Time // the broker's snapshot time, so rates never mix in the bench's clock
 	appends int64
 	commits int64
 	blocks  int64
@@ -188,7 +210,7 @@ type storageTotals struct {
 
 // totalsOf sums the run's queues' cumulative counters.
 func totalsOf(snapshot mikyu.Metrics, names []string) storageTotals {
-	t := storageTotals{valid: true}
+	t := storageTotals{valid: true, at: snapshot.Timestamp}
 	for _, q := range runQueues(snapshot, names) {
 		t.appends += q.Counters["records_in"]
 		t.commits += q.Counters["wal_commits"]
@@ -217,8 +239,8 @@ func mergeCounts(acc metrics.HistogramSnapshot, h metrics.HistogramView) metrics
 	return acc
 }
 
-// sampleStorage fills the engine columns from one snapshot and returns the totals the next row diffs against.
-func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals, elapsed float64) storageTotals {
+// sampleStorage fills the engine columns from one snapshot, rating counters over the broker's snapshot interval, and returns the next row's baseline.
+func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string, prev storageTotals) storageTotals {
 	queues := runQueues(snapshot, names)
 	var stored, pending int64
 	for _, q := range queues {
@@ -240,7 +262,8 @@ func sampleStorage(row *result.SeriesRow, snapshot mikyu.Metrics, names []string
 		}
 	}
 	cur := totalsOf(snapshot, names)
-	if !prev.valid || elapsed <= 0 {
+	elapsed := cur.at.Sub(prev.at).Seconds()
+	if !prev.valid || prev.at.IsZero() || elapsed <= 0 {
 		return cur
 	}
 	commits := cur.commits - prev.commits

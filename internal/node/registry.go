@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -63,6 +64,26 @@ func loadRegistry(dir string) (*registry, error) {
 		r.Version = registryVersion
 	}
 	return &r, nil
+}
+
+// saveRegistryFn is saveRegistry; tests replace it to hold a save in flight.
+var saveRegistryFn = saveRegistry
+
+// with returns a copy of r with key set to e; the published registry is never mutated in place.
+func (r *registry) with(key string, e QueueEntry) *registry {
+	next := &registry{Version: r.Version, Queues: maps.Clone(r.Queues)}
+	if next.Queues == nil {
+		next.Queues = map[string]QueueEntry{}
+	}
+	next.Queues[key] = e
+	return next
+}
+
+// without returns a copy of r with key removed.
+func (r *registry) without(key string) *registry {
+	next := &registry{Version: r.Version, Queues: maps.Clone(r.Queues)}
+	delete(next.Queues, key)
+	return next
 }
 
 // saveRegistry atomically replaces queues.json via a temp file + rename.

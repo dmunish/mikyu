@@ -71,3 +71,51 @@ func (c Config) EncryptedStorage() bool { return c.Encryption == spec.Encryption
 
 // EncryptedPayloads reports whether record payloads are sealed with AES-256-GCM.
 func (c Config) EncryptedPayloads() bool { return c.Encryption == spec.EncryptionAES }
+
+// tunables are the Config fields a live queue may change; every other field is create-only.
+type tunables struct {
+	MaxSegmentAge time.Duration
+	MaxCache      int64
+	MaxFlushBytes int64
+	MaxFlushWait  time.Duration
+	FlushLinger   time.Duration
+}
+
+// split separates the create-only configuration, its tunable fields zeroed, from the tunables.
+func (c Config) split() (Config, tunables) {
+	t := tunables{
+		MaxSegmentAge: c.MaxSegmentAge,
+		MaxCache:      c.MaxCache,
+		MaxFlushBytes: c.MaxFlushBytes,
+		MaxFlushWait:  c.MaxFlushWait,
+		FlushLinger:   c.FlushLinger,
+	}
+	c.MaxSegmentAge, c.MaxCache, c.MaxFlushBytes, c.MaxFlushWait, c.FlushLinger = 0, 0, 0, 0, 0
+	return c, t
+}
+
+// with returns c carrying the tunable values t.
+func (c Config) with(t tunables) Config {
+	c.MaxSegmentAge, c.MaxCache, c.MaxFlushBytes, c.MaxFlushWait, c.FlushLinger = t.MaxSegmentAge, t.MaxCache, t.MaxFlushBytes, t.MaxFlushWait, t.FlushLinger
+	return c
+}
+
+// merge overlays the positive tunable fields of c onto t.
+func (t tunables) merge(c Config) tunables {
+	if c.MaxSegmentAge > 0 {
+		t.MaxSegmentAge = c.MaxSegmentAge
+	}
+	if c.MaxCache > 0 {
+		t.MaxCache = c.MaxCache
+	}
+	if c.MaxFlushBytes > 0 {
+		t.MaxFlushBytes = c.MaxFlushBytes
+	}
+	if c.MaxFlushWait > 0 {
+		t.MaxFlushWait = c.MaxFlushWait
+	}
+	if c.FlushLinger > 0 {
+		t.FlushLinger = c.FlushLinger
+	}
+	return t
+}
