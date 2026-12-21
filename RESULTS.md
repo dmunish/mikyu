@@ -128,9 +128,6 @@ Writer choice, 8 GiB produce, 8 workers, batch 64, 1 KiB records:
   tens of MiB); sync closed loop with 4 queues and with 1 queue against
   `52618dc`; sync open loop for 120 s to see whether slow commits recur every
   ~30 s (index writeback, unconfirmed: 1 of 21 slow WSL commits lined up)
-- `TestRuntimeSourceNoAllocationSteadyState` (`internal/node`) fails on Linux
-  ("10" is not less than "5"), already at `0614189`
-
 - **Residual roll stalls.** The WAL drain and the sealed segment's truncate
   still run under `q.mu`; they spike to 0.1–0.55 s on a few rolls in a 30 s
   closed-loop run. The drain must stay (zero-copy sends assume a closed segment
