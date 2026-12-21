@@ -141,6 +141,7 @@ type wal struct {
 	cfg    Config // create-only, never written after newWAL; tunable fields are zero
 	files  *sink
 	writer iow.Writer
+	wb     *writeback // async only: bounds the segment's dirty pages; nil under sync
 	m      *walMetrics
 
 	mu             sync.Mutex
@@ -214,6 +215,11 @@ func newWAL(seg *segment, cfg Config, startOffset uint64, scopes ...*metrics.Sco
 	w.m.slots.Set(int64(cap(w.slots)))
 	w.cond = sync.NewCond(&w.mu)
 	w.flushCtx, w.flushCancel = context.WithCancel(context.Background())
+	if cfg.Async() {
+		// Sync batches are fdatasync'd as they land; async ones stay dirty until
+		// the seal fsync unless their writeback starts along the way.
+		w.wb = newWriteback(seg.logFile)
+	}
 	if err != nil {
 		w.setError(err)
 	}
@@ -310,6 +316,7 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 	encodeKeep := 4 * int(w.cfg.MaxPayload)
 	flushBytes := 2 * int(w.flushBytes.Load())
 	last := entries[len(entries)-1].offset
+	end := entries[0].pos + total
 	start := time.Now()
 	done := func(err error) {
 		w.m.commitDur.Observe(time.Since(start).Seconds())
@@ -329,6 +336,9 @@ func (w *wal) pushAsyncBatch(ctx context.Context, entries []asyncEntry) error {
 			return
 		}
 		w.m.durable(total)
+		if w.wb != nil {
+			w.wb.advance(end)
+		}
 		w.mu.Lock()
 		if next := last + 1; next > w.asyncNext {
 			w.asyncNext = next
@@ -554,6 +564,9 @@ func (w *wal) drain() error {
 		<-w.done
 		if w.writer != nil {
 			w.setError(w.writer.Close())
+		}
+		if w.wb != nil {
+			w.wb.close()
 		}
 		w.flushCancel()
 	})

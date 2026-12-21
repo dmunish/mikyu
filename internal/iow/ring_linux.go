@@ -45,20 +45,20 @@ const (
 
 // rawSQE mirrors struct io_uring_sqe; the size assert in newRing pins the ABI.
 type rawSQE struct {
-	opcode        uint8
-	flags         uint8
-	ioprio        uint16
-	fd            int32
-	off           uint64
-	addr          uint64
-	length        uint32
-	opFlags       uint32 // the per-opcode flags union: rw_flags, fsync_flags, ...
-	userData      uint64
-	bufIndex      uint16
-	personality   uint16
-	spliceFDIn    int32
-	addr3         uint64
-	pad           uint64
+	opcode      uint8
+	flags       uint8
+	ioprio      uint16
+	fd          int32
+	off         uint64
+	addr        uint64
+	length      uint32
+	opFlags     uint32 // the per-opcode flags union: rw_flags, fsync_flags, ...
+	userData    uint64
+	bufIndex    uint16
+	personality uint16
+	spliceFDIn  int32
+	addr3       uint64
+	pad         uint64
 }
 
 // rawCQE mirrors struct io_uring_cqe.
@@ -250,6 +250,8 @@ func uringKernelSupported() bool {
 
 // submit publishes ops to the ring. A failed enter retires the ring for good:
 // published SQEs may still be unconsumed, and nothing may ever submit them again.
+// A batch that fits the ring is published in one enter, so a link chain is never
+// cut at a submission boundary, where the kernel would run its head unlinked.
 func (r *ring) submit(ops []op) error {
 	if len(ops) == 0 {
 		return nil
@@ -265,7 +267,11 @@ func (r *ring) publish(ops []op) error {
 		tail := atomic.LoadUint32(r.sqTail)
 		head := atomic.LoadUint32(r.sqHead)
 		free := int(r.entries - (tail - head))
-		if free <= 0 {
+		need := 1
+		if len(ops) <= int(r.entries) {
+			need = len(ops)
+		}
+		if free < need {
 			if err := r.enter(0, 1, uringEnterGetEvents); err != nil {
 				return err
 			}
@@ -481,11 +487,17 @@ func (h *ringHandle) submit(ops []op, done func(error)) error {
 		ops[i].Sink = h.id
 	}
 	tag := ops[0].Tag
-	if err := h.tags.register(tag, int32(len(ops)), done); err != nil {
+	var want int64
+	for _, o := range ops {
+		if o.Kind == opWrite {
+			want += int64(len(o.Buf))
+		}
+	}
+	if err := h.tags.register(tag, int32(len(ops)), want, done); err != nil {
 		return err
 	}
 	if err := h.ring.submit(ops); err != nil {
-		h.tags.rollback(tag, int32(len(ops)))
+		h.tags.rollback(tag, int32(len(ops)), want)
 		return err
 	}
 	return nil
@@ -558,9 +570,7 @@ func (w *ringWriter) Write(ctx context.Context, batch []Write, done func(error))
 		ops = append(ops, op{Kind: opWrite, File: b.F, Buf: b.Buf, Off: b.Off, Tag: tag})
 	}
 	if w.durable {
-		for _, f := range w.syncTargets(batch) {
-			ops = append(ops, op{Kind: opFsync, File: f, DataSync: true, Drain: true, Tag: tag})
-		}
+		ops = durableChain(ops, w.syncTargets(batch), tag, w.handle.ring.entries)
 	}
 
 	err := w.handle.submit(ops, func(err error) {
@@ -582,7 +592,28 @@ func (w *ringWriter) Write(ctx context.Context, batch []Write, done func(error))
 	return nil
 }
 
-// Sync waits for outstanding batches, then fsyncs every file the writer owns.
+// durableChain appends the batch's fsyncs and orders them after its writes.
+//
+// The writes and fsyncs form one IOSQE_IO_LINK chain, so each op starts only
+// after the one before it completes, and a failed or short write cancels the
+// rest: the fsync then reports -ECANCELED and the batch fails. Ordering is
+// per batch, never ring-wide, so one queue's fsync does not hold back the
+// writes and fsyncs every other writer on the shared ring submits after it. A
+// batch too large to publish in one enter cannot be chained, and falls back to
+// IOSQE_IO_DRAIN on its fsyncs.
+func durableChain(ops []op, syncs []*os.File, tag, entries uint32) []op {
+	chain := len(ops)+len(syncs) <= int(entries)
+	for _, f := range syncs {
+		ops = append(ops, op{Kind: opFsync, File: f, DataSync: true, Drain: !chain, Tag: tag})
+	}
+	if chain {
+		for i := range ops[:len(ops)-1] {
+			ops[i].Link = true
+		}
+	}
+	return ops
+}
+
 func (w *ringWriter) kind() string { return "ring" }
 
 func (w *ringWriter) Sync() error {
