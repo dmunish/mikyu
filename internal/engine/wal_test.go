@@ -213,6 +213,7 @@ func TestWALWakeTokenLossRace(t *testing.T) {
 	cfg.MaxFlushWait = 5 * time.Second
 	cfg.FlushLinger = 10 * time.Millisecond
 
+	useFixedLinger(t) // the race lives in the fixed linger's sleep
 	synctest.Test(t, func(t *testing.T) {
 		useSyncWriter(t)
 		w := newWAL(seg, cfg, 0, nil)

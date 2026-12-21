@@ -899,6 +899,8 @@ var indexWriteHook func(off, n int)// receives every index write
 
 **Wake-token correctness.** `wake` has buffer 1 and is drained inside `flush()` under lock, preventing producer hangs when `adaptiveFlush` is mid-linger.
 
+**Adaptive linger (experimental, `MIKYU_LINGER=adaptive`).** The default linger sleeps `FlushLinger` whenever a sync batch is under `MaxFlushBytes`. The adaptive one (`linger.go`) treats the in-flight commit as the batching window: it lingers only while the staged batch holds fewer than half the pushes recent batches carried, re-checks on every arrival (`wake`), and stops once the batch fills, the writers fall quiet for twice their average arrival gap, or `FlushLinger` runs out. When every producer is already staged and none can arrive, it flushes at once instead of sleeping the full linger.
+
 **Platform `syncData`:** Darwin uses `F_FULLFSYNC`; Linux uses `Fdatasync`; Windows and other platforms use `File.Sync()` (the iow package owns these; the engine keeps its own copy for segment-level syncs).
 
 ### 6.13 Rolling Segments (updated)

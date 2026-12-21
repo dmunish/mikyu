@@ -153,6 +153,7 @@ type wal struct {
 	pendingBytes   int64
 	flushWait      time.Duration // guarded by mu
 	flushLinger    time.Duration // guarded by mu
+	linger         lingerStats   // guarded by mu; read by the adaptive linger
 
 	// flushBytes is max_flush_bytes, atomic because the async path reads it unlocked.
 	flushBytes atomic.Int64
@@ -244,6 +245,7 @@ func (w *wal) push(rec []byte, pos int64) (seq int64, wake bool, err error) {
 	w.stage.data = append(w.stage.data, rec...)
 	w.stage.pending = append(w.stage.pending, pendingEntry{pos: pos, len: n})
 	w.pendingBytes += n
+	w.linger.arrived(time.Now())
 	w.m.accept(n)
 
 	wake = w.pendingBytes >= w.flushBytes.Load()
@@ -267,6 +269,7 @@ func (w *wal) pushBatch(recs [][]byte, positions []int64) (seq int64, wake bool,
 	w.pendingBytes += total
 	w.pushedBytes += total
 	seq = w.pushedBytes
+	w.linger.arrived(time.Now())
 	w.m.accept(total)
 
 	wake = w.pendingBytes >= w.flushBytes.Load()
@@ -448,7 +451,11 @@ func (w *wal) adaptiveFlush() {
 	}
 
 	if pending < maxBytes && linger > 0 {
-		time.Sleep(linger)
+		if adaptiveLinger {
+			w.lingerAdaptive(linger, maxBytes)
+		} else {
+			time.Sleep(linger)
+		}
 	}
 
 	w.flush()
@@ -469,6 +476,7 @@ func (w *wal) flush() {
 	batch := w.stage
 	w.stage = w.takeStagedLocked(maxBytes)
 	w.pendingBytes = 0
+	w.linger.flushed()
 	w.flushInFlight = true
 
 	// Drain wake signal associated ONLY with the buffers being flushed
