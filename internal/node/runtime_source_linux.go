@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // rssUnitBytes converts getrusage's Maxrss unit (kilobytes on Linux) to bytes.
@@ -30,16 +32,30 @@ var procCache struct {
 
 // readProcessRSS returns the current resident set size in bytes from /proc/self/statm.
 func readProcessRSS() int64 {
-	data, err := os.ReadFile("/proc/self/statm")
+	fd, err := unix.Open("/proc/self/statm", unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return 0
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) < 2 {
+	var buf [128]byte
+	n, err := unix.Read(fd, buf[:])
+	_ = unix.Close(fd)
+	if err != nil || n <= 0 {
 		return 0
 	}
-	pages, err := strconv.ParseInt(fields[1], 10, 64)
-	if err != nil || pages < 0 {
+	// Fields are "size resident shared ...": skip the first, parse the second.
+	data := buf[:n]
+	i := 0
+	for i < len(data) && data[i] != ' ' {
+		i++
+	}
+	i++
+	var pages int64
+	digits := 0
+	for ; i < len(data) && data[i] >= '0' && data[i] <= '9'; i++ {
+		pages = pages*10 + int64(data[i]-'0')
+		digits++
+	}
+	if digits == 0 {
 		return 0
 	}
 	return pages * int64(os.Getpagesize())
