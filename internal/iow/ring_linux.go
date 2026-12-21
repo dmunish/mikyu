@@ -34,7 +34,7 @@ const (
 	uringOpFsyncByte = 3  // IORING_OP_FSYNC
 	uringOpNopByte   = 0  // IORING_OP_NOP
 
-	uringFsyncDataSync  = 1
+	uringFsyncDataSync  = 1 // IORING_FSYNC_DATASYNC, carried in fsync_flags
 	uringEnterGetEvents = 1
 
 	uringMinKernelMajor = 5
@@ -52,7 +52,7 @@ type rawSQE struct {
 	off           uint64
 	addr          uint64
 	length        uint32
-	protocolFlags uint32
+	opFlags       uint32 // the per-opcode flags union: rw_flags, fsync_flags, ...
 	userData      uint64
 	bufIndex      uint16
 	personality   uint16
@@ -297,8 +297,10 @@ func (r *ring) encodeSQE(sqe *rawSQE, o op) {
 	case opFsync:
 		sqe.opcode = uringOpFsyncByte
 		sqe.fd = int32(o.File.Fd())
+		// off and length stay zero so the fsync covers the whole file; the
+		// kernel reads them as a byte range, never as flags.
 		if o.DataSync {
-			sqe.off = uringFsyncDataSync
+			sqe.opFlags = uringFsyncDataSync
 		}
 	case opNop:
 		sqe.opcode = uringOpNopByte
