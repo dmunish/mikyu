@@ -35,6 +35,23 @@ reverted, and what we learned. One line per outcome; commit hashes are traceable
   seconds with p99 > 10 ms to 1/59 (median p99 4.7 → 2.4 ms, worst 55 → 10 ms).
   Together with the off-lock fsync, the overloaded ramp holds ~242k flat and
   service p999 is 7.4 ms (was 747 ms) (`0a5120b`)
+- `iow` fix — the ring's fsync carried `IORING_FSYNC_DATASYNC` in `off`, so
+  the kernel synced a one-byte range and none of the batch: Linux `sync` was
+  not durable, and the whole segment stayed dirty until the seal fsync, which
+  stalled producers ~1 s per 256 MiB roll on Azure (64 MiB: 17/30 seconds
+  with p99 > 200 ms; 1 GiB: 4/32, all at the first roll). After the fix (WSL),
+  the seal fsync is 0.4–1.1 ms (was 60–240 ms) and Dirty stays flat (`52618dc`)
+- Async writeback — `sync_file_range(WRITE)` every 8 MiB of an async segment,
+  off the completion path (Linux only). WSL, async, 60k msg/s open loop,
+  256 MiB segments: Dirty 290 MiB → 31–60 MiB, seal fsync 0.35–1.2 s →
+  12–16 ms, roll under `q.mu` ~120 ms → 8–37 ms, run p99 101/72 ms →
+  7.7/7.5 ms, max 635/180 ms → 227/75 ms. 1 GiB segments: Dirty ~700 → ~32 MiB,
+  p99 mixed (WSL disk noise) (`8a88010`)
+- Ring link chains — a durable batch is one `IOSQE_IO_LINK` chain (writes then
+  fsync) instead of a ring-wide `IOSQE_IO_DRAIN`; short writes now fail the
+  batch. WSL, sync, closed loop, 32 workers, batch 8: 4 queues **2.2x**
+  (6.9k/7.3k → 15.7k/16.6k msgs/s, p50 35 → 14 ms; with the drain 4 queues ran
+  below one), 1 queue flat (13.6k/11.7k vs 12.3k/12.1k, noise) (`aa7251b`)
 
 ## Attempted and reverted
 
@@ -81,6 +98,14 @@ reverted, and what we learned. One line per outcome; commit hashes are traceable
   version wrong and silently declined on nearly every Linux kernel, so tests
   passed while running the pool. Verify the specialization actually engaged
   (check for its subtest) — a passing suite proved nothing here
+- **A durable path needs a durability check, not a throughput one.** The ring's
+  fsync synced nothing for its whole life and only showed up as roll stalls on
+  a cloud VM. Watch `Dirty` in `/proc/meminfo` under `sync`: it must stay
+  near zero between rolls. Every Linux `sync` number before `52618dc` was
+  measured without data fsyncs
+- **The kernel's dirty threshold never fires inside a segment** on a machine
+  with ≥ 16 GiB RAM, so unflushed segment bytes reach the seal intact unless
+  the engine starts writeback itself
 
 ## Where things stand (this machine)
 
@@ -94,9 +119,17 @@ Writer choice, 8 GiB produce, 8 workers, batch 64, 1 KiB records:
 | | async | sync |
 |---|---|---|
 | Windows (this laptop) | overlapped **250k** vs pool 183–193k | pool **63–67k** vs overlapped 53–59k |
-| Linux (WSL2, virtual disk — absolute numbers soft) | ring **121–147k** vs pool 93–113k | ring **25–27k**, p50 13–15ms vs pool 17–21ms |
+| Linux (WSL2, virtual disk — absolute numbers soft) | ring **121–147k** vs pool 93–113k | ring **25–27k**, p50 13–15ms vs pool 17–21ms (ring figure predates `52618dc`, so it skipped data fsyncs; re-measure) |
 
 ## Open items
+
+- **Verify `52618dc`, `8a88010`, `aa7251b` on the Azure VM** (only WSL so far):
+  async 60k msg/s with 256 MiB segments (no p99 > ~50 ms at rolls, Dirty in the
+  tens of MiB); sync closed loop with 4 queues and with 1 queue against
+  `52618dc`; sync open loop for 120 s to see whether slow commits recur every
+  ~30 s (index writeback, unconfirmed: 1 of 21 slow WSL commits lined up)
+- `TestRuntimeSourceNoAllocationSteadyState` (`internal/node`) fails on Linux
+  ("10" is not less than "5"), already at `0614189`
 
 - **Residual roll stalls.** The WAL drain and the sealed segment's truncate
   still run under `q.mu`; they spike to 0.1–0.55 s on a few rolls in a 30 s
