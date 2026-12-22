@@ -1,9 +1,10 @@
-// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), the step-response atlas (0d), and the tuner grid of §6 and §8, whose F and R runs are built from GA's when they start. Analysis reads the run outputs separately.
+// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), the step-response atlas (0d), the load check that picks the grid's disturbed load, and the tuner grid of §6 and §8, whose F and R runs are built from GA's when they start. Analysis reads the run outputs separately.
 //
 //	phase0 plan --campaign experiment/runs/0a --stages 0a
 //	phase0 run  --campaign experiment/runs/0a
 //	phase0 plan --campaign experiment/runs/p0 --stages 0b,0c,cache,0d --capacity-from experiment/runs/0a
-//	phase0 plan --campaign experiment/runs/pilot --stages grid --capacity-from experiment/runs/0a --targets-from experiment/runs/p0
+//	phase0 plan --campaign experiment/runs/cal --stages 0b,load --capacity-from experiment/runs/0a
+//	phase0 plan --campaign experiment/runs/pilot --stages grid --capacity-from experiment/runs/0a --targets-from experiment/runs/cal --disturbed-from experiment/runs/cal
 package main
 
 import (
@@ -45,7 +46,7 @@ func dispatch(args []string) error {
 func planCmd(args []string) error {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	campaign := fs.String("campaign", "", "campaign directory to create")
-	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d; or grid alone")
+	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d, load; or grid alone")
 	capacity := fs.Float64("capacity", 0, "capacity C in messages/s; loads are fractions of it")
 	capacityFrom := fs.String("capacity-from", "", "take C as the median throughput of a finished 0a campaign")
 	o := planOptions{}
@@ -60,7 +61,9 @@ func planCmd(args []string) error {
 	fs.IntVar(&o.CacheReps, "cache-reps", 3, "repetitions per max_cache size")
 	fs.IntVar(&o.AtlasReps, "atlas-reps", 3, "0d repetitions per transition and load")
 	fs.DurationVar(&o.LandscapeWin, "landscape-window", 20*time.Second, "0c and cache run length: 20s screens, 30s confirms (EXPERIMENT.md §5)")
-	fs.DurationVar(&o.Warmup, "warmup", 5*time.Second, "seconds analysis discards at the start of each 0c and cache run; recorded in the manifest")
+	fs.IntVar(&o.LoadReps, "load-reps", 2, "load check: repetitions per load and setting")
+	fs.DurationVar(&o.LoadWin, "load-window", time.Minute, "load check: run length")
+	fs.DurationVar(&o.Warmup, "warmup", 5*time.Second, "seconds analysis discards at the start of each 0c, cache and load run; recorded in the manifest")
 	cells := fs.String("cells", "", "0c confirmation: only these load/wait/bytes cells, comma-separated, e.g. 0.5/10ms/64K,0.9/10ms/256K")
 	axes := fs.String("atlas-axes", "", "0d: only these transition axes, comma-separated (wait-far, bytes-far, diag-up, diag-cross, segment-age, wait-near, bytes-near); empty is all")
 	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
@@ -69,6 +72,7 @@ func planCmd(args []string) error {
 	timeline := fs.String("timeline", "60s,120s,60s", "grid: baseline, disturbed and recovery lengths")
 	fs.IntVar(&o.Grid.Reps, "grid-reps", 2, "grid: repetition blocks")
 	fs.Float64Var(&o.Grid.Disturbed, "disturbed-load", 0.9, "grid: load during the step, and at the top of the ramp, as a fraction of capacity")
+	disturbedFrom := fs.String("disturbed-from", "", "grid: take the disturbed load from this campaign's finished load check, instead of --disturbed-load; no fitting load is an error")
 	targetsFrom := fs.String("targets-from", "", "grid: take GA's objective and commit target from this campaign's finished 0b runs of S")
 	objective := fs.Duration("objective", 0, "grid: GA's latency objective, instead of --targets-from")
 	commitTarget := fs.Float64("commit-target", 0, "grid: GA's commits per second target, instead of --targets-from")
@@ -86,6 +90,23 @@ func planCmd(args []string) error {
 			return err
 		}
 		o.Grid.Targets = t
+	}
+	if *disturbedFrom != "" {
+		set := false
+		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "disturbed-load" })
+		if set {
+			return errors.New("--disturbed-from and --disturbed-load exclude each other")
+		}
+		if o.Grid.Targets.Objective <= 0 {
+			return errors.New("--disturbed-from judges loads by the objective; add --targets-from or --objective")
+		}
+		load, report, err := pickLoad(*disturbedFrom, time.Duration(o.Grid.Targets.Objective))
+		fmt.Print(report)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("disturbed load: %g·C\n", load)
+		o.Grid.Disturbed = load
 	}
 	spans := splitList(*timeline)
 	if len(spans) != len(o.Grid.Timeline) {

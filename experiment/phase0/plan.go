@@ -15,7 +15,7 @@ import (
 // run is one bench invocation of a campaign, fully resolved so the manifest alone reproduces it.
 type run struct {
 	ID       string   `json:"id"`
-	Stage    string   `json:"stage"` // 0a, 0b, 0c, cache, 0d, grid
+	Stage    string   `json:"stage"` // 0a, 0b, 0c, cache, 0d, load, grid
 	Arm      string   `json:"arm,omitempty"`
 	Mode     string   `json:"mode"` // produce or mix
 	Load     float64  `json:"load"` // fraction of capacity; 0 is closed loop
@@ -51,6 +51,8 @@ type manifest struct {
 	Capacity float64   `json:"capacity,omitempty"` // messages/s that loads are fractions of
 	Stages   []string  `json:"stages"`
 	Runs     []run     `json:"runs"`
+
+	Disturbed float64 `json:"disturbed_load,omitempty"` // grid: the load of the step, as a fraction of capacity
 }
 
 // duration is a time.Duration that reads and writes as Go duration text.
@@ -87,6 +89,8 @@ type planOptions struct {
 	Warmup        time.Duration // discarded by analysis at the start of every run
 	Cells         []string      // 0c confirmation: only these load/wait/bytes cells, e.g. 0.5/10ms/64K
 	AtlasAxes     []string      // 0d: only these transition axes; empty is all
+	LoadReps      int           // load check: repetitions per load and setting
+	LoadWin       time.Duration // load check: run length
 	Grid          gridOptions
 }
 
@@ -167,6 +171,7 @@ func buildPlan(o planOptions) (manifest, error) {
 			return m, fmt.Errorf("stage grid needs the capacity from 0a (--capacity or --capacity-from)")
 		}
 		var err error
+		m.Disturbed = o.Grid.Disturbed
 		m.Runs, err = buildGrid(base, o)
 		return m, err
 	}
@@ -225,6 +230,8 @@ func buildPlan(o planOptions) (manifest, error) {
 					m.Runs = append(m.Runs, r)
 				}
 			}
+		case "load":
+			m.Runs = append(m.Runs, loadRuns(base, o)...)
 		case "0d":
 			for _, load := range atlasLoads {
 				for _, tr := range atlasTransitions() {
@@ -237,7 +244,7 @@ func buildPlan(o planOptions) (manifest, error) {
 				}
 			}
 		default:
-			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d, grid)", stage)
+			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d, load, grid)", stage)
 		}
 	}
 	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x9e3779b97f4a7c15))
