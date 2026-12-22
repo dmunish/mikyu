@@ -1,0 +1,52 @@
+# The benchmark VM
+
+Every run that feeds a claim runs on one Azure VM (EXPERIMENT.md §9).
+
+| | |
+|---|---|
+| Size | `Standard_D4ds_v4`: 4 vCPU (2 cores, Xeon Platinum 8370C), 15 GiB RAM |
+| Data disk | the VM's local 147 GB temp disk, ext4, mounted at `/mnt` |
+| System | Ubuntu 24.04, kernel 7.0.0-azure |
+| Region | koreacentral |
+| Cost | about $0.28 per hour running; about $10 per month for the disk and IP while deallocated |
+
+Any Linux machine with a local SSD works, but its numbers stand alone: recalibrate and don't mix them with these.
+
+## Set up once
+
+Needs the Azure CLI, signed in (`az login`), and Bash. **`create.sh` starts billing.**
+
+```bash
+cp experiment/vm/vm.env.example experiment/vm/vm.env   # then fill it in
+bash experiment/vm/create.sh
+```
+
+It creates the VM with no inbound ports open, a private storage container for results, and a role that lets the VM upload results and stop itself, nothing more.
+
+## Run a campaign
+
+Push the code first: the VM checks out the branch or commit from GitHub.
+
+```bash
+bash experiment/vm/launch.sh tune 'experiment/bin/phase0 plan --campaign experiment/runs/cal-0a --stages 0a && experiment/bin/phase0 run --campaign experiment/runs/cal-0a --data-root /mnt/mikyu'
+```
+
+This starts the VM and runs the command detached, so your machine can disconnect. `campaign.sh` uploads the results every 30 minutes and at the end, then deallocates the VM, whether the command succeeded or failed.
+
+Keep a calibration and the runs that depend on it in **one** command. Each start may land on a different physical host, and the temp disk is wiped.
+
+Check on it, and fetch the results:
+
+```bash
+az vm get-instance-view -g mikyu-tune -n mikyu-vm --query "instanceView.statuses[1].displayStatus" -o tsv
+az storage blob list --account-name <storage> -c results --auth-mode key --query "[].name" -o tsv
+az storage blob download --account-name <storage> -c results --auth-mode key -n <name>.tgz -f <name>.tgz
+```
+
+## Costs to watch
+
+- **Check that the status is `VM deallocated` after every campaign.** A VM that is only "stopped" still bills. To stop it by hand: `az vm deallocate -g mikyu-tune -n mikyu-vm`.
+- **A daily shutdown at 22:00 UTC is the backstop.** It also kills a campaign that is still running, so start long grids just after it.
+- If `launch.sh` prints an error, the campaign may not have started, and nothing will stop the VM for you.
+
+These scripts are a parameterized version of the ones that ran Phase 0, and have not been run in this form. Try them first with a short command such as the 0a one above (about 4 minutes of runs).

@@ -10,3 +10,5 @@ skills-lock.json
 /experiment/bin/
 /experiment/data/
 /experiment/runs/*/*/
+/experiment/vm/vm.env
+__pycache__/
