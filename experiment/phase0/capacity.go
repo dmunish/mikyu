@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"path/filepath"
-	"slices"
 
 	"github.com/dmunish/mikyu/internal/bench/result"
 )
@@ -32,10 +31,5 @@ func readCapacity(dir string) (float64, error) {
 	if len(reps) == 0 {
 		return 0, errors.New("no completed 0a runs to take the capacity from")
 	}
-	slices.Sort(reps)
-	mid := len(reps) / 2
-	if len(reps)%2 == 1 {
-		return reps[mid], nil
-	}
-	return (reps[mid-1] + reps[mid]) / 2, nil
+	return median(reps), nil
 }

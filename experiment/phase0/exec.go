@@ -78,8 +78,21 @@ func executeCampaign(ctx context.Context, o execOptions) error {
 	return nil
 }
 
-// complete reports whether dir holds a bench envelope marked complete.
+// complete reports whether dir holds a finished run: a complete bench envelope, and no failed tuner beside it.
 func complete(dir string) bool {
+	if !benchComplete(dir) {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "driver.json"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	var rec record
+	return json.Unmarshal(b, &rec) == nil && rec.TunerError == ""
+}
+
+// benchComplete reports whether dir holds a bench envelope marked complete.
+func benchComplete(dir string) bool {
 	benchDir, ok := benchRun(dir)
 	if !ok {
 		return false
@@ -102,6 +115,14 @@ func benchRun(dir string) (string, bool) {
 
 // executeRun starts a daemon on a fresh data directory, an optional tuner beside it, and the bench against it over remote access.
 func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
+	r, err := resolve(o.Campaign, r)
+	if err != nil && o.DryRun {
+		o.Log("  %v", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	dataDir := filepath.Join(o.DataRoot, r.ID)
 	port, err := freePort()
 	if err != nil {
@@ -167,11 +188,10 @@ func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
 	if tuner != nil {
 		if err := tuner.waitOrKill(10 * time.Second); err != nil {
 			rec.TunerError = err.Error()
-			o.Log("  tuner: %v", err)
 		}
 	}
 	rec.EndedAt = time.Now().UTC()
-	rec.BenchComplete = complete(dir)
+	rec.BenchComplete = benchComplete(dir)
 	if benchErr != nil {
 		rec.BenchError = benchErr.Error()
 	}
@@ -183,6 +203,9 @@ func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
 	}
 	if !rec.BenchComplete {
 		return errors.New("bench exited without a complete result")
+	}
+	if rec.TunerError != "" {
+		return fmt.Errorf("tuner: %s", rec.TunerError)
 	}
 	return nil
 }
@@ -224,11 +247,18 @@ func benchArgs(r run, target, out string) []string {
 
 // tunerArgs runs the tuner for the bench's measured window plus slack; the daemon stopping ends it sooner. The bench names its own run directory, so the series path is a glob.
 func tunerArgs(r run, target, dir string) []string {
-	return []string{
+	args := []string{
 		"--target", target, "--policy", r.Tuner,
 		"--series", filepath.Join(dir, "bench", "*", "series.csv"), "--out", filepath.Join(dir, "tuner.csv"),
 		"--duration", goDur(time.Duration(r.Duration) + 2*time.Minute),
 	}
+	if r.Targets != nil {
+		args = append(args,
+			"--objective", goDur(time.Duration(r.Targets.Objective)),
+			"--commit-target", strconv.FormatFloat(r.Targets.Commits, 'f', 3, 64),
+			"--seed", strconv.FormatUint(r.TunerSeed, 10))
+	}
+	return args
 }
 
 // goDur renders d as ASCII Go duration text, so no µ reaches a command line.

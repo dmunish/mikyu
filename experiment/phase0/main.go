@@ -1,8 +1,9 @@
-// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), and the step-response atlas (0d). Analysis reads the run outputs separately.
+// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), the step-response atlas (0d), and the tuner grid of §6 and §8, whose F and R runs are built from GA's when they start. Analysis reads the run outputs separately.
 //
 //	phase0 plan --campaign experiment/runs/0a --stages 0a
 //	phase0 run  --campaign experiment/runs/0a
 //	phase0 plan --campaign experiment/runs/p0 --stages 0b,0c,cache,0d --capacity-from experiment/runs/0a
+//	phase0 plan --campaign experiment/runs/pilot --stages grid --capacity-from experiment/runs/0a --targets-from experiment/runs/p0
 package main
 
 import (
@@ -44,7 +45,7 @@ func dispatch(args []string) error {
 func planCmd(args []string) error {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	campaign := fs.String("campaign", "", "campaign directory to create")
-	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d")
+	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d; or grid alone")
 	capacity := fs.Float64("capacity", 0, "capacity C in messages/s; loads are fractions of it")
 	capacityFrom := fs.String("capacity-from", "", "take C as the median throughput of a finished 0a campaign")
 	o := planOptions{}
@@ -63,11 +64,39 @@ func planCmd(args []string) error {
 	cells := fs.String("cells", "", "0c confirmation: only these load/wait/bytes cells, comma-separated, e.g. 0.5/10ms/64K,0.9/10ms/256K")
 	axes := fs.String("atlas-axes", "", "0d: only these transition axes, comma-separated (wait-far, bytes-far, diag-up, diag-cross, segment-age, wait-near, bytes-near); empty is all")
 	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
+	arms := fs.String("arms", "S,GA,F,R", "grid: comma-separated arms (S, N, GA, F, R)")
+	conditions := fs.String("conditions", "step", "grid: comma-separated conditions (steady, step, ramp)")
+	timeline := fs.String("timeline", "60s,120s,60s", "grid: baseline, disturbed and recovery lengths")
+	fs.IntVar(&o.Grid.Reps, "grid-reps", 2, "grid: repetition blocks")
+	fs.Float64Var(&o.Grid.Disturbed, "disturbed-load", 0.9, "grid: load during the step, and at the top of the ramp, as a fraction of capacity")
+	targetsFrom := fs.String("targets-from", "", "grid: take GA's objective and commit target from this campaign's finished 0b runs of S")
+	objective := fs.Duration("objective", 0, "grid: GA's latency objective, instead of --targets-from")
+	commitTarget := fs.Float64("commit-target", 0, "grid: GA's commits per second target, instead of --targets-from")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *campaign == "" {
 		return errors.New("--campaign is required")
+	}
+	o.Grid.Arms, o.Grid.Conditions = splitList(*arms), splitList(*conditions)
+	o.Grid.Targets = targets{Objective: duration(*objective), Commits: *commitTarget}
+	if *targetsFrom != "" {
+		t, err := readTargets(*targetsFrom)
+		if err != nil {
+			return err
+		}
+		o.Grid.Targets = t
+	}
+	spans := splitList(*timeline)
+	if len(spans) != len(o.Grid.Timeline) {
+		return errors.New("--timeline takes three lengths: baseline, disturbed, recovery")
+	}
+	for i, s := range spans {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("--timeline: %q is not a positive length", s)
+		}
+		o.Grid.Timeline[i] = d
 	}
 	o.Stages = splitList(*stages)
 	o.Cells, o.AtlasAxes = splitList(*cells), splitList(*axes)

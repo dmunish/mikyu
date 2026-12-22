@@ -15,7 +15,7 @@ import (
 // run is one bench invocation of a campaign, fully resolved so the manifest alone reproduces it.
 type run struct {
 	ID       string   `json:"id"`
-	Stage    string   `json:"stage"` // 0a, 0b, 0c, cache, 0d
+	Stage    string   `json:"stage"` // 0a, 0b, 0c, cache, 0d, grid
 	Arm      string   `json:"arm,omitempty"`
 	Mode     string   `json:"mode"` // produce or mix
 	Load     float64  `json:"load"` // fraction of capacity; 0 is closed loop
@@ -32,9 +32,16 @@ type run struct {
 	SwitchAt duration `json:"switch_at,omitempty"` // 0d: when the schedule moves a to b
 	From     string   `json:"from,omitempty"`      // 0d: the transition's endpoints, for pairing a→b with b→a
 	To       string   `json:"to,omitempty"`
-	Tuner    string   `json:"tuner,omitempty"` // tuner policy run beside the bench; empty runs none
+	Tuner    string   `json:"tuner,omitempty"`  // tuner policy run beside the bench; empty runs none
 	Warmup   duration `json:"warmup,omitempty"` // seconds at the start of the measure window that analysis discards
 	Rep      int      `json:"rep"`
+
+	Condition string   `json:"condition,omitempty"`  // grid: steady, step or ramp
+	DisturbAt duration `json:"disturb_at,omitempty"` // grid: the disturbed window
+	RecoverAt duration `json:"recover_at,omitempty"`
+	Source    string   `json:"source,omitempty"`  // grid: the GA run that F or R is built from; its real setting or schedule is in driver.json's bench_args
+	Targets   *targets `json:"targets,omitempty"` // grid: what GA's fitness aims at
+	TunerSeed uint64   `json:"tuner_seed,omitempty"`
 }
 
 // manifest is a campaign: its runs in execution order and how they were drawn.
@@ -80,6 +87,7 @@ type planOptions struct {
 	Warmup        time.Duration // discarded by analysis at the start of every run
 	Cells         []string      // 0c confirmation: only these load/wait/bytes cells, e.g. 0.5/10ms/64K
 	AtlasAxes     []string      // 0d: only these transition axes; empty is all
+	Grid          gridOptions
 }
 
 // static is arm S: the bench defaults EXPERIMENT.md §6 names.
@@ -90,16 +98,16 @@ var static = struct {
 
 // Landscape axes, EXPERIMENT.md §5 0c, and the coarse first pass.
 var (
-	landscapeWaits  = []time.Duration{200 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond}
-	landscapeBytes  = []int64{16 << 10, 64 << 10, 256 << 10, 4 << 20}
-	landscapeLoads  = []float64{0.1, 0.25, 0.5, 0.75, 0.9}
-	coarseWaits     = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 10 * time.Millisecond, 50 * time.Millisecond}
-	coarseLoads     = []float64{0.25, 0.5, 0.9}
-	cacheSizes      = []int64{32 << 20, 128 << 20, 512 << 20} // 32 MiB is the smallest max_cache the spec accepts here
-	atlasLoads      = []float64{0.5, 0.9}
-	atlasHold       = 30 * time.Second
-	capacityWindow  = time.Minute
-	noiseWindow     = 2 * time.Minute
+	landscapeWaits = []time.Duration{200 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond}
+	landscapeBytes = []int64{16 << 10, 64 << 10, 256 << 10, 4 << 20}
+	landscapeLoads = []float64{0.1, 0.25, 0.5, 0.75, 0.9}
+	coarseWaits    = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 10 * time.Millisecond, 50 * time.Millisecond}
+	coarseLoads    = []float64{0.25, 0.5, 0.9}
+	cacheSizes     = []int64{32 << 20, 128 << 20, 512 << 20} // 32 MiB is the smallest max_cache the spec accepts here
+	atlasLoads     = []float64{0.5, 0.9}
+	atlasHold      = 30 * time.Second
+	capacityWindow = time.Minute
+	noiseWindow    = 2 * time.Minute
 )
 
 // cellKey names a 0c cell as load/wait/bytes, the form --cells takes.
@@ -151,6 +159,17 @@ func atlasTransitions() []transition {
 func buildPlan(o planOptions) (manifest, error) {
 	m := manifest{Created: time.Now().UTC(), Seed: o.Seed, Capacity: o.Capacity, Stages: o.Stages}
 	base := run{Mode: "produce", Workers: o.Workers, Batch: o.Batch, MsgSize: o.MsgSize, Wait: duration(static.Wait), Bytes: static.Bytes}
+	if slices.Contains(o.Stages, "grid") {
+		if len(o.Stages) > 1 {
+			return m, fmt.Errorf("stage grid runs in blocks and cannot share a campaign with other stages")
+		}
+		if o.Capacity <= 0 {
+			return m, fmt.Errorf("stage grid needs the capacity from 0a (--capacity or --capacity-from)")
+		}
+		var err error
+		m.Runs, err = buildGrid(base, o)
+		return m, err
+	}
 	for _, stage := range o.Stages {
 		if stage != "0a" && o.Capacity <= 0 {
 			return m, fmt.Errorf("stage %s needs the capacity from 0a (--capacity or --capacity-from)", stage)
@@ -218,7 +237,7 @@ func buildPlan(o planOptions) (manifest, error) {
 				}
 			}
 		default:
-			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d)", stage)
+			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d, grid)", stage)
 		}
 	}
 	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x9e3779b97f4a7c15))
