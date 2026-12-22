@@ -281,7 +281,7 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 
 ### 7.3 Trigger (GT, LT)
 
-- **Baseline:** the median interval p99 over the last 60 s spent in Hold. It is frozen while adapting, so a lasting degradation cannot become the new normal. The window expires, as BBR's filter does [5], but it is a median and not a minimum: a minimum sits below ordinary noise, so a steady system would look violated most of the time.
+- **Baseline:** the median interval p99 over the last 60 s spent in Hold, once there are 5 intervals. It is frozen while adapting, so a lasting degradation cannot become the new normal. The window expires, as BBR's filter does [5], but it is a median and not a minimum: a minimum sits below ordinary noise, so a steady system would look violated most of the time.
 - **Violation:** any of
   - signal > objective (§9);
   - signal > baseline × (1 + δ);

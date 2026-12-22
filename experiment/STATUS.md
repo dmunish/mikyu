@@ -6,17 +6,16 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 |---|---|
 | Phase 0: capacity, noise floor, coarse landscape, step-response atlas | Done. Decision: **go** |
 | Phase 0: `max_cache` row | 6 of 9 runs done, not analysed; the smallest size needs a rerun |
-| Null tuner (arm N) | Works, but on the old signal (see Known gaps) |
+| Null tuner (arm N) | Works on the client signal and rolling-median baseline; checked in one short laptop run |
 | Tuners GA, GT, LA, LT; arms F, R, O | Not started |
 | Pilot, main grid, figures, email to the authors | Not started |
 
 ## Next steps
 
-1. **Switch the tuner to the client signal** (§7): read p99 and delivered rate from the bench's `series.csv`, and replace the sliding minimum with the rolling-median baseline (§7.3). `phase0` must pass the tuner the path of the running bench's `series.csv`.
-2. **Build the policies**: PSO (GA, GT), then the hill-climb (LA, LT). They implement the `policy` interface in `tuner/policy.go`. Check them with short runs on any machine.
-3. **Extend the driver to the grid**: the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
-4. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
-5. **Minimum grid** (§10, about 4 h), then the figures and the email.
+1. **Build the policies**: the trigger (§7.3), PSO (GA, GT), then the hill-climb (LA, LT). They implement the `policy` interface in `tuner/policy.go`; returning `stateAdapt` freezes the baseline. Check them with short runs on any machine.
+2. **Extend the driver to the grid**: the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
+3. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
+4. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
 ## Findings so far
 
@@ -46,7 +45,7 @@ The first two are near-ties with their neighbours, so the real change is between
 
 ## Known gaps
 
-- **The tuner code predates the current design.** It decides nothing yet, but its `signal_p99_ns` is broker latency and its `floor_ns` is a sliding minimum.
+- **The `tuner.csv` files of the finished campaigns predate the client signal.** Their `p99_ns` and `signal_p99_ns` are broker latency; new files put that in `broker_p99_ns`.
 - **The trigger thresholds were chosen and scored on the same data** (§7.3). The pilot is their first real test.
 - **The load step may be too weak on a fast host**: there the default at 0.9·C missed the objective by only 0.1 ms.
 - **The `max_cache` runs at 16 MiB failed**, because the spec requires at least 32 MiB. The driver now plans 32 MiB.

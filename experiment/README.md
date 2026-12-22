@@ -7,7 +7,7 @@ Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). Ne
 - **`results/`**: every finished run, compressed, and `summary.csv` with one row per run.
 - **`analysis/`**: Python scripts behind the numbers in the plan and STATUS.md.
 
-- **`tuner/`**: the online tuner of §7. It dials a running daemon, reads a latency signal every control interval, decides, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. The code still reads the broker's `append_duration`; moving it to the client signal of §7 is the first open task. It writes `tuner.csv` (§7.4). Today it has one policy, `null` (arm N: it observes and never changes anything). The search tuners GA, GT, LA and LT plug into the same `policy` interface.
+- **`tuner/`**: the online tuner of §7. It dials a running daemon, follows the bench's `series.csv` (`--series`) for corrected client latency and delivered share, decides every control interval, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. It writes `tuner.csv` (§7.4). Today it has one policy, `null` (arm N: it observes and never changes anything). The search tuners GA, GT, LA and LT plug into the same `policy` interface.
 - **`phase0/`**: plans and runs the calibration campaign of §5. Analysis is done separately, in Python, from the files each run leaves.
 
 ## Build
