@@ -8,14 +8,15 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Phase 0: `max_cache` row | 6 of 9 runs done, not analysed; the smallest size needs a rerun |
 | Null tuner (arm N) | Works on the client signal and rolling-median baseline; checked in one short laptop run |
 | Tuner GA (PSO) and the trigger | Built; the trigger replayed on Phase 0, GA checked in one short laptop run |
-| Tuners GT, LA, LT; arms F, R, O | Not started |
+| Driver for the grid: arms S, N, GA, F, R; conditions steady, step, ramp | Built; checked in one tiny laptop pilot |
+| Tuners GT, LA, LT; arm O; the noise condition; analysis of grid runs | Not started |
 | Pilot, main grid, figures, email to the authors | Not started |
 
 ## Next steps
 
-1. **Extend the driver for the pilot and the grid**: pass GA its `--objective` and `--commit-target`, which come from that session's S runs at 0.5·C; the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
-2. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
-3. **Build GT, LA and LT** (§7.1–7.3). They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
+1. **Write the pilot's analysis**: jitter (§9) per arm, whether S misses the objective under load, and the decomposition without E.
+2. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
+3. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
 4. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
 ## Findings so far
@@ -53,6 +54,6 @@ The first two are near-ties with their neighbours, so the real change is between
 
 ## Side result: adaptive linger
 
-A prototype replaced the fixed `max_flush_wait / 8` sleep with a wait that ends as soon as writers stop arriving. Against the fixed linger (24 cells each, one run per cell), it removed the cliff and held p99 at 1.7 to 2.4 ms, but did about 4 times the commits of 10 ms / 256 KiB at 0.5·C and used about 70 % more broker CPU. In effect it never waits, so the knobs stop trading latency for cost. One run also had an unexplained stall (p99 1.46 s).
+A prototype (branch `linger`) replaced the fixed `max_flush_wait / 8` sleep with a wait that ends as soon as writers stop arriving. Against the fixed linger (24 cells each, one run per cell), it removed the cliff and held p99 at 1.7 to 2.4 ms, but did about 4 times the commits of 10 ms / 256 KiB at 0.5·C and used about 70 % more broker CPU. In effect it never waits, so the knobs stop trading latency for cost. One run also had an unexplained stall (p99 1.46 s).
 
 It is not part of this experiment and its code is not on this branch. The untested follow-up is to keep `max_flush_wait` as the limit, and stop waiting once every append in flight is already staged.
