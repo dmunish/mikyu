@@ -58,6 +58,10 @@ func planCmd(args []string) error {
 	fs.IntVar(&o.LandscapeReps, "landscape-reps", 1, "0c repetitions per setting")
 	fs.IntVar(&o.CacheReps, "cache-reps", 3, "repetitions per max_cache size")
 	fs.IntVar(&o.AtlasReps, "atlas-reps", 3, "0d repetitions per transition and load")
+	fs.DurationVar(&o.LandscapeWin, "landscape-window", 20*time.Second, "0c and cache run length: 20s screens, 30s confirms (EXPERIMENT.md §5)")
+	fs.DurationVar(&o.Warmup, "warmup", 5*time.Second, "seconds analysis discards at the start of each 0c and cache run; recorded in the manifest")
+	cells := fs.String("cells", "", "0c confirmation: only these load/wait/bytes cells, comma-separated, e.g. 0.5/10ms/64K,0.9/10ms/256K")
+	axes := fs.String("atlas-axes", "", "0d: only these transition axes, comma-separated (wait-far, bytes-far, diag-up, diag-cross, segment-age, wait-near, bytes-near); empty is all")
 	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -66,6 +70,7 @@ func planCmd(args []string) error {
 		return errors.New("--campaign is required")
 	}
 	o.Stages = splitList(*stages)
+	o.Cells, o.AtlasAxes = splitList(*cells), splitList(*axes)
 	o.Capacity = *capacity
 	if *capacityFrom != "" {
 		c, err := readCapacity(*capacityFrom)

@@ -19,6 +19,7 @@ func fullPlan() planOptions {
 		Stages: []string{"0b", "0c", "cache", "0d"}, Capacity: 10_000, Seed: 1,
 		Workers: 32, Batch: 8, MsgSize: 1024,
 		CapacityReps: 3, NoiseReps: 10, NullReps: 5, LandscapeReps: 1, CacheReps: 3, AtlasReps: 3,
+		LandscapeWin: time.Minute,
 	}
 }
 
@@ -154,4 +155,23 @@ func TestCapacityIsMedianOfCompleted0aRuns(t *testing.T) {
 
 	_, err = readCapacity(t.TempDir())
 	require.Error(t, err)
+}
+
+func TestPlanConfirmsOnlyNamedCellsAndAxes(t *testing.T) {
+	o := fullPlan()
+	o.Stages, o.LandscapeWin, o.Warmup, o.LandscapeReps = []string{"0c", "0d"}, 30*time.Second, 5*time.Second, 3
+	o.Cells = []string{"0.5/10ms/64K", "0.9/50ms/4096K"}
+	o.AtlasAxes = []string{"wait-far"}
+	m, err := buildPlan(o)
+	require.NoError(t, err)
+	count := map[string]int{}
+	for _, r := range m.Runs {
+		count[r.Stage]++
+		if r.Stage == "0c" {
+			require.Equal(t, 30*time.Second, time.Duration(r.Duration))
+			require.Equal(t, 5*time.Second, time.Duration(r.Warmup))
+		}
+	}
+	require.Equal(t, 6, count["0c"], "2 cells × 3 reps")
+	require.Equal(t, 12, count["0d"], "wait-far both ways × 2 loads × 3 reps")
 }

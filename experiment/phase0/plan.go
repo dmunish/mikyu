@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,6 +33,7 @@ type run struct {
 	From     string   `json:"from,omitempty"`      // 0d: the transition's endpoints, for pairing a→b with b→a
 	To       string   `json:"to,omitempty"`
 	Tuner    string   `json:"tuner,omitempty"` // tuner policy run beside the bench; empty runs none
+	Warmup   duration `json:"warmup,omitempty"` // seconds at the start of the measure window that analysis discards
 	Rep      int      `json:"rep"`
 }
 
@@ -74,6 +76,10 @@ type planOptions struct {
 	AtlasReps     int
 	CacheReps     int
 	Coarse        bool
+	LandscapeWin  time.Duration // 0c and cache run length
+	Warmup        time.Duration // discarded by analysis at the start of every run
+	Cells         []string      // 0c confirmation: only these load/wait/bytes cells, e.g. 0.5/10ms/64K
+	AtlasAxes     []string      // 0d: only these transition axes; empty is all
 }
 
 // static is arm S: the bench defaults EXPERIMENT.md §6 names.
@@ -89,13 +95,17 @@ var (
 	landscapeLoads  = []float64{0.1, 0.25, 0.5, 0.75, 0.9}
 	coarseWaits     = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 10 * time.Millisecond, 50 * time.Millisecond}
 	coarseLoads     = []float64{0.25, 0.5, 0.9}
-	cacheSizes      = []int64{16 << 20, 128 << 20, 512 << 20}
+	cacheSizes      = []int64{32 << 20, 128 << 20, 512 << 20} // 32 MiB is the smallest max_cache the spec accepts here
 	atlasLoads      = []float64{0.5, 0.9}
 	atlasHold       = 30 * time.Second
 	capacityWindow  = time.Minute
 	noiseWindow     = 2 * time.Minute
-	landscapeWindow = time.Minute
 )
+
+// cellKey names a 0c cell as load/wait/bytes, the form --cells takes.
+func cellKey(load float64, w time.Duration, b int64) string {
+	return fmt.Sprintf("%g/%s/%s", load, w, kib(b))
+}
 
 // point is one flush setting, the unit the atlas moves between.
 type point struct {
@@ -165,12 +175,19 @@ func buildPlan(o planOptions) (manifest, error) {
 			if o.Coarse {
 				waits, loads = coarseWaits, coarseLoads
 			}
+			if len(o.Cells) > 0 {
+				waits, loads = landscapeWaits, landscapeLoads
+			}
 			for _, load := range loads {
 				for _, w := range waits {
 					for _, b := range landscapeBytes {
+						if len(o.Cells) > 0 && !slices.Contains(o.Cells, cellKey(load, w, b)) {
+							continue
+						}
 						for rep := 1; rep <= o.LandscapeReps; rep++ {
 							r := base
-							r.Stage, r.Load, r.Rate, r.Duration, r.Rep = "0c", load, rateFor(load, o.Capacity), duration(landscapeWindow), rep
+							r.Stage, r.Load, r.Rate, r.Duration, r.Rep = "0c", load, rateFor(load, o.Capacity), duration(o.LandscapeWin), rep
+							r.Warmup = duration(o.Warmup)
 							r.Wait, r.Bytes = duration(w), b
 							r.ID = fmt.Sprintf("0c-l%03d-w%s-b%s-r%02d", pct(load), slug(w.String()), kib(b), rep)
 							m.Runs = append(m.Runs, r)
@@ -182,7 +199,8 @@ func buildPlan(o planOptions) (manifest, error) {
 			for _, size := range cacheSizes {
 				for rep := 1; rep <= o.CacheReps; rep++ {
 					r := base
-					r.Stage, r.Mode, r.Load, r.Rate, r.Duration, r.Rep = "cache", "mix", 0.5, rateFor(0.5, o.Capacity), duration(landscapeWindow), rep
+					r.Stage, r.Mode, r.Load, r.Rate, r.Duration, r.Rep = "cache", "mix", 0.5, rateFor(0.5, o.Capacity), duration(o.LandscapeWin), rep
+					r.Warmup = duration(o.Warmup)
 					r.Cache = size
 					r.ID = fmt.Sprintf("cache-l050-c%s-r%02d", kib(size), rep)
 					m.Runs = append(m.Runs, r)
@@ -191,6 +209,9 @@ func buildPlan(o planOptions) (manifest, error) {
 		case "0d":
 			for _, load := range atlasLoads {
 				for _, tr := range atlasTransitions() {
+					if len(o.AtlasAxes) > 0 && !slices.Contains(o.AtlasAxes, tr.Axis) {
+						continue
+					}
 					for rep := 1; rep <= o.AtlasReps; rep++ {
 						m.Runs = append(m.Runs, atlasRun(base, tr, load, o.Capacity, rep))
 					}
