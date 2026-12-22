@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -78,10 +79,13 @@ const stateAdapt = "adapt"
 
 // decision is what a policy asks the loop to do; Apply false holds the current setting.
 type decision struct {
-	Apply  bool
-	Next   setting
-	State  string // the policy's own state label, hold or stateAdapt
-	Reason string // one word on why, for the CSV
+	Apply   bool
+	Next    setting
+	State   string  // the policy's own state label, e.g. hold or stateAdapt
+	Reason  string  // one word on why, for the CSV
+	Scored  bool    // Fitness holds the score of the setting this interval measured
+	Fitness float64 // lower is better
+	Best    setting // the best setting found so far; zero when the policy keeps none
 }
 
 // policy decides one control interval at a time; implementations hold their own state.
@@ -97,12 +101,25 @@ func (nullPolicy) Name() string { return "null" }
 
 func (nullPolicy) Decide(observation) decision { return decision{State: "observe", Reason: "null"} }
 
-// newPolicy resolves a policy name; the search tuners (GA, GT, LA, LT) arrive in later commits.
-func newPolicy(name string) (policy, error) {
+// policyOptions is what the policies need beyond their observations.
+type policyOptions struct {
+	Targets  targets
+	Settle   int    // whole intervals discarded after a change, before the one that is scored
+	Seed     uint64 // seed of a policy's random draws
+	Remember int    // evaluations each PSO particle remembers; 0 remembers all
+}
+
+// newPolicy resolves a policy name; GT, LA and LT are not built yet.
+func newPolicy(name string, o policyOptions) (policy, error) {
 	switch name {
 	case "null":
 		return nullPolicy{}, nil
+	case "ga":
+		if o.Targets.Latency <= 0 || o.Targets.Commits <= 0 {
+			return nil, errors.New("policy ga needs --objective and --commit-target")
+		}
+		return &psoPolicy{space: defaultSpace, targets: o.Targets, swarm: newSwarm(o.Seed, o.Remember), settle: o.Settle}, nil
 	default:
-		return nil, fmt.Errorf("unknown policy %q (have: null)", name)
+		return nil, fmt.Errorf("unknown policy %q (have: null, ga)", name)
 	}
 }

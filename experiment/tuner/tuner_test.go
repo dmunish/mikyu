@@ -129,7 +129,7 @@ func TestRecorderWritesHeaderAndAbsentCells(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tuner.csv")
 	rec, err := newRecorder(path)
 	require.NoError(t, err)
-	require.NoError(t, rec.write(row{WallNS: 1, MetricsNS: 2, P99NS: -1, Delivered: -1, BrokerP99NS: -1, SignalNS: -1, BaselineNS: -1, WaitNS: 3, Bytes: 4, UpdateNS: -1, State: "observe", Decision: "hold", UpdateError: `bad, "x"`}))
+	require.NoError(t, rec.write(row{WallNS: 1, MetricsNS: 2, P99NS: -1, Delivered: -1, BrokerP99NS: -1, SignalNS: -1, BaselineNS: -1, Fitness: -1, BestWaitNS: -1, BestBytes: -1, WaitNS: 3, Bytes: 4, UpdateNS: -1, State: "observe", Decision: "hold", UpdateError: `bad, "x"`}))
 	require.NoError(t, rec.close())
 
 	f, err := os.Open(path)
@@ -140,7 +140,7 @@ func TestRecorderWritesHeaderAndAbsentCells(t *testing.T) {
 	require.Equal(t, columns, records[0])
 	require.Len(t, records[1], len(columns))
 	require.Empty(t, records[1][3], "an interval with no appends has no p99")
-	require.Equal(t, `bad, "x"`, records[1][14])
+	require.Equal(t, `bad, "x"`, records[1][17])
 }
 
 // stepPolicy applies one fixed setting on its first decision, then holds.

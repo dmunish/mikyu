@@ -23,6 +23,11 @@ type config struct {
 	Out             string
 	Series          string
 	Interval        time.Duration
+	Objective       time.Duration
+	CommitTarget    float64
+	Settle          time.Duration
+	Seed            uint64
+	Remember        int
 	BaselineWindow  time.Duration
 	Duration        time.Duration
 	DiscoverTimeout time.Duration
@@ -42,7 +47,10 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	pol, err := newPolicy(cfg.Policy)
+	pol, err := newPolicy(cfg.Policy, policyOptions{
+		Targets: targets{Latency: cfg.Objective, Commits: cfg.CommitTarget},
+		Settle:  int((cfg.Settle + cfg.Interval - 1) / cfg.Interval), Seed: cfg.Seed, Remember: cfg.Remember,
+	})
 	if err != nil {
 		return err
 	}
@@ -94,10 +102,15 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.Target, "target", "", "daemon to dial, e.g. tcp://127.0.0.1:7420")
 	fs.StringVar(&cfg.Queue, "queue", "", "log queue to tune; empty finds the first queue named with --queue-prefix")
 	fs.StringVar(&cfg.Prefix, "queue-prefix", "bench-", "name prefix used to find the queue when --queue is empty")
-	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy: null (arm N)")
+	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy: null (arm N) or ga (arm GA, PSO)")
 	fs.StringVar(&cfg.Out, "out", "tuner.csv", "CSV file, one row per control interval")
 	fs.DurationVar(&cfg.Interval, "interval", 2*time.Second, "control interval")
 	fs.StringVar(&cfg.Series, "series", "", "the running bench's series.csv, the latency signal; a glob matching one file, which may appear later")
+	fs.DurationVar(&cfg.Objective, "objective", 0, "latency objective L_t: 1.1 × the static default's p99 at half capacity, from this session")
+	fs.Float64Var(&cfg.CommitTarget, "commit-target", 0, "commit target C_t: the static default's wal_commits_per_sec at half capacity, from this session")
+	fs.DurationVar(&cfg.Settle, "settle", 2*time.Second, "time discarded after a change before it is scored, rounded up to whole intervals")
+	fs.Uint64Var(&cfg.Seed, "seed", 1, "seed of the policy's random draws")
+	fs.IntVar(&cfg.Remember, "pso-remember", 3, "evaluations each particle remembers, so scores from an old load expire; 0 remembers all, as textbook PSO does")
 	fs.DurationVar(&cfg.BaselineWindow, "baseline-window", time.Minute, "time in Hold the median p99 baseline covers")
 	fs.DurationVar(&cfg.Duration, "duration", 0, "stop after this long; 0 runs until interrupted or the daemon goes away")
 	fs.DurationVar(&cfg.DiscoverTimeout, "discover-timeout", time.Minute, "how long to wait for the queue, then for the bench's first measured row")
@@ -113,6 +126,12 @@ func parseFlags(args []string) (config, error) {
 	}
 	if cfg.Interval < time.Second {
 		return cfg, errors.New("--interval must be at least 1s, the spacing of the bench's rows")
+	}
+	if cfg.Settle <= 0 {
+		return cfg, errors.New("--settle must be positive: the first interval after a change always mixes both settings")
+	}
+	if cfg.Remember < 0 {
+		return cfg, errors.New("--pso-remember cannot be negative")
 	}
 	if cfg.BaselineWindow < baselineMin*cfg.Interval {
 		return cfg, fmt.Errorf("--baseline-window must cover at least %d intervals", baselineMin)
@@ -191,7 +210,7 @@ func (l *loop) tick(ctx context.Context) error {
 	wall := time.Now()
 	snap, err := l.client.Metrics(ctx)
 	metricsNS := time.Since(wall).Nanoseconds()
-	r := row{WallNS: wall.UnixNano(), MetricsNS: metricsNS, P99NS: -1, Delivered: -1, BrokerP99NS: -1, SignalNS: -1, BaselineNS: -1, WaitNS: -1, Bytes: -1, UpdateNS: -1}
+	r := row{WallNS: wall.UnixNano(), MetricsNS: metricsNS, P99NS: -1, Delivered: -1, BrokerP99NS: -1, SignalNS: -1, BaselineNS: -1, Fitness: -1, BestWaitNS: -1, BestBytes: -1, WaitNS: -1, Bytes: -1, UpdateNS: -1}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -259,6 +278,12 @@ func (l *loop) tick(ctx context.Context) error {
 		l.baseline.push(obs.P99)
 	}
 	r.State, r.Decision = dec.State, "hold"
+	if dec.Scored {
+		r.Fitness = dec.Fitness
+	}
+	if dec.Best != (setting{}) {
+		r.BestWaitNS, r.BestBytes = dec.Best.Wait.Nanoseconds(), dec.Best.Bytes
+	}
 	next := obs.Current
 	if dec.Apply && dec.Next != obs.Current {
 		next = dec.Next

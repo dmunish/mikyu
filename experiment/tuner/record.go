@@ -10,7 +10,7 @@ import (
 // columns is the tuner.csv header, EXPERIMENT.md §7.4.
 var columns = []string{
 	"wall_ns", "metrics_ns", "samples", "p99_ns", "delivered", "broker_p99_ns", "signal_p99_ns", "baseline_ns",
-	"commits_per_sec", "state", "decision", "wait_ns", "bytes", "update_ns", "update_error",
+	"commits_per_sec", "state", "decision", "wait_ns", "bytes", "fitness", "best_wait_ns", "best_bytes", "update_ns", "update_error",
 	"cpu_user_s", "cpu_sys_s", "peak_rss_bytes",
 }
 
@@ -29,6 +29,9 @@ type row struct {
 	Decision     string
 	WaitNS       int64
 	Bytes        int64
+	Fitness      float64
+	BestWaitNS   int64
+	BestBytes    int64
 	UpdateNS     int64
 	UpdateError  string
 	CPUUserS     float64
@@ -61,7 +64,7 @@ func (r *recorder) write(x row) error {
 		optInt(x.MetricsNS),
 		strconv.FormatUint(x.Samples, 10),
 		optInt(x.P99NS),
-		optShare(x.Delivered),
+		optFloat(x.Delivered),
 		optInt(x.BrokerP99NS),
 		optInt(x.SignalNS),
 		optInt(x.BaselineNS),
@@ -70,6 +73,9 @@ func (r *recorder) write(x row) error {
 		x.Decision,
 		optInt(x.WaitNS),
 		optInt(x.Bytes),
+		optFloat(x.Fitness),
+		optInt(x.BestWaitNS),
+		optInt(x.BestBytes),
 		optInt(x.UpdateNS),
 		csvText(x.UpdateError),
 		strconv.FormatFloat(x.CPUUserS, 'f', 6, 64),
@@ -91,8 +97,8 @@ func optInt(v int64) string {
 	return strconv.FormatInt(v, 10)
 }
 
-// optShare renders v, or an empty cell when v is negative (absent).
-func optShare(v float64) string {
+// optFloat renders v, or an empty cell when v is negative (absent).
+func optFloat(v float64) string {
 	if v < 0 {
 		return ""
 	}
