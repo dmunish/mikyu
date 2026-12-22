@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,4 +175,16 @@ func TestPlanConfirmsOnlyNamedCellsAndAxes(t *testing.T) {
 	}
 	require.Equal(t, 6, count["0c"], "2 cells × 3 reps")
 	require.Equal(t, 12, count["0d"], "wait-far both ways × 2 loads × 3 reps")
+}
+
+func TestTunerFollowsTheBenchItRunsBeside(t *testing.T) {
+	dir := t.TempDir()
+	r := run{ID: "0b-N-r01", Mode: "produce", Tuner: "null"}
+	fakeRun(t, filepath.Dir(dir), run{ID: filepath.Base(dir), Mode: "produce"})
+	args := tunerArgs(r, "tcp://127.0.0.1:1", dir)
+	i := slices.Index(args, "--series")
+	require.Positive(t, i)
+	paths, err := filepath.Glob(args[i+1])
+	require.NoError(t, err)
+	require.Len(t, paths, 1, "the glob finds the bench's one run directory")
 }

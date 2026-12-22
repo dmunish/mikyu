@@ -9,19 +9,21 @@ import (
 
 // columns is the tuner.csv header, EXPERIMENT.md §7.4.
 var columns = []string{
-	"wall_ns", "metrics_ns", "samples", "p99_ns", "signal_p99_ns", "floor_ns",
+	"wall_ns", "metrics_ns", "samples", "p99_ns", "delivered", "broker_p99_ns", "signal_p99_ns", "baseline_ns",
 	"commits_per_sec", "state", "decision", "wait_ns", "bytes", "update_ns", "update_error",
 	"cpu_user_s", "cpu_sys_s", "peak_rss_bytes",
 }
 
-// row is one control interval; a negative duration is written as an empty cell.
+// row is one control interval; a negative reading is written as an empty cell.
 type row struct {
 	WallNS       int64
 	MetricsNS    int64
 	Samples      uint64
 	P99NS        int64
+	Delivered    float64
+	BrokerP99NS  int64
 	SignalNS     int64
-	FloorNS      int64
+	BaselineNS   int64
 	CommitsPerS  float64
 	State        string
 	Decision     string
@@ -59,8 +61,10 @@ func (r *recorder) write(x row) error {
 		optInt(x.MetricsNS),
 		strconv.FormatUint(x.Samples, 10),
 		optInt(x.P99NS),
+		optShare(x.Delivered),
+		optInt(x.BrokerP99NS),
 		optInt(x.SignalNS),
-		optInt(x.FloorNS),
+		optInt(x.BaselineNS),
 		strconv.FormatFloat(x.CommitsPerS, 'f', 3, 64),
 		x.State,
 		x.Decision,
@@ -85,6 +89,14 @@ func optInt(v int64) string {
 		return ""
 	}
 	return strconv.FormatInt(v, 10)
+}
+
+// optShare renders v, or an empty cell when v is negative (absent).
+func optShare(v float64) string {
+	if v < 0 {
+		return ""
+	}
+	return strconv.FormatFloat(v, 'f', 4, 64)
 }
 
 // csvText quotes a free-text cell when it needs quoting.

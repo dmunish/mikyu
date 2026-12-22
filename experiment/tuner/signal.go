@@ -89,27 +89,30 @@ func (m *median3) push(v time.Duration) time.Duration {
 	return sorted[len(sorted)/2]
 }
 
-// floor is a sliding-window minimum that expires old samples so the floor can rise, after BBR's min-RTT filter.
-type floor struct {
-	window  time.Duration
-	samples []floorSample
+// baselineMin is how many Hold intervals the baseline needs before it means anything.
+const baselineMin = 5
+
+// baseline is the median interval p99 over the last size intervals spent in Hold. The caller stops pushing while adapting, which freezes it, so a lasting degradation cannot become the new normal.
+type baseline struct {
+	size int
+	last []time.Duration
 }
 
-// floorSample is one observation the floor may still remember.
-type floorSample struct {
-	at time.Time
-	v  time.Duration
-}
-
-// push records v at now and returns the minimum over the window.
-func (f *floor) push(now time.Time, v time.Duration) time.Duration {
-	cut := now.Add(-f.window)
-	keep := f.samples[:0]
-	for _, s := range f.samples {
-		if s.at.After(cut) && s.v < v {
-			keep = append(keep, s)
-		}
+// push records one Hold interval, dropping the oldest beyond size.
+func (b *baseline) push(v time.Duration) {
+	b.last = append(b.last, v)
+	if len(b.last) > b.size {
+		b.last = b.last[1:]
 	}
-	f.samples = append(keep, floorSample{at: now, v: v})
-	return f.samples[0].v
+}
+
+// value returns the median, or 0 before baselineMin intervals.
+func (b *baseline) value() time.Duration {
+	n := len(b.last)
+	if n < baselineMin {
+		return 0
+	}
+	sorted := slices.Clone(b.last)
+	slices.Sort(sorted)
+	return (sorted[(n-1)/2] + sorted[n/2]) / 2
 }

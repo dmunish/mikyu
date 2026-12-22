@@ -62,21 +62,25 @@ func fromUnitLog(u, lo, hi float64) float64 {
 
 // observation is what a policy sees at the end of one control interval.
 type observation struct {
-	At      time.Time
-	P99     time.Duration // the interval's append_duration p99; 0 when the interval had no appends
-	Signal  time.Duration // median of the last three non-empty interval p99s
-	Floor   time.Duration // sliding-window minimum of Signal
-	Samples uint64        // appends observed in the interval
-	Current setting       // the queue's effective setting as the snapshot reports it
-	Commits float64       // wal_commits per second over the interval
-	Records float64       // records_in per second over the interval
+	At        time.Time
+	Rows      int           // measured seconds the client reported; 0 means there is nothing to judge
+	P99       time.Duration // the interval's corrected client p99; 0 when no append completed
+	Signal    time.Duration // median of the last three non-empty interval p99s
+	Baseline  time.Duration // median interval p99 over recent Hold intervals before this one; 0 until there are enough
+	Delivered float64       // share of offered messages acknowledged; -1 when nothing was offered
+	Samples   uint64        // append calls completed in the interval
+	Current   setting       // the queue's effective setting as the snapshot reports it
+	Commits   float64       // wal_commits per second over the interval
 }
+
+// stateAdapt is the state label that freezes the baseline.
+const stateAdapt = "adapt"
 
 // decision is what a policy asks the loop to do; Apply false holds the current setting.
 type decision struct {
 	Apply  bool
 	Next   setting
-	State  string // the policy's own state label, e.g. hold or adapt
+	State  string // the policy's own state label, hold or stateAdapt
 	Reason string // one word on why, for the CSV
 }
 

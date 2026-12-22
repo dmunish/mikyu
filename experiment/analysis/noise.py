@@ -1,4 +1,4 @@
-"""0b: run-to-run noise, N - S, and the broker-side signal's spread. Usage: python noise.py <campaign>"""
+"""0b: run-to-run noise, N - S, and the tuner signal's spread (client latency; broker latency in the Phase 0 archive). Usage: python noise.py <campaign>"""
 import random
 from load import *
 m,runs=load(); print("capacity",m["capacity"],"runs loaded",len(runs))
@@ -19,7 +19,7 @@ d=st.mean(b)-st.mean(a); random.seed(1); allv=a+b; c=0
 for _ in range(20000):
     random.shuffle(allv); c+= abs(st.mean(allv[:len(b)])-st.mean(allv[len(b):]))>=abs(d)
 print(f"\nN-S run p99 diff {d:+.3f} ms ({d/st.mean(a)*100:+.1f}%), permutation p={c/20000:.3f}")
-# tuner signal: broker 2s-window p99 in N runs
+# tuner signal: 2s-window p99 in N runs
 dev=[]; allw=[]
 for r in N:
     w=[num(x["signal_p99_ns"]) for x in r["tun"]]; w=[v/1e6 for v in w if v]

@@ -1,4 +1,4 @@
-// Command tuner is the online flush-knob tuner of EXPERIMENT.md §7: a third process that dials a running mikyu daemon, reads its metrics every control interval, decides, and applies knob changes through UpdateQueue. It imports only the public mikyu package.
+// Command tuner is the online flush-knob tuner of EXPERIMENT.md §7: a third process that dials a running mikyu daemon, reads the bench's client-side latency and the daemon's metrics every control interval, decides, and applies knob changes through UpdateQueue. It imports only the public mikyu package.
 package main
 
 import (
@@ -21,8 +21,9 @@ type config struct {
 	Prefix          string
 	Policy          string
 	Out             string
+	Series          string
 	Interval        time.Duration
-	FloorWindow     time.Duration
+	BaselineWindow  time.Duration
 	Duration        time.Duration
 	DiscoverTimeout time.Duration
 	MaxFailures     int
@@ -63,13 +64,26 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	series, err := openSeries(ctx, cfg.Series, cfg.DiscoverTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = series.close() }()
 	rec, err := newRecorder(cfg.Out)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rec.close() }()
 
-	l := &loop{client: client, queue: name, pol: pol, rec: rec, floor: floor{window: cfg.FloorWindow}, maxFailures: cfg.MaxFailures}
+	l := &loop{
+		client: client, queue: name, pol: pol, rec: rec, series: series,
+		baseline: baseline{size: int(cfg.BaselineWindow / cfg.Interval)}, maxFailures: cfg.MaxFailures,
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-time.After(rowMargin):
+	}
 	return l.run(ctx, cfg.Interval)
 }
 
@@ -83,9 +97,10 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy: null (arm N)")
 	fs.StringVar(&cfg.Out, "out", "tuner.csv", "CSV file, one row per control interval")
 	fs.DurationVar(&cfg.Interval, "interval", 2*time.Second, "control interval")
-	fs.DurationVar(&cfg.FloorWindow, "floor-window", time.Minute, "sliding window of the p99 floor")
+	fs.StringVar(&cfg.Series, "series", "", "the running bench's series.csv, the latency signal; a glob matching one file, which may appear later")
+	fs.DurationVar(&cfg.BaselineWindow, "baseline-window", time.Minute, "time in Hold the median p99 baseline covers")
 	fs.DurationVar(&cfg.Duration, "duration", 0, "stop after this long; 0 runs until interrupted or the daemon goes away")
-	fs.DurationVar(&cfg.DiscoverTimeout, "discover-timeout", time.Minute, "how long to wait for the queue to appear")
+	fs.DurationVar(&cfg.DiscoverTimeout, "discover-timeout", time.Minute, "how long to wait for the queue, then for the bench's first measured row")
 	fs.IntVar(&cfg.MaxFailures, "max-failures", 3, "consecutive failed Metrics calls before the tuner exits")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -93,8 +108,14 @@ func parseFlags(args []string) (config, error) {
 	if cfg.Target == "" {
 		return cfg, errors.New("--target is required")
 	}
-	if cfg.Interval <= 0 {
-		return cfg, errors.New("--interval must be positive")
+	if cfg.Series == "" {
+		return cfg, errors.New("--series is required")
+	}
+	if cfg.Interval < time.Second {
+		return cfg, errors.New("--interval must be at least 1s, the spacing of the bench's rows")
+	}
+	if cfg.BaselineWindow < baselineMin*cfg.Interval {
+		return cfg, fmt.Errorf("--baseline-window must cover at least %d intervals", baselineMin)
 	}
 	return cfg, nil
 }
@@ -135,7 +156,8 @@ type loop struct {
 	queue       string
 	pol         policy
 	rec         *recorder
-	floor       floor
+	series      *seriesTail
+	baseline    baseline
 	smooth      median3
 	maxFailures int
 
@@ -164,12 +186,12 @@ func (l *loop) run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// tick takes one snapshot, decides, applies, and records the interval.
+// tick reads the client signal and one snapshot, decides, applies, and records the interval.
 func (l *loop) tick(ctx context.Context) error {
 	wall := time.Now()
 	snap, err := l.client.Metrics(ctx)
 	metricsNS := time.Since(wall).Nanoseconds()
-	r := row{WallNS: wall.UnixNano(), MetricsNS: metricsNS, P99NS: -1, SignalNS: -1, FloorNS: -1, WaitNS: -1, Bytes: -1, UpdateNS: -1}
+	r := row{WallNS: wall.UnixNano(), MetricsNS: metricsNS, P99NS: -1, Delivered: -1, BrokerP99NS: -1, SignalNS: -1, BaselineNS: -1, WaitNS: -1, Bytes: -1, UpdateNS: -1}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -207,9 +229,8 @@ func (l *loop) tick(ctx context.Context) error {
 	commits := q.Counters["wal_commits"]
 	if l.primed {
 		if d, ok := delta(l.prev, cur); ok {
-			obs.Samples = d.total()
-			if obs.Samples > 0 {
-				obs.P99 = time.Duration(d.quantile(0.99) * float64(time.Second))
+			if d.total() > 0 {
+				r.BrokerP99NS = int64(d.quantile(0.99) * float64(time.Second))
 			}
 		}
 		if dt := snap.Timestamp.Sub(l.prevAt).Seconds(); dt > 0 {
@@ -218,14 +239,25 @@ func (l *loop) tick(ctx context.Context) error {
 	}
 	l.prev, l.prevAt, l.prevCmts, l.primed = cur, snap.Timestamp, commits, true
 
+	sig, err := l.series.interval()
+	if err != nil {
+		return err
+	}
+	obs.Rows, obs.Samples, obs.P99, obs.Delivered = sig.Rows, sig.Samples, sig.P99, sig.Delivered
+	obs.Baseline = l.baseline.value()
 	if obs.Samples > 0 {
 		obs.Signal = l.smooth.push(obs.P99)
-		obs.Floor = l.floor.push(obs.At, obs.Signal)
-		r.P99NS, r.SignalNS, r.FloorNS = obs.P99.Nanoseconds(), obs.Signal.Nanoseconds(), obs.Floor.Nanoseconds()
+		r.P99NS, r.SignalNS = obs.P99.Nanoseconds(), obs.Signal.Nanoseconds()
 	}
-	r.Samples, r.CommitsPerS = obs.Samples, obs.Commits
+	if obs.Baseline > 0 {
+		r.BaselineNS = obs.Baseline.Nanoseconds()
+	}
+	r.Samples, r.Delivered, r.CommitsPerS = obs.Samples, obs.Delivered, obs.Commits
 
 	dec := l.pol.Decide(obs)
+	if obs.Samples > 0 && dec.State != stateAdapt {
+		l.baseline.push(obs.P99)
+	}
 	r.State, r.Decision = dec.State, "hold"
 	next := obs.Current
 	if dec.Apply && dec.Next != obs.Current {

@@ -110,7 +110,7 @@ func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
 	target := fmt.Sprintf("tcp://127.0.0.1:%d", port)
 	rec := record{ID: r.ID, Target: target, DataDir: dataDir, BenchArgs: benchArgs(r, target, filepath.Join(dir, "bench"))}
 	if r.Tuner != "" {
-		rec.TunerArgs = tunerArgs(r, target, filepath.Join(dir, "tuner.csv"))
+		rec.TunerArgs = tunerArgs(r, target, dir)
 	}
 	if o.DryRun {
 		o.Log("  %s %s", o.Mikyu, strings.Join(daemonArgs(dataDir, target), " "))
@@ -167,6 +167,7 @@ func executeRun(ctx context.Context, o execOptions, r run, dir string) error {
 	if tuner != nil {
 		if err := tuner.waitOrKill(10 * time.Second); err != nil {
 			rec.TunerError = err.Error()
+			o.Log("  tuner: %v", err)
 		}
 	}
 	rec.EndedAt = time.Now().UTC()
@@ -221,10 +222,11 @@ func benchArgs(r run, target, out string) []string {
 	return args
 }
 
-// tunerArgs runs the tuner for the bench's measured window plus slack; the daemon stopping ends it sooner.
-func tunerArgs(r run, target, out string) []string {
+// tunerArgs runs the tuner for the bench's measured window plus slack; the daemon stopping ends it sooner. The bench names its own run directory, so the series path is a glob.
+func tunerArgs(r run, target, dir string) []string {
 	return []string{
-		"--target", target, "--policy", r.Tuner, "--out", out,
+		"--target", target, "--policy", r.Tuner,
+		"--series", filepath.Join(dir, "bench", "*", "series.csv"), "--out", filepath.Join(dir, "tuner.csv"),
 		"--duration", goDur(time.Duration(r.Duration) + 2*time.Minute),
 	}
 }
