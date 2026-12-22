@@ -7,14 +7,15 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Phase 0: capacity, noise floor, coarse landscape, step-response atlas | Done. Decision: **go** |
 | Phase 0: `max_cache` row | 6 of 9 runs done, not analysed; the smallest size needs a rerun |
 | Null tuner (arm N) | Works on the client signal and rolling-median baseline; checked in one short laptop run |
-| Tuners GA, GT, LA, LT; arms F, R, O | Not started |
+| Tuner GA (PSO) and the trigger | Built; the trigger replayed on Phase 0, GA checked in one short laptop run |
+| Tuners GT, LA, LT; arms F, R, O | Not started |
 | Pilot, main grid, figures, email to the authors | Not started |
 
 ## Next steps
 
-1. **Build the policies**: the trigger (§7.3), PSO (GA, GT), then the hill-climb (LA, LT). They implement the `policy` interface in `tuner/policy.go`; returning `stateAdapt` freezes the baseline. Check them with short runs on any machine.
-2. **Extend the driver to the grid**: the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
-3. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
+1. **Extend the driver for the pilot and the grid**: pass GA its `--objective` and `--commit-target`, which come from that session's S runs at 0.5·C; the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
+2. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
+3. **Build GT, LA and LT** (§7.1–7.3). They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
 4. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
 ## Findings so far

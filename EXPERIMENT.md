@@ -262,9 +262,10 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 - **Fitness:** FrameMQ's form [1].
   - W_L·((p99 − L_t)/L_t)²
   - \+ W_C·((cost − C_t)/C_t)², where cost is `wal_commits_per_sec`.
-  - W_L = 3.0 as in [1]. W_C = 4.5, the weight [1] gives its most heavily weighted resource term. L_t is the objective (§9). C_t is S's `wal_commits_per_sec` at 0.5·C, measured in the same session, so both targets are fixed before any tuner runs.
-- **Swarm and coefficients:** 6 particles; inertia 0.7, cognitive and social 1.5 [7, 8]. Positions are clamped to bounds.
-- **Timing:** each particle is applied for one dwell (atlas settling time + 2 s measurement), and runs continuously. The values [1] leaves unstated are ours, and are stated as such.
+  - W_L = 3.0 as in [1]. W_C = 4.5, the weight [1] gives its most heavily weighted resource term. L_t is the objective (§9). An interval that completes no calls scores worst. C_t is S's `wal_commits_per_sec` at 0.5·C, measured in the same session, so both targets are fixed before any tuner runs.
+- **Swarm and coefficients:** 6 particles; inertia 0.7, cognitive and social 1.5 [7, 8]. Positions are clamped to bounds. Particles start scattered uniformly and at rest, and the swarm moves once all 6 are scored.
+- **Memory:** each particle keeps its last 3 scores (`--pso-remember`). Textbook PSO keeps the best score forever, so after a load change it would still trust a setting that was only good at the old load. [1] doesn't say what it does.
+- **Timing:** each particle is applied for one dwell, 2 s to settle and 2 s measured, so an iteration takes 24 s and a run holds 10. The swarm runs continuously. In 0d most moves cost nothing measurable in that time; leaving the cliff takes 8–9 s, and that backlog counts against the particles that follow, as it would on any live system. The values [1] leaves unstated are ours, and are stated as such.
 - **GT only:** the swarm stays idle in Hold. Entering Adapt re-seeds the swarm around the current setting. When the objective has been met for k intervals, GT applies gBest and returns to Hold.
 
 ### 7.2 Local: safe hill-climb (LA, LT)
@@ -289,12 +290,12 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 - **Hysteresis:** leave Hold after k consecutive violations; return to Hold after k intervals without one.
 - **Two rules, compared (RQ4).** Both use the same baseline, so they differ only in threshold and persistence:
 
-| Rule | Signal | δ | k | False triggers per 4 min, steady | Time to detect the cliff |
-|---|---|---|---|---|---|
-| **δ_noise** | median of the last 3 intervals | 20 % | 2 | 0.3 | 6 s |
-| **δ_40**, FrameMQ's §7.2 rule | single interval | 40 % | 1 | 2.7 | 2 s |
+| Rule | Signal | δ | k | False triggers per 4 min at 0.5·C | Same, with the objective test | Time to detect the cliff |
+|---|---|---|---|---|---|---|
+| **δ_noise** | median of the last 3 intervals | 20 % | 2 | 0.3 | 3.0 | 4 s |
+| **δ_40**, FrameMQ's §7.2 rule | single interval | 40 % | 1 | 2.3 | 15.6 | 2 s |
 
-  The two right-hand columns replay the baseline test alone over the 15 runs of 0b (26 min of signal) and 6 atlas switches into 20 ms / 4 MiB at 0.9·C (`experiment/analysis/trigger.py`). δ_noise is the 99th percentile of the smoothed signal's deviation (18 %), rounded up. These are calibration figures: the band was chosen on the same data, and the cliff is an easy target. The grid's steady and step runs are the test.
+  The right-hand columns replay the tuner's own trigger over the 15 runs of 0b (26 min of signal) and 6 atlas switches into 20 ms / 4 MiB at 0.9·C (`go test ./experiment/tuner -run Phase0 -v`). At 0.5·C the objective sits only 10 % above S's own p99 by construction, inside ordinary noise, so there the objective test fires far more often than the baseline test. The conditions therefore start from 0.25·C (§8), where S has more room: 9.3 ms against 11.9. δ_noise is the 99th percentile of the smoothed signal's deviation (18 %, `experiment/analysis/trigger.py`), rounded up. These are calibration figures: the band was chosen on the same data, and the cliff is an easy target. The grid's steady and step runs are the test.
 - **Relax path (LT only):** after 30 s in Hold at p99 < 0.9 × objective, take one step cheaper, and revert at once if that step violates.
 
 ### 7.4 What the tuner records about itself
@@ -313,6 +314,7 @@ A tuner's cost lands in three places, each measured differently:
 - `samples`, `p99_ns`, `delivered`: the interval's calls, corrected p99 and delivered share, from the bench's `series.csv`.
 - `broker_p99_ns`: the broker's `append_duration` p99 for the interval, from diffed buckets. It is recorded for comparison and never used to decide.
 - `signal_p99_ns`, `baseline_ns`, `commits_per_sec`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
+- `fitness`, `best_wait_ns`, `best_bytes`: the score of the setting this interval measured, and the best setting the swarm remembers. Arm F reads the latter at 180 s.
 - `update_ns`, `update_error`: how long `UpdateQueue` took, when there was one, and its error if it failed. A failed `Metrics` call also writes a row, with state `error`.
 - `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
 
@@ -334,7 +336,7 @@ LM keeps LT's trigger (δ_noise), step size, trust region, cooldown, revert rule
 
 ## 8. Conditions
 
-The timeline for every run is **240 s**: 60 s baseline, 120 s disturbed, 60 s recovery.
+The timeline for every run is **240 s**: 60 s baseline, 120 s disturbed, 60 s recovery. Every condition starts at 0.25·C.
 
 | Condition | Disturbance | Tests |
 |---|---|---|
@@ -440,6 +442,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 - **The tuner reads the metric it is judged on.** This favours every tuner arm equally over what a broker-only tuner could do, and matches [1]'s placement.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
 - **PSO settings [1] leaves unstated are our choices.** They are stated, and RS checks that the conclusions don't hinge on PSO specifics.
+- **GA's fitness doesn't treat the objective as a limit.** It is [1]'s form, which penalizes distance from both targets, so a slightly late setting with the right number of commits wins. At 0.9·C, 10 ms / 256 KiB (12.8 ms, 417 commits/s) scores 0.08, while the cheapest setting that meets the 11.9 ms objective, 10 ms / 64 KiB (10.8 ms, 698), scores 1.04. GA can therefore settle just above the objective by design. LT treats it as a limit, so their times within the objective don't compare like for like; the configuration term (F − S) shows the effect.
 - **R replays GA's trajectory open-loop.** If GA's moves depended on transient state that replay does not reproduce, R − F slightly misattributes. The GA − R residual reports how much.
 
 ---
