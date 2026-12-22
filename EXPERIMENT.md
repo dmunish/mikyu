@@ -1,6 +1,6 @@
 # Experiment plan: where does online-tuning jitter come from, and what removes it?
 
-Branch: `tune`. Code: [`experiment/`](experiment/README.md).
+Branch: `tune`. This file is the design. Progress, results and next steps: [`experiment/STATUS.md`](experiment/STATUS.md). Code: [`experiment/`](experiment/README.md). VM: [`experiment/VM.md`](experiment/VM.md).
 
 ---
 
@@ -28,7 +28,7 @@ Its future-work section proposes threshold-based updates as the remedy, but does
 |---|---|---|
 | Decompose the jitter (arms N, F, R and the atlas) before comparing tuners | FrameMQ's Table 2 confounds four costs in one number | [1] |
 | A 2×2 of tuner factors: always/triggered × global/local | Each factor's effect is measured on its own | Safe exploration: OnlineTune [3], SafeOpt [9] |
-| A step-response atlas in Phase 0 | Reconfiguration cost is rarely measured, and the decomposition needs it | Classic control step response [12] |
+| A step-response atlas in Phase 0 | Reconfiguration cost is rarely measured, and it checks the decomposition's switching term | Classic control step response [12] |
 | The trigger threshold comes from a measured noise floor; FrameMQ's ≥ 40 % rule is the comparison | A per-interval p99 is noisy | TUNA [4]; FrameMQ §7.2 [1] |
 | Loads are fractions of measured sync capacity | Capacity under `sync` depends heavily on the disk and worker count, so a fixed rate would mean a different load on each machine | — |
 | One Azure Linux VM with data on its local SSD | A network-attached disk adds other tenants' noise and throughput caps or burst credits, which a tuner could end up adapting to | — |
@@ -82,12 +82,12 @@ Further details:
 
 ## 3. Research questions
 
-- **RQ1: Decomposition.** An online tuner adds latency variance. How much of it is:
+- **RQ1: Decomposition.** An online tuner adds jitter. How much of it is:
   - observation overhead;
   - reconfiguration transients;
   - exploration (time spent at configurations worse than the final one);
   - the final configuration itself?
-- **RQ2: Factors.** Which tuner factor drives that variance: *when* it acts (always vs triggered), or *how far* it moves (global vs local)? Do the two interact?
+- **RQ2: Factors.** Which tuner factor drives that jitter: *when* it acts (always vs triggered), or *how far* it moves (global vs local)? Do the two interact?
 - **RQ3: The price of stability.** What do triggered and local tuners give up in time to adapt and in recovery after conditions improve?
 - **RQ4: Noise.** How noisy is a per-interval p99 on this machine? Does setting the trigger from that measured noise prevent false triggers, compared with FrameMQ's fixed 40 % rule?
 
@@ -101,7 +101,7 @@ Further details:
   - Every schedule step is a timestamped `EventView`.
 - **Replay.** `--schedule` applies knob changes at fixed times, with no tuner process. A tuner's recorded trajectory can be **replayed open-loop** on the same workload. This is the key to RQ1.
 - **The bench is a client.** The tuner is a third process that `Dial`s the same daemon, so its own CPU and its `Metrics` call latency are measurable separately.
-- **Coordinated-omission-corrected client latency** is the ground truth. The tuner never sees it; it sees only broker metrics, which is realistic.
+- **Coordinated-omission-corrected client latency** is both the ground truth and the tuner's signal. FrameMQ's optimizer also runs beside the client and reads client-side metrics [1]. Broker-side append latency cannot serve: when the broker falls behind, the wait builds up in the client. At 0.9·C with 50 ms / 4 MiB the corrected p99 is 33 s and 44 % of the load is delivered, while each call still takes about 15 ms at p99.
 
 ### 4.1 The knobs
 
@@ -127,7 +127,7 @@ The other mutable knobs are handled as follows:
 | Knob | Role here | Why |
 |---|---|---|
 | `max_cache` | Phase 0 sensitivity row, in mix mode only | It acts on reads, not on produce latency. As a tuned dimension it would tie the result to one workload. |
-| `max_segment_age` | Step-response atlas only (0d) | It changes the roll cadence, and each roll drains the WAL under the queue lock. It is a "hot" knob whose cost arrives later, which is evidence for move pricing (landscape direction B), not a tuning target. |
+| `max_segment_age` | Step-response atlas only (0d) | It changes the roll cadence, and each roll drains the WAL under the queue lock. It is a "hot" knob whose cost arrives later, which is evidence for move pricing (charging a tuner for each change), not a tuning target. |
 | Retention and task knobs | Out of scope | They change semantics (what is kept, when work is retried), not speed. A performance tuner should not own them. |
 | `durability`, `max_segment`, `encryption`, `compaction` | Not tunable online | These are create-only (`MutCreateOnly`). The write-up names them as the one-way decisions a mutability-aware tuner must treat differently, but they are not run. |
 
@@ -143,14 +143,14 @@ Setup for every Phase 0 run:
 
 **0a. Capacity.** Run closed loop with 32 workers and default knobs, and record the sustained throughput C. All later loads are given as fractions of C: {0.1, 0.25, 0.5, 0.75, 0.9}·C.
 
-**0b. Noise floor.** Run 10 repetitions of static default at 0.5·C, 120 s each, interleaved with other runs, plus 5 with the null tuner observing, since only a running tuner sees its own signal. Those 5 also give a first look at N − S. Report:
+**0b. Noise floor.** Run 10 repetitions of static default at 0.5·C, 120 s each, interleaved with other runs, plus 5 with the null tuner observing for a first look at N − S. Report:
 - the coefficient of variation of the per-second p99 within a run;
 - the spread of run-level p99 across runs;
-- the distribution of the broker-side 2 s-window p99, which is the tuner's signal.
+- the distribution of the 2 s-interval corrected p99, which is the tuner's signal.
 
 These numbers set three things:
-- the trigger band (§7.3), as the 95th percentile of within-run 2 s-window deviation;
-- how many repetitions the main grid needs to detect a 20 % change in jitter [11];
+- the trigger band (§7.3), from the 99th percentile of the smoothed signal's deviation;
+- the primary jitter metric and how many repetitions the main grid needs (§9) [11];
 - whether any planned effect is smaller than the noise. If it is, say so.
 
 **0c. Landscape.** Sweep in two dimensions:
@@ -158,7 +158,19 @@ These numbers set three things:
 - `max_flush_bytes` ∈ {16, 64, 256, 4096} KiB;
 - the five load levels.
 
-At 60 s per run that is 160 runs, about 3 hours. If short on time, start with a coarse pass of 4 × 4 × 3 loads (about 50 minutes) and fill in around the interesting region.
+**Run length (screen, then confirm).** Truncating the 63 completed 0b/0c runs (`experiment/analysis/trunc.py`) shows what a shorter window costs. The first 5 s of each run are discarded, and the window p99 is the sample-weighted mean of its per-second p99s (median 0.97 of the run's true p99):
+
+| Window (incl. 5 s warm-up) | p99 vs 60 s, p5–p95 | commits/s, p50, CPU vs 60 s | 0c feasibility verdicts that flip (of 48) | Cliff cells caught |
+|---|---|---|---|---|
+| 20 s | 0.91–1.09 | within 3 % | 2 | 6 of 6, no false alarms |
+| 30 s | 0.94–1.08 | within 1.5 % | 1 | n/a |
+
+The cheapest feasible cell at each load is identical at 20, 30 and 60 s. So:
+- **Screen** every cell once, for 20 s each (`phase0 plan --landscape-window 20s`). A 20 s p99 is trusted to about ±10 %, so a cell within 10 % of the objective is *undecided*, not feasible or infeasible.
+- **Confirm** the winners, the undecided cells and the cliff edges at 30 s with at least 3 repetitions (`--cells`, `--landscape-window 30s`). Only confirmed numbers support claims.
+- **Keep the full length** where the quantity needs it: 0b (120 s; per-second jitter and the 2 s-window distribution) and every main-grid run (240 s timeline). A short window cannot show effects that arrive late, so each chosen operating point also gets one 5-minute soak.
+
+With about 16 s of overhead per run, the coarse pass (4 waits × 4 byte limits × 3 loads, 48 runs) takes about 30 min and the full screen (160 runs) about 1½ h. Only 0c and the `max_cache` row are shortened; 0b and 0d keep their lengths.
 
 Record corrected p50/p99, delivered rate, `wal_commits_per_sec`, `wal_commit_records` and `broker_cpu_cores`. From this, build the map *load → cheapest (wait, bytes) whose p99 meets the objective*.
 
@@ -180,9 +192,9 @@ Measure three things:
 - **settling time**: seconds until p99 stays within the noise band of b's steady state;
 - **asymmetry**: whether a→b differs from b→a.
 
-Add a handful of `max_segment_age` changes (for example, 1 h → 10 s and back) to see whether a change whose cost lands at the next roll, not at the switch, shows a delayed transient.
+Run the far moves (`wait-far`, `bytes-far`, the diagonals) and the segment-age changes, with `--atlas-axes`. Near-neighbour moves are left out, because their excess p99 is within noise. Add a handful of `max_segment_age` changes (for example, 1 h → 10 s and back) to see whether a change whose cost lands at the next roll, not at the switch, shows a delayed transient.
 
-This table gives the cost of each move, which the switching term in §6 needs. It also sets the tuners' dwell and cooldown times. If transients turn out to be about zero, that is itself a finding: for hot-swappable knobs, the jitter comes from searching, not from switching.
+This table is the independent check on the switching term in §6. It also sets the tuners' dwell and cooldown times. If transients turn out to be about zero, that is itself a finding: for hot-swappable knobs, the jitter comes from searching, not from switching.
 
 ---
 
@@ -200,7 +212,7 @@ This table gives the cost of each move, which the switching term in §6 needs. I
 | | Global (whole range) | Local (trust region around current) |
 |---|---|---|
 | **Always on** | **GA**: PSO, FrameMQ's method ported (§7.1) | **LA**: continuous safe hill-climb (§7.2) |
-| **Triggered** | **GT**: PSO that runs only while the objective is violated, then holds its gBest | **LT**: hysteresis tuner with a BBR-style floor (§7.2–7.3) |
+| **Triggered** | **GT**: PSO that runs only while the objective is violated, then holds its gBest | **LT**: hysteresis tuner with a noise-derived trigger (§7.2–7.3) |
 
 GA is FrameMQ's design. LT is the design proposed here. GT is FrameMQ with their §7.2 suggestion applied. LA is "safe but never stops".
 
@@ -209,14 +221,18 @@ GA is FrameMQ's design. LT is the design proposed here. GT is FrameMQ with their
 | Arm | What | Isolates |
 |---|---|---|
 | **N** null tuner | The tuner process runs at GA's control interval and makes the same `Metrics` calls, but never changes anything | Observation overhead = N − S |
-| **F** frozen | GA's final configuration (median over reps from the steady condition), held static | Configuration effect = F − S |
+| **F** frozen | GA's best configuration at the end of the disturbed window (180 s), from the same repetition and condition, held static for the whole run | Configuration effect = F − S |
 | **R** replay | GA's recorded trajectory from each rep, replayed via `--schedule` with **no tuner running** | Switching + exploration = R − F. Feedback/observation interaction = GA − R − (N − S) |
 
-The switching + exploration term is split using the atlas (0d):
+The four terms add up to GA − S for any metric, because each is a difference between arms measured in that metric. They are computed within a repetition block (§9), then summarized over blocks, for the interquartile range and for the mean excess over the objective.
 
-> **predicted switching cost** = Σ over R's moves of the atlas transient cost for that move.
+The switching + exploration term is split with a **composite** series, E. Each second of R's trajectory is replaced by a per-second p99 drawn from the steady state of that second's configuration and load (nearest measured 0c cell in log space, from a coarse 20 s screen run in the same VM session as the grid, about 30 min, because absolute p99 differs between hosts). E is what R would look like if every switch were free.
+
+> **exploration** = E − F, the cost of time spent at other configurations.
 >
-> **exploration** = the remainder, i.e. time spent at configurations whose steady state is worse than F's.
+> **switching** = R − E, the cost of moving between them. It includes any backlog a bad configuration leaves behind.
+
+All terms are therefore in the same unit. The atlas (0d) checks the switching term independently: if its transients are near zero, R − E should be too, except after cliff settings.
 
 The same ablations can be run for LT if its jitter is not already near S. Report "not needed" if so.
 
@@ -229,11 +245,11 @@ The same ablations can be run for LT if its jitter is not already near S. Report
 
 ## 7. The tuners
 
-A small Go program in `experiment/tuner/` (committed on this branch; `tune/` stays private). It imports only the public `mikyu` package, which `.go-arch-lint.yml` enforces. It refuses to run against a daemon without latency histograms rather than read zeros.
+A small Go program in `experiment/tuner/`. It imports only the public `mikyu` package, which `.go-arch-lint.yml` enforces. It refuses to run against a daemon without latency histograms rather than read zeros.
 
 Each control interval (2 s; a `Metrics` call took 95–150 ms at p99 on the development laptop; re-measure on the VM) it:
-1. takes a snapshot;
-2. computes the queue's `append_duration` p99 for the interval by **diffing cumulative buckets** (the snapshot's `Recent` window is 30–60 s, too slow);
+1. reads the interval's rows from the bench's `series.csv`, which gains one complete row per second. The interval's p99 is the sample-weighted mean of its per-second corrected p99s; the delivered share is `produce_msgs_per_sec` / `offered_msgs_per_sec`;
+2. takes a `Metrics` snapshot for the cost side, `wal_commits_per_sec`;
 3. decides;
 4. calls `UpdateQueue(ctx, name, mikyu.WithMaxFlushWait(...), mikyu.WithMaxFlushBytes(...))` if needed.
 
@@ -245,8 +261,8 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 
 - **Fitness:** FrameMQ's form [1].
   - W_L·((p99 − L_t)/L_t)²
-  - \+ W_C·((cost − C_t)/C_t)², where cost is `wal_commits_per_sec` or broker CPU per message.
-  - W_L = 3.0 as in [1]. W_C = 4.5, the weight [1] gives its most heavily weighted resource term. L_t is the objective from 0c. C_t is the cost at F.
+  - \+ W_C·((cost − C_t)/C_t)², where cost is `wal_commits_per_sec`.
+  - W_L = 3.0 as in [1]. W_C = 4.5, the weight [1] gives its most heavily weighted resource term. L_t is the objective (§9). C_t is S's `wal_commits_per_sec` at 0.5·C, measured in the same session, so both targets are fixed before any tuner runs.
 - **Swarm and coefficients:** 6 particles; inertia 0.7, cognitive and social 1.5 [7, 8]. Positions are clamped to bounds.
 - **Timing:** each particle is applied for one dwell (atlas settling time + 2 s measurement), and runs continuously. The values [1] leaves unstated are ours, and are stated as such.
 - **GT only:** the swarm stays idle in Hold. Entering Adapt re-seeds the swarm around the current setting. When the objective has been met for k intervals, GT applies gBest and returns to Hold.
@@ -265,14 +281,21 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 
 ### 7.3 Trigger (GT, LT)
 
-- **Signal:** the median of the last 3 interval p99s.
-- **Floor:** the minimum p99 over a 60 s sliding window, which expires so the floor can rise (after BBR's min-RTT filter [5]).
-- **Band:** the objective counts as met while p99 ≤ min(objective, floor + δ).
-- **Hysteresis:** leave Hold after k consecutive violations; return to Hold after k intervals in band.
-- **Two settings of δ, compared (RQ4):**
-  - **δ_noise:** from 0b, the 95th percentile of within-run 2 s deviation, with k = 3;
-  - **δ_40:** FrameMQ's §7.2 rule, deviation ≥ 40 % of the floor, with k = 1.
-- **Relax path (LT only):** after 30 s at p99 < 0.5 × objective, take one step cheaper, and revert at once if that step violates.
+- **Baseline:** the median interval p99 over the last 60 s spent in Hold. It is frozen while adapting, so a lasting degradation cannot become the new normal. The window expires, as BBR's filter does [5], but it is a median and not a minimum: a minimum sits below ordinary noise, so a steady system would look violated most of the time.
+- **Violation:** any of
+  - signal > objective (§9);
+  - signal > baseline × (1 + δ);
+  - delivered share < 95 %.
+- **Hysteresis:** leave Hold after k consecutive violations; return to Hold after k intervals without one.
+- **Two rules, compared (RQ4).** Both use the same baseline, so they differ only in threshold and persistence:
+
+| Rule | Signal | δ | k | False triggers per 4 min, steady | Time to detect the cliff |
+|---|---|---|---|---|---|
+| **δ_noise** | median of the last 3 intervals | 20 % | 2 | 0.3 | 6 s |
+| **δ_40**, FrameMQ's §7.2 rule | single interval | 40 % | 1 | 2.7 | 2 s |
+
+  The two right-hand columns replay the baseline test alone over the 15 runs of 0b (26 min of signal) and 6 atlas switches into 20 ms / 4 MiB at 0.9·C (`experiment/analysis/trigger.py`). δ_noise is the 99th percentile of the smoothed signal's deviation (18 %), rounded up. These are calibration figures: the band was chosen on the same data, and the cliff is an easy target. The grid's steady and step runs are the test.
+- **Relax path (LT only):** after 30 s in Hold at p99 < 0.9 × objective, take one step cheaper, and revert at once if that step violates.
 
 ### 7.4 What the tuner records about itself
 
@@ -287,8 +310,9 @@ A tuner's cost lands in three places, each measured differently:
 `tuner.csv` columns, one row per control interval:
 - `wall_ns`: UNIX nanoseconds at the start of the interval. Analysis maps this onto the bench's series clock through `result.json`'s `StartedAt`, so "the tuner moved at 66 s" and "p99 spiked at 67 s" line up exactly.
 - `metrics_ns`: how long the `Metrics` call took.
-- `samples`, `p99_ns`: appends in the interval and their p99, from diffed `append_duration` buckets. The engine's buckets are a 1-2-5 series, so the p99 is interpolated within a bucket, not exact.
-- `signal_p99_ns`, `floor_ns`, `commits_per_sec`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
+- `samples`, `p99_ns`, `delivered`: the interval's calls, corrected p99 and delivered share, from the bench's `series.csv`.
+- `broker_p99_ns`: the broker's `append_duration` p99 for the interval, from diffed buckets. It is recorded for comparison and never used to decide.
+- `signal_p99_ns`, `baseline_ns`, `commits_per_sec`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
 - `update_ns`, `update_error`: how long `UpdateQueue` took, when there was one, and its error if it failed. A failed `Metrics` call also writes a row, with state `error`.
 - `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
 
@@ -325,13 +349,24 @@ steady vs {step, noise} mirrors FrameMQ's 2×2.
 
 ## 9. Measurement and reporting
 
+**Objective.** L_t = 1.1 × the median p99 of S at 0.5·C, measured at the start of each VM session, because the disk's fsync tail differs between hosts. For the 0b runs that gives 11.9 ms, which S meets at 0.25·C and 0.5·C and misses at 0.9·C (15.2 ms). On a faster host the margin at 0.9·C can be within noise (5.1 ms against 5.0 ms), so the pilot (§10) checks it.
+
 Every number is reported per arm × condition: the median over repetitions with a 95 % bootstrap CI. **Delivered rate is always shown next to latency.**
 
 - **Latency:** corrected p50 and p99, and the worst 1 s p99 during the disturbance.
-- **Jitter, three definitions, all stated.** The bench records per-second percentiles, not FrameMQ's per-frame latencies, so neither of the first two is their exact metric:
-  1. the mean absolute difference between consecutive per-second p50s;
-  2. the standard deviation of per-second p99;
-  3. the variance used in the RQ1 decomposition, which is additive. This is the variance of per-second p99 around the arm's own run mean.
+- **Jitter.** The bench records per-second percentiles, not FrameMQ's per-frame latencies, so no definition here is their exact metric. All are computed over the disturbed window (60–180 s, also for steady), so the load change itself does not count as jitter.
+  - **Primary: the interquartile range of per-second p99.** It measures the ordinary second-to-second spread and ignores spikes that fill less than a quarter of the window.
+  - **Spikes, always shown beside it:** the mean excess of per-second p99 over the objective, and the number of seconds above it.
+  - **Secondary:** the mean absolute difference between consecutive per-second p50s, and the standard deviation of per-second p99.
+
+  The primary metric is chosen by what the noise floor lets us detect (80 % power, two-sided 5 %, ten 0b runs, `experiment/analysis/review.py`):
+
+  | Metric | CV across runs | Smallest change 5 reps detect | Reps to detect 20 % |
+  |---|---|---|---|
+  | Interquartile range of p99 | 0.13 | 23 % | 7 |
+  | Mean absolute difference of p50 | 0.19 | 34 % | 14 |
+  | Standard deviation of p99 | 0.67 | 119 % | 177 |
+
 - **Adaptation:** time to adapt at each edge, measured as the seconds until p99 has been within the objective for 5 s in a row.
 - **Safety:** the number of unsafe intervals, and SLO-violating seconds overall.
 - **Configuration moves:** how many, and the total normalized log-distance travelled, per axis and overall.
@@ -342,16 +377,17 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 ### Methodology
 
-- **Run order:** all runs are randomized and interleaved across arms and conditions [10], so drift (thermal state, SSD garbage collection, background work) spreads evenly rather than landing on one arm.
+- **Run order:** runs are grouped in repetition blocks, each holding every arm × condition once. Order within a block is random [10], with one constraint: GA runs before the F and R runs that depend on it. Drift (thermal state, SSD garbage collection, background work) then spreads across arms rather than landing on one.
 - **Data directory:** fresh for each run, on one disk.
 - **Free space:** recorded per run. It affects SSD write latency.
-- **Repetitions:** the count comes from 0b, with a minimum of 5 [11].
+- **Repetitions:** 5, which detects a change of about 23 % in the primary metric; 7 where a contrast needs 20 % [11]. An effect below that is reported as not resolved, not as absent.
+- **Where runs happen:** every run that feeds a plot or a claim runs on the VM, so the hardware, kernel and filesystem match. Dry runs of the driver and tuner may run on a laptop, and stay in their own campaign directories, never in the analysed set. Arms are interleaved (A B A B), because the VM can land on a different physical host after each deallocation and absolute p99 shifts with it (about 2–4 ms on one host against 8–11 ms on another for the same cell); compare arms only within a session.
 - **Platform:** one Azure Linux VM for Phase 0 and the whole grid, with data on its local SSD. The VM size, kernel and disk are stated with the results. fsync differs a lot between Linux (`fdatasync`), Windows (`File.Sync`) and macOS (`F_FULLFSYNC`).
-- **Artifacts:** all scripts, raw `series.csv`, `result.json` and `tuner.csv` are kept in `experiment/runs/` (raw runs ignored by git; a manifest and the summary table committed).
+- **Artifacts:** all scripts, raw `series.csv`, `result.json` and `tuner.csv` are kept in `experiment/runs/` (ignored by git except each campaign's manifest). Finished campaigns are committed compressed under `experiment/results/`, with one summary row per run.
 
 ### Deliverables
 
-1. **Decomposition figure (RQ1).** One stacked bar of jitter per condition: S → +observation (N) → +configuration (F) → +switching (atlas) → +exploration (R) → total GA.
+1. **Decomposition figure (RQ1).** One stacked bar of jitter per condition: S → +observation (N) → +configuration (F) → +exploration (E) → +switching (R) → +feedback → total GA. Drawn twice: for the interquartile range and for the mean excess over the objective. Negative terms are drawn below zero.
 2. **Factorial figure (RQ2/RQ3).** Jitter against time to adapt, one point per tuner arm and condition, with CIs. Read it as a trade-off frontier.
 3. **Time series (FrameMQ Fig. 9 style).** Per-second p99, `cfg_max_flush_wait`, `cfg_max_flush_bytes`, and delivered rate for S, GA and LT, with the disturbance shaded.
 4. **Landscape and paths.** The 0c surface (p99 and cost over wait × bytes at each load), with GA's and LT's trajectories drawn on it. This shows directly whether local search stalls on a valley that PSO crosses.
@@ -362,7 +398,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 - **Exploration dominates the decomposition, and LT is close to GA on adaptation while far lower on jitter.** This is the headline: the jitter is the price of global search on a live system. Their §7.2 threshold fixes "when", but "how far" matters at least as much.
 - **The configuration term dominates (F ≈ GA).** PSO converged somewhere jittery. Then the fitness function, not the tuner design, needs to change: add jitter as a term, or use their dynamic weights.
-- **The switching term dominates.** Reconfiguration has a real cost even for "hot" knobs. That argues for move-pricing tuners (landscape direction B).
+- **The switching term dominates.** Reconfiguration has a real cost even for "hot" knobs. That argues for tuners that charge themselves for each move.
 - **Triggered tuners lose badly on the ramp.** Report it. It bounds where the remedy works.
 - **δ_40 false-triggers on the steady condition and δ_noise doesn't, or the reverse.** That is a direct, concrete answer to FrameMQ's §7.2 proposal.
 
@@ -375,9 +411,10 @@ Every number is reported per arm × condition: the median over repetitions with 
 | 1–3 | Phase 0 (0a–0d), run scripts, go/no-go |
 | 4–5 | Tuner skeleton: dial, signal, CSV, own CPU; arms N, S, O, F, R wired through `--schedule` |
 | 6–7 | PSO (GA, GT) and the local tuner (LA, LT); smoke test on step |
-| 8 | Disk-noise and ramp scripts; full grid overnight |
-| 9–10 | Analysis, figures, one-page write-up |
-| 11 | Email: the decomposition figure, two sentences of findings, and our questions (PSO settings, jitter definition) |
+| 8 | Pilot, one VM session: recalibrate C, the objective and the trigger band, then S, GA, F and R on step, 2 reps. Go on only if S misses the objective at 0.9·C by more than δ_noise (otherwise raise the disturbed load) and GA's jitter stands clear of S's |
+| 9 | Disk-noise and ramp scripts; recalibration, coarse 0c screen and full grid, all in one VM session |
+| 10–11 | Analysis, figures, one-page write-up |
+| 12 | Email: the decomposition figure, two sentences of findings, and our questions (PSO settings, jitter definition) |
 
 **Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` and `RS` are dropped.
 
@@ -399,6 +436,8 @@ Every number is reported per arm × condition: the median over repetitions with 
 - **One cloud VM's local SSD.** The host is shared and the VM may be noisy. 0b quantifies the noise, interleaving spreads drift across arms, and the results are not generalized to other disks or operating systems.
 - **Two knobs on the broker, versus four application knobs in [1].** Fewer dimensions favour local search, so a win for LT on two knobs says less about four. If 0c drops the search to 1-D, the RQ2 global-vs-local result is reported as weak evidence.
 - **Broker knobs, versus application knobs in [1].** The claim is about how a tuner is run, which transfers across domains. The specific numbers don't.
+- **The cliff is partly mikyu's own.** At 50 ms, and at 20 ms / 4 MiB under 0.9·C, the fixed linger caps what 32 workers can deliver. A global search that visits it pays heavily, which could decide the exploration term alone. The decomposition is therefore also reported without the seconds spent there or draining the backlog afterwards.
+- **The tuner reads the metric it is judged on.** This favours every tuner arm equally over what a broker-only tuner could do, and matches [1]'s placement.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
 - **PSO settings [1] leaves unstated are our choices.** They are stated, and RS checks that the conclusions don't hinge on PSO specifics.
 - **R replays GA's trajectory open-loop.** If GA's moves depended on transient state that replay does not reproduce, R − F slightly misattributes. The GA − R residual reports how much.

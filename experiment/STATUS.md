@@ -1,0 +1,58 @@
+# Status
+
+Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-22. Update this file as work lands; the plan itself holds only the design.
+
+| Part | State |
+|---|---|
+| Phase 0: capacity, noise floor, coarse landscape, step-response atlas | Done. Decision: **go** |
+| Phase 0: `max_cache` row | 6 of 9 runs done, not analysed; the smallest size needs a rerun |
+| Null tuner (arm N) | Works, but on the old signal (see Known gaps) |
+| Tuners GA, GT, LA, LT; arms F, R, O | Not started |
+| Pilot, main grid, figures, email to the authors | Not started |
+
+## Next steps
+
+1. **Switch the tuner to the client signal** (§7): read p99 and delivered rate from the bench's `series.csv`, and replace the sliding minimum with the rolling-median baseline (§7.3). `phase0` must pass the tuner the path of the running bench's `series.csv`.
+2. **Build the policies**: PSO (GA, GT), then the hill-climb (LA, LT). They implement the `policy` interface in `tuner/policy.go`. Check them with short runs on any machine.
+3. **Extend the driver to the grid**: the §8 conditions, repetition blocks with GA before its F and R, and turning a `tuner.csv` into a `--schedule` for R.
+4. **Pilot on the VM** (§10): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
+5. **Minimum grid** (§10, about 4 h), then the figures and the email.
+
+## Findings so far
+
+All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM in [VM.md](VM.md). Each landscape cell is a single run. [`results/summary.csv`](results/summary.csv) has every run.
+
+**Capacity.** C = 76.8k msg/s (three runs: 76.7k, 77.9k, 76.8k).
+
+**Noise at 0.5·C.** Run p99 is 11.1 ms with a standard deviation of 0.7 ms. The null tuner adds 0.55 ms, which is not significant (p = 0.13, 5 runs against 10).
+
+**The best setting depends on load.** This is the go decision. Cheapest setting that meets the objective of 11.9 ms:
+
+| Load | `max_flush_wait` / `max_flush_bytes` | p99 | Commits/s |
+|---|---|---|---|
+| 0.25·C | 10 ms / 256 KiB | 9.6 ms | 474 |
+| 0.5·C | 10 ms / 4 MiB | 11.3 ms | 473 |
+| 0.9·C | 10 ms / 64 KiB | 10.8 ms | 698 |
+
+The first two are near-ties with their neighbours, so the real change is between 0.5·C and 0.9·C, where the default (10 ms / 4 MiB) misses the objective at 15.2 ms. Away from the cliff, p99 is nearly flat while commits/s vary about tenfold.
+
+**A cliff at long waits.** At 50 ms and 0.5·C or more, and at 20 ms / 4 MiB under 0.9·C, p99 reaches seconds and as little as 44 % of the load is delivered. The flusher sleeps `max_flush_wait / 8` before each commit, and at most 32 × 8 = 256 messages can be waiting, so throughput is capped near 256 messages per cycle. The cliff should therefore move with the number of producers; that has not been tested.
+
+**The broker cannot see the cliff.** Calls still take about 15 ms at p99 there, because the queueing is in the client. This is why the tuner reads client-side latency.
+
+**Switching is nearly free.** `UpdateQueue` takes 1 to 2.5 ms, and for most moves the extra p99 in the next 10 s is within noise. The exceptions are at 0.9·C: leaving the cliff takes 8 to 9 s to drain the backlog, and moves between 1 ms / 4 MiB and 20 ms / 16 KiB peak at 27 to 36 ms.
+
+**The p99 floor is the disk.** It comes from the tail of `fdatasync`, met twice: a call waits for the commit in flight, then for its own. It differs between physical hosts: the same cells gave 8 to 11 ms in one VM session and 2 to 5 ms in another. Never compare absolute latencies across sessions.
+
+## Known gaps
+
+- **The tuner code predates the current design.** It decides nothing yet, but its `signal_p99_ns` is broker latency and its `floor_ns` is a sliding minimum.
+- **The trigger thresholds were chosen and scored on the same data** (§7.3). The pilot is their first real test.
+- **The load step may be too weak on a fast host**: there the default at 0.9·C missed the objective by only 0.1 ms.
+- **The `max_cache` runs at 16 MiB failed**, because the spec requires at least 32 MiB. The driver now plans 32 MiB.
+
+## Side result: adaptive linger
+
+A prototype replaced the fixed `max_flush_wait / 8` sleep with a wait that ends as soon as writers stop arriving. Against the fixed linger (24 cells each, one run per cell), it removed the cliff and held p99 at 1.7 to 2.4 ms, but did about 4 times the commits of 10 ms / 256 KiB at 0.5·C and used about 70 % more broker CPU. In effect it never waits, so the knobs stop trading latency for cost. One run also had an unexplained stall (p99 1.46 s).
+
+It is not part of this experiment and its code is not on this branch. The untested follow-up is to keep `max_flush_wait` as the limit, and stop waiting once every append in flight is already staged.

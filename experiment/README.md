@@ -1,8 +1,13 @@
 # experiment
 
-Code for [EXPERIMENT.md](../EXPERIMENT.md). Two programs:
+Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). New here? Read its §0 and §3, then [STATUS.md](STATUS.md) for what is done and what comes next.
 
-- **`tuner/`**: the online tuner of §7. It dials a running daemon, reads `append_duration` every control interval, decides, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. It writes `tuner.csv` (§7.4). Today it has one policy, `null` (arm N: it observes and never changes anything). The search tuners GA, GT, LA and LT plug into the same `policy` interface.
+- **[STATUS.md](STATUS.md)**: progress, findings, next steps, known gaps.
+- **[VM.md](VM.md)**, **`vm/`**: the benchmark machine and the scripts that create it and run campaigns on it.
+- **`results/`**: every finished run, compressed, and `summary.csv` with one row per run.
+- **`analysis/`**: Python scripts behind the numbers in the plan and STATUS.md.
+
+- **`tuner/`**: the online tuner of §7. It dials a running daemon, reads a latency signal every control interval, decides, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. The code still reads the broker's `append_duration`; moving it to the client signal of §7 is the first open task. It writes `tuner.csv` (§7.4). Today it has one policy, `null` (arm N: it observes and never changes anything). The search tuners GA, GT, LA and LT plug into the same `policy` interface.
 - **`phase0/`**: plans and runs the calibration campaign of §5. Analysis is done separately, in Python, from the files each run leaves.
 
 ## Build
@@ -13,20 +18,30 @@ go build -o experiment/bin/ ./cmd/mikyu ./experiment/tuner ./experiment/phase0
 
 ## Phase 0
 
-Capacity first, because every later load is a fraction of it:
+The finished campaigns are in `results/`; plan new ones under new names, because `plan` refuses to overwrite a manifest. These commands run on any machine, but only VM runs count (§9).
+
+Capacity comes first, because every later load is a fraction of it:
 
 ```powershell
-experiment/bin/phase0 plan --campaign experiment/runs/0a --stages 0a
-experiment/bin/phase0 run --campaign experiment/runs/0a
+experiment/bin/phase0 plan --campaign experiment/runs/cal-0a --stages 0a
+experiment/bin/phase0 run --campaign experiment/runs/cal-0a
 ```
 
-Then the rest, interleaved in one shuffled order. `--capacity-from` takes C as the median throughput of the finished 0a runs; `--coarse` plans the 4 × 4 × 3 landscape pass instead of the full one:
+Then screen the landscape at 20 s per cell. `--capacity-from` takes C as the median throughput of the finished 0a runs; `--coarse` plans 4 waits × 4 byte limits × 3 loads instead of the full grid:
 
 ```powershell
-experiment/bin/phase0 plan --campaign experiment/runs/p0 --stages 0b,0c,cache,0d --capacity-from experiment/runs/0a
-experiment/bin/phase0 run --campaign experiment/runs/p0
+experiment/bin/phase0 plan --campaign experiment/runs/cal-screen --stages 0c --coarse --capacity-from experiment/runs/cal-0a
+experiment/bin/phase0 run --campaign experiment/runs/cal-screen
 ```
 
+Then confirm the cells that matter, each named `load/wait/bytes`:
+
+```powershell
+experiment/bin/phase0 plan --campaign experiment/runs/cal-confirm --stages 0c --cells 0.5/10ms/64K,0.9/10ms/64K --landscape-window 30s --landscape-reps 3 --capacity-from experiment/runs/cal-0a
+experiment/bin/phase0 run --campaign experiment/runs/cal-confirm
+```
+
+- `--atlas-axes` picks the 0d transitions, and `--warmup` records how many seconds the analysis should discard.
 - `run --dry-run` prints every command without starting anything.
 - `run` resumes: it skips runs that already have a complete result, so an interrupted campaign is rerun with the same command.
 - `--only <prefix>` limits a run to some IDs.
@@ -48,3 +63,31 @@ Per-run outputs are in `experiment/runs/<campaign>/<id>/`:
 - logs from each process.
 
 Raw run directories are ignored by git; each campaign's `manifest.json` is committed.
+
+## Analysis
+
+Unpack the finished runs into `runs/`, and set up Python once:
+
+```powershell
+tar -xzf experiment/results/phase0-runs.tar.gz -C experiment/runs
+cd experiment/analysis
+uv venv
+uv pip install -r requirements.txt
+```
+
+Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
+
+| Command | Shows |
+|---|---|
+| `python noise.py ../runs/phase0` | 0b: run-to-run noise and N − S |
+| `python landscape.py ../runs/phase0` | 0c: the surface at each load, and the cheapest feasible setting |
+| `python atlas.py ../runs/phase0` | 0d: the cost of each switch |
+| `python commit.py ../runs/phase0` | commit latency beside client latency |
+| `python trunc.py ../runs/phase0` | what shorter runs would have shown (§5) |
+| `python cal.py ../runs/phase0` | how well per-second p99s estimate a run's p99 |
+| `python trigger.py ../runs/phase0 ../runs/linger-fixed` | trigger and objective calibration (§7.3, §9) |
+| `python review.py ../runs/phase0 ../runs/linger-fixed` | broker against client latency, and jitter metrics' power (§9) |
+| `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
+| `python summary.py ../runs/<campaign>...` | the rows of `results/summary.csv` |
+
+The archive holds four campaigns: `phase0-0a` (capacity), `phase0` (0b, 0c, `max_cache`, 0d), `linger-fixed` and `linger-adaptive`.
