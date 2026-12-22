@@ -35,15 +35,15 @@ This starts the VM and runs the command detached, so your machine can disconnect
 
 Keep a calibration and the runs that depend on it in **one** command. Each start may land on a different physical host, and the temp disk is wiped.
 
-The pilot (§10) calibrates, then runs S, GA, F and R, in one session of about 50 minutes. `bash -e` stops it at the first failure:
+The pilot (§10) calibrates, picks the disturbed load, then runs S, GA, F and R, in one session of about an hour. `bash -e` stops it at the first failure, including a load check that finds no fitting load:
 
 ```bash
 bash experiment/vm/launch.sh tune 'P=experiment/bin/phase0; R=experiment/runs; D="--data-root /mnt/mikyu"
 $P plan --campaign $R/pilot-0a --stages 0a
 $P run --campaign $R/pilot-0a $D
-$P plan --campaign $R/pilot-0b --stages 0b --noise-reps 5 --null-reps 0 --capacity-from $R/pilot-0a
-$P run --campaign $R/pilot-0b $D
-$P plan --campaign $R/pilot --stages grid --capacity-from $R/pilot-0a --targets-from $R/pilot-0b
+$P plan --campaign $R/pilot-cal --stages 0b,load --noise-reps 5 --null-reps 0 --capacity-from $R/pilot-0a
+$P run --campaign $R/pilot-cal $D
+$P plan --campaign $R/pilot --stages grid --capacity-from $R/pilot-0a --targets-from $R/pilot-cal --disturbed-from $R/pilot-cal
 $P run --campaign $R/pilot $D'
 ```
 

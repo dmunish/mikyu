@@ -41,10 +41,10 @@ experiment/bin/phase0 plan --campaign experiment/runs/cal-confirm --stages 0c --
 experiment/bin/phase0 run --campaign experiment/runs/cal-confirm
 ```
 
-The tuner grid takes its capacity and GA's targets from campaigns of the same VM session:
+The tuner grid takes its capacity, GA's targets and the disturbed load from campaigns of the same VM session. Here `cal` was planned with `--stages 0b,load`; its load check (§10) makes `plan` fail when no load fits. `--disturbed-load` sets the load by hand instead.
 
 ```powershell
-experiment/bin/phase0 plan --campaign experiment/runs/pilot --stages grid --arms S,GA,F,R --conditions step --grid-reps 2 --capacity-from experiment/runs/cal-0a --targets-from experiment/runs/cal-0b
+experiment/bin/phase0 plan --campaign experiment/runs/pilot --stages grid --arms S,GA,F,R --conditions step --grid-reps 2 --capacity-from experiment/runs/cal-0a --targets-from experiment/runs/cal --disturbed-from experiment/runs/cal
 experiment/bin/phase0 run --campaign experiment/runs/pilot
 ```
 
@@ -97,6 +97,7 @@ Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
 | `python trigger.py ../runs/phase0 ../runs/linger-fixed` | trigger and objective calibration (§7.3, §9) |
 | `python review.py ../runs/phase0 ../runs/linger-fixed` | broker against client latency, and jitter metrics' power (§9) |
 | `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
+| `python pilot.py ../runs/pilot` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
 | `python summary.py ../runs/<campaign>...` | the rows of `results/summary.csv` |
 
 The archive holds four campaigns: `phase0-0a` (capacity), `phase0` (0b, 0c, `max_cache`, 0d), `linger-fixed` and `linger-adaptive`.

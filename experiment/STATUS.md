@@ -9,15 +9,16 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Null tuner (arm N) | Works on the client signal and rolling-median baseline; checked in one short laptop run |
 | Tuner GA (PSO) and the trigger | Built; the trigger replayed on Phase 0, GA checked in one short laptop run |
 | Driver for the grid: arms S, N, GA, F, R; conditions steady, step, ramp | Built; checked in one tiny laptop pilot |
-| Tuners GT, LA, LT; arm O; the noise condition; analysis of grid runs | Not started |
+| Load check that picks the pilot's disturbed load | Built; checked on made-up runs and a laptop |
+| Pilot analysis (`analysis/pilot.py`) | Built; checked on made-up runs (`test_pilot.py`) and a laptop pilot |
+| Tuners GT, LA, LT; arm O; the noise condition; the composite series E and the grid's figures | Not started |
 | Pilot, main grid, figures, email to the authors | Not started |
 
 ## Next steps
 
-1. **Write the pilot's analysis**: jitter (§9) per arm, whether S misses the objective under load, and the decomposition without E.
-2. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, then S, GA, F and R on the load step, 2 repetitions. Stop and rethink if the step doesn't push S past the objective, or GA's jitter doesn't stand clear of S's.
-3. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
-4. **Minimum grid** (§10, about 4 h), then the figures and the email.
+1. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, pick the disturbed load, then S, GA, F and R on the load step, 2 repetitions. `analysis/pilot.py` judges the two gates of §10; stop and rethink if either fails, or if the load check finds no fitting load. In Phase 0 the default missed the objective by only about 12 % at 0.9·C, against the 20 % asked for, so expect 0.95·C or a stop.
+2. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
+3. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
 ## Findings so far
 
@@ -35,7 +36,7 @@ All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM
 | 0.5·C | 10 ms / 4 MiB | 11.3 ms | 473 |
 | 0.9·C | 10 ms / 64 KiB | 10.8 ms | 698 |
 
-The first two are near-ties with their neighbours, so the real change is between 0.5·C and 0.9·C, where the default (10 ms / 4 MiB) misses the objective at 15.2 ms. Away from the cliff, p99 is nearly flat while commits/s vary about tenfold.
+The first two are near-ties with their neighbours, so the real change is between 0.5·C and 0.9·C, where the default (10 ms / 4 MiB) misses the objective (median 13.4 ms over 7 runs). Away from the cliff, p99 is nearly flat while commits/s vary about tenfold.
 
 **A cliff at long waits.** At 50 ms and 0.5·C or more, and at 20 ms / 4 MiB under 0.9·C, p99 reaches seconds and as little as 44 % of the load is delivered. The flusher sleeps `max_flush_wait / 8` before each commit, and at most 32 × 8 = 256 messages can be waiting, so throughput is capped near 256 messages per cycle. The cliff should therefore move with the number of producers; that has not been tested.
 

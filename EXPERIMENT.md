@@ -351,7 +351,7 @@ steady vs {step, noise} mirrors FrameMQ's 2×2.
 
 ## 9. Measurement and reporting
 
-**Objective.** L_t = 1.1 × the median p99 of S at 0.5·C, measured at the start of each VM session, because the disk's fsync tail differs between hosts. For the 0b runs that gives 11.9 ms, which S meets at 0.25·C and 0.5·C and misses at 0.9·C (15.2 ms). On a faster host the margin at 0.9·C can be within noise (5.1 ms against 5.0 ms), so the pilot (§10) checks it.
+**Objective.** L_t = 1.1 × the median p99 of S at 0.5·C, measured at the start of each VM session, because the disk's fsync tail differs between hosts. For the 0b runs that gives 11.9 ms, which S meets at 0.25·C and 0.5·C and misses at 0.9·C by about 12 % (median 13.4 ms over the 7 Phase 0 runs that hold S there, 12.7 to 15.2). On a faster host the margin at 0.9·C can be within noise (5.1 ms against 5.0 ms), so the pilot (§10) checks it.
 
 Every number is reported per arm × condition: the median over repetitions with a 95 % bootstrap CI. **Delivered rate is always shown next to latency.**
 
@@ -413,10 +413,17 @@ Every number is reported per arm × condition: the median over repetitions with 
 | 1–3 | Phase 0 (0a–0d), run scripts, go/no-go |
 | 4–5 | Tuner skeleton: dial, signal, CSV, own CPU; arms N, S, O, F, R wired through `--schedule` |
 | 6–7 | PSO (GA, GT) and the local tuner (LA, LT); smoke test on step |
-| 8 | Pilot, one VM session: recalibrate C, the objective and the trigger band, then S, GA, F and R on step, 2 reps. Go on only if S misses the objective at 0.9·C by more than δ_noise (otherwise raise the disturbed load) and GA's jitter stands clear of S's |
+| 8 | Pilot, one VM session: recalibrate C, the objective and the trigger band, pick the disturbed load, then S, GA, F and R on step, 2 reps. Go on only if both gates below pass |
 | 9 | Disk-noise and ramp scripts; recalibration, coarse 0c screen and full grid, all in one VM session |
 | 10–11 | Analysis, figures, one-page write-up |
 | 12 | Email: the decomposition figure, two sentences of findings, and our questions (PSO settings, jitter definition) |
+
+**Load check.** Before the pilot's grid runs, S and 10 ms / 64 KiB (the cheapest setting within the objective at 0.9·C in Phase 0) each run twice for 60 s at 0.9·C and 0.95·C, in the same session. The disturbed load is the lightest one at which every S run misses the objective as gate 1 below asks, and every run of the other setting meets it while delivering at least 95 %. The first condition leaves the tuner something to fix, the second shows that a fix exists. If neither load fits, the session stops before the grid. Wherever this plan says 0.9·C for the step or the ramp, the grid uses the load picked here.
+
+**Pilot gates** (`experiment/analysis/pilot.py`), fixed before the pilot runs:
+
+1. S misses the objective during the step: in every repetition its p99 over the disturbed window is more than δ_noise (20 %) above the objective, and its median second is above it too, so that a single stall can't pass the gate. The 7 Phase 0 runs at 0.9·C would not pass: over the same measure they miss by 3 to 17 %, which is why the load check also tries 0.95·C.
+2. GA's jitter stands clear of S's: every GA run has a larger interquartile range than every S run, and the mean is at least 36 % larger, the smallest change 2 repetitions detect at a CV of 0.13.
 
 **Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` and `RS` are dropped.
 
