@@ -33,12 +33,12 @@ Its future-work section proposes threshold-based updates as the remedy, but does
 | Loads are fractions of measured sync capacity | Capacity under `sync` depends heavily on the disk and worker count, so a fixed rate would mean a different load on each machine | — |
 | One Azure Linux VM with data on its local SSD | A network-attached disk adds other tenants' noise and throughput caps or burst credits, which a tuner could end up adapting to | — |
 | Randomized interleaved run order, bootstrap CIs, repetitions sized from noise | Otherwise drift lands on one arm | Mytkowicz et al. [10], Kalibera & Jones [11] |
-| Budget-matched random search (optional) | Checks that PSO's structure buys anything | Schmied et al. [6]: random search was within 4 % of BO/RL |
+| Rivals: a good fixed setting, step-capped PSO, random search, safe Bayesian optimization | They test whether any tuner beats a well-chosen setting, whether step size or the algorithm drives the jitter, and whether PSO's structure buys anything | Group Commit Self-Clocks [15]: a tuned flush delay gains little under load; Schmied et al. [6]: random search was within 4 % of BO/RL; SafeOpt [9] |
 | Two coupled knobs, `max_flush_wait` × `max_flush_bytes` (§4.1) | In 1-D, PSO degenerates toward grid search and a local climb can hardly lose, so the global-vs-local factor would be decided by the setup | FrameMQ searched 4-D [1] |
 | The tuner's three costs: its own process, its polling load on the broker (arm N), contention on a shared machine (§7.4) | Tuner overhead is usually unreported | FrameMQ §7.2 lists the abstraction's own cost as unmeasured [1] |
 
 Out of scope, with the reason:
-- **A learned or Bayesian tuner (BO, RL; DMSConfig [2] for Kafka is the closest broker example).** The question is about *how a tuner is run* (when, how far, at what cost), not which optimizer is best. The literature says the field needs evaluation more than another optimizer.
+- **A learned tuner (RL; DMSConfig [2] for Kafka is the closest broker example).** The question is about *how a tuner is run* (when, how far, at what cost), not which optimizer is best. One Bayesian tuner, SB, is included as a rival because it limits exploration by a safety rule instead of a step size.
 - **Context-aware lookup tuning** (load → precomputed config, as in Oboe [13]). Its map would come from Phase 0 and would nearly equal arm O under a load step. It is noted as a §11 follow-up.
 - **Netem and cross-layer codec + broker tuning.** These belong to the collaboration proposal (§11), not the first result.
 
@@ -238,10 +238,22 @@ All terms are therefore in the same unit. The atlas (0d) checks the switching te
 
 The same ablations can be run for LT if its jitter is not already near S. Report "not needed" if so.
 
+### Rivals
+
+These run in a follow-up campaign (§10) beside S, GA and LT, and are compared with LT within each repetition block.
+
+| Arm | What | Question |
+|---|---|---|
+| **W** good fixed setting | 10 ms / 64 KiB, untouched: the cheapest setting within the objective at 0.9·C in Phase 0 | Does a tuner beat one well-chosen setting? |
+| **GC** step-capped PSO | GA, but no applied setting is more than one ×√2 step per axis from the one before it (§7.1) | Is GA's jitter due to its jumps, or to PSO itself? GA and GC differ only in the cap. |
+| **RS** random search | GA's budget, timing and first six settings, but every later setting is drawn uniformly (§7.1) | Does PSO's structure buy anything? If RS ≈ GA, it doesn't. |
+| **SB** safe Bayesian optimization | Always on; keeps to settings its model expects to meet the objective, when it knows any (§7.5) | Does a model of the system make always-on exploration safe? |
+
+**What would count for LT against W,** fixed before the run: fewer seconds over the objective, or fewer commits per second without more seconds over it. If neither interval clears zero, the finding is that a good fixed setting is enough for these loads.
+
 ### Optional
 
-- **RS** random search, budget-matched to GA (the same number of configurations evaluated per iteration). This is the sanity baseline from [6]. If RS ≈ GA, PSO's structure buys nothing here.
-- **LM** model-decided local tuner: LT with a general-purpose decision model choosing each move (§7.5). It asks whether the model picks better moves than LT's rule. It is run only after the main grid.
+- **LM** model-decided local tuner: LT with a general-purpose decision model choosing each move (§7.6). It asks whether the model picks better moves than LT's rule. It is run only after the main grid.
 
 ---
 
@@ -268,6 +280,8 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 - **Swarm and coefficients:** 6 particles; inertia 0.7, cognitive and social 1.5 [7, 8]. Positions are clamped to bounds. Particles start scattered uniformly and at rest, and the swarm moves once all 6 are scored.
 - **Memory:** each particle keeps its last 3 scores (`--pso-remember`). Textbook PSO keeps the best score forever, so after a load change it would still trust a setting that was only good at the old load. [1] doesn't say what it does.
 - **Timing:** each particle is applied for one dwell, 2 s to settle and 2 s measured, so an iteration takes 24 s and a run holds 10. The swarm runs continuously. In 0d most moves cost nothing measurable in that time; leaving the cliff takes 8–9 s, and that backlog counts against the particles that follow, as it would on any live system. The values [1] leaves unstated are ours, and are stated as such.
+- **GC only:** the cap applies to the live system, not just to each particle's velocity. Particles are tried one after another, so capping velocity alone would still jump from one particle to the next. A particle is moved to the nearest point within one step per axis of the current setting, scored there, and its velocity becomes the move it really made. A step may change both axes at once, where LT's changes one.
+- **RS only:** when the swarm would move, all six positions are drawn afresh. Scores expire as GA's do. With the same seed, RS and GA try the same first six settings.
 - **GT only:** the swarm stays idle in Hold. Entering Adapt scatters a new swarm over the whole range, as GA's is, with one particle at the current setting; a swarm seeded near the current setting would change "how far" as well as "when". On returning to Hold (§7.3) GT applies gBest. Because the fitness can prefer a setting that slightly misses the objective, gBest may trigger the next search.
 
 ### 7.2 Local: safe hill-climb (LA, LT)
@@ -324,7 +338,18 @@ A tuner's cost lands in three places, each measured differently:
 
 This is also the measurement FrameMQ §7.2 lists as missing ("profile the CPU and memory usage" of the abstraction).
 
-### 7.5 Optional: a decision model picks the move (LM)
+### 7.5 Safe Bayesian optimization (SB)
+
+SafeOpt [9] in its form with a separate safety constraint [16]: minimize commits per second subject to p99 ≤ L_t.
+
+- **Models:** two Gaussian processes, one for ln(p99 / L_t) and one for ln(commits/s), over the two knobs and the log of the offered load. The load is a context [17], as in OnlineTune [3], so what was safe at a quiet load counts for less at a heavy one, and is remembered when that load returns. Nothing expires.
+- **Candidates:** every setting a whole number of ×√2 steps from the starting one.
+- **Safe set:** candidates whose upper bound (mean + 2 standard deviations) meets the objective. SB holds the least certain one that could be the cheapest, or whose reading could prove another setting safe.
+- **Nothing known to be safe,** which is what a load step does to the default: SB takes the setting within one step per axis that could be fastest, a shorter wait first on a tie.
+- **Readings:** GA's timing, 2 s to settle and 2 s measured; a held setting is read every 2 s. A reading is capped at 4 × L_t, and one that delivers under 95 % of the load counts as the cap.
+- **Model settings:** squared-exponential kernels fitted to Phase 0's 48 landscape runs by marginal likelihood (`experiment/analysis/gp.py`). For latency: amplitude 1, length 0.4 of the search range, 1.0 in log load. For commits: 1, 0.4 and 2. Reading noise is 0.1, close to the 0.12 measured in 0b.
+
+### 7.6 Optional: a decision model picks the move (LM)
 
 LM keeps LT's trigger (δ_noise), step size, trust region, cooldown, revert rule and relax path. Only the choice of move differs, so LM − LT isolates the decider.
 
@@ -375,6 +400,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 - **Adaptation:** time to adapt at each edge, measured as the seconds until p99 has been within the objective for 5 s in a row.
 - **Tuner designs (the 2×2):** each choice's effect as a factor, from logarithms paired within blocks, with their interaction.
+- **Rivals:** each rival minus LT, paired within blocks: seconds over the objective, mean excess, IQR and commits/s. For GA, GC and RS also the median fitness of the settings tried in each half of the disturbed window, which shows whether the search learns.
 - **Safety:** the number of unsafe intervals (2 s intervals over the objective that follow a move made while within it, up to the next move or the first good interval, leaving out moves whose interval holds a load change), and SLO-violating seconds overall.
 - **Configuration moves:** how many, and the total normalized log-distance travelled, per axis and overall.
 - **Cost:**
@@ -394,11 +420,13 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 ### Deliverables
 
-1. **Decomposition figure (RQ1).** One waterfall of jitter per condition: S → +observation (N) → +configuration (F) → +exploration (E) → +switching (R) → +feedback → total GA. Drawn for the interquartile range and for the mean excess over the objective, each with and without the overloaded seconds (§12). Terms that lower jitter step down.
-2. **Factorial figure (RQ2/RQ3).** Jitter against time to adapt, one point per tuner arm and condition, with CIs. Read it as a trade-off frontier.
-3. **Time series (FrameMQ Fig. 9 style).** Per-second p99, `cfg_max_flush_wait`, `cfg_max_flush_bytes`, and delivered rate for S, GA and LT, with the disturbance shaded.
-4. **Landscape and paths.** The 0c surface (p99 and cost over wait × bytes at each load), with the settings GA and LT visited drawn on it. This shows directly whether local search stalls on a valley that PSO crosses.
-5. **Step-response atlas.** A heatmap of transient cost over a→b at each load.
+Figures 2 and 3 on the load step are the main ones; the rest are supporting (`figures.py --all`).
+
+1. **Decomposition figure (RQ1).** One waterfall of jitter per condition: S → +configuration (F) → +exploration (E) → +switching (R) → +running the tuner (observation and feedback, GA − R) → total GA. Drawn for the mean excess over the objective; `grid.py` reports the interquartile range too, and both without the overloaded seconds (§12). Terms that lower it step back.
+2. **Factorial figure (RQ2/RQ3).** Mean excess over the objective: one dot per repetition and the median, one row per arm. Seconds over the objective, time to adapt and the CIs are in `grid.py`'s report.
+3. **Time series (FrameMQ Fig. 9 style).** Per-second p99 and `cfg_max_flush_wait` for the median runs of S, GA and LT, with the disturbance shaded.
+4. **Landscape and paths.** The settings map at each load, shaded by whether p99 is within the objective, over it, or over ten times it, with the settings GA and LT visited drawn on it. This shows directly whether local search stalls on a valley that PSO crosses.
+5. **Step-response atlas.** The transient cost of each a→b switch, one dot per load.
 6. **Table** in the style of FrameMQ's Table 2.
 
 ### Expected outcomes and what each would mean
@@ -430,7 +458,19 @@ Every number is reported per arm × condition: the median over repetitions with 
 1. S misses the objective during the step: in every repetition its median second's p99 over the disturbed window is above the objective, so S is late more often than not, and a single stall can't pass the gate. How far above is not part of the gate: S's p99 rises only about 20 % from 0.5·C to 0.9·C, and a load heavy enough for a wide miss makes S's own jitter erratic, which hides GA's. This gate was settled on calibration runs of fixed settings, before any GA run on the VM. In those runs S at 0.9·C is over the objective in 73 % of seconds, against 11 to 13 % for 10 ms / 64 KiB, and the 7 Phase 0 runs at 0.9·C pass too.
 2. GA's jitter stands clear of S's: every GA run has a larger interquartile range than every S run, and the mean is at least 36 % larger, the smallest change 2 repetitions detect at a CV of 0.13.
 
-**Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` and `RS` are dropped.
+**Workload check, before the rivals** (`experiment/analysis/shift.py`). A tuner is only worth having where W fails and another setting works, so one short VM session looks for such a case. Six settings are held still, 2 runs of 45 s each: 10 ms with 4 MiB (S), 64 KiB (W) and 16 KiB, and 5, 2 and 0.5 ms with 4 MiB. Each workload's loads are fractions of its own capacity, measured with S in the same session:
+
+| Workload | Loads | Why W might fail |
+|---|---|---|
+| 32 producers, 1 KiB messages | 1.0, 1.1, 1.2 | heavier than the load W was picked at |
+| 32 producers, 128-byte messages | 0.95 | at most about 40 KiB can wait at once, so 64 KiB is never reached and W acts like S |
+| 4 producers, 1 KiB messages | 0.95 | at most about 34 KiB can wait at once, likewise |
+
+The objective comes from S at the usual workload, as in §5. A run meets it if its median second's p99 is within it and at least 95 % of the load is delivered. A setting works if both runs meet it and fails if neither does; anything else is unclear and gets more runs before it counts. The rivals then run on the workloads where W fails and another setting works. If there are none, the finding is that one good setting was enough for every workload tried.
+
+**Rivals.** One further VM session: S, W, GA, GC, RS, SB and LT on step and ramp, 5 repetitions, 70 runs, about 5 h plus recalibration. The ramp is a weak test of W, because it never exceeds the step's load; the workloads from the check above are the strong one.
+
+**Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` is dropped.
 
 **Minimum viable version.** Phase 0 plus arms S, N, F, R, GA and LT on `steady` and `step` only, 5 reps: about 4 h of grid runs, on top of about 3½ h (coarse 0c) or 5½ h (full) for Phase 0. That already answers RQ1 and gives the headline comparison.
 
@@ -453,9 +493,12 @@ Every number is reported per arm × condition: the median over repetitions with 
 - **The cliff is partly mikyu's own.** At 50 ms, and at 20 ms / 4 MiB under 0.9·C, the fixed linger caps what 32 workers can deliver. A global search that visits it pays heavily, which could decide the exploration term alone. The decomposition is therefore also reported without the seconds spent there or draining the backlog afterwards: those in which the client owes more than 25 ms of load, and the one after each.
 - **The tuner reads the metric it is judged on.** This favours every tuner arm equally over what a broker-only tuner could do, and matches [1]'s placement.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
-- **PSO settings [1] leaves unstated are our choices.** They are stated, and RS checks that the conclusions don't hinge on PSO specifics.
+- **PSO settings [1] leaves unstated are our choices.** They are stated, and RS and GC check that the conclusions don't hinge on PSO specifics.
 - **GA's and GT's fitness doesn't treat the objective as a limit.** It is [1]'s form, which penalizes distance from both targets, so a slightly late setting with the right number of commits wins. At 0.9·C, 10 ms / 256 KiB (12.8 ms, 417 commits/s) scores 0.11, while the cheapest setting that meets the 11.9 ms objective, 10 ms / 64 KiB (10.8 ms, 698), scores 0.85. GA can therefore settle just above the objective by design. LT treats it as a limit, so their times within the objective don't compare like for like; the configuration term (F − S) shows the effect.
 - **LT was refined on what 0c and the pilot showed, and on a made-up queue** (`experiment/tuner/climb_test.go`), before any run of it on the VM: how a move is judged, when it stops, and the limit on relaxing. FrameMQ's search got no such care beyond what [1] states, except for expiring its memory.
+- **W has hindsight, and the load is picked to suit it.** It is the best of Phase 0's settings near the step's load, and the load check keeps only a load at which W meets the objective. The comparison therefore favours W: it stands for an operator who has already measured this system. The ramp tests it at other loads, all below that one.
+- **SB is told the offered load; the other tuners see only the delivered share.** Its models are also fitted to Phase 0 on the same queue. Both favour SB.
+- **SB and LT treat the objective as a limit; GA, GC and RS use [1]'s fitness.** Compare SB with LT, and GC and RS with GA. Across those groups the goal differs as well as the search.
 - **R makes each of GA's moves in two updates.** GA changes both knobs in one `UpdateQueue`; a schedule changes one key at a time. R therefore spends about a millisecond per move at a mixed setting (one update took 1.1 ms on the VM), and pays for one more update.
 - **R replays GA's trajectory open-loop.** If GA's moves depended on transient state that replay does not reproduce, R − F slightly misattributes. The GA − R residual reports how much.
 
@@ -490,5 +533,11 @@ Every number is reported per arm × condition: the median over repetitions with 
 [13] Z. Akhtar et al. "Oboe: Auto-tuning Video ABR Algorithms to Network Conditions." SIGCOMM 2018.
 
 [14] Google. "Gemini Decisions API." https://aistudio.google.com/docs/decisions-api
+
+[15] Mandarapu, Kunkunuru. "Group Commit Self-Clocks." arXiv:2606.18187, 2026 (preprint, not peer reviewed).
+
+[16] F. Berkenkamp, A. Krause, A. P. Schoellig. "Bayesian Optimization with Safety Constraints: Safe and Automatic Parameter Tuning in Robotics." arXiv:1602.04450.
+
+[17] A. Krause, C. S. Ong. "Contextual Gaussian Process Bandit Optimization." NIPS 2011.
 
 Related, used for framing but not cited in the design: D. Chen, S. Henning, K. Matteussi, R. Rabiser, "Performance Optimization in Stream Processing Systems: Experiment-Driven Configuration Tuning for Kafka Streams," HotCloudPerf 2026, arXiv:2603.04027; P. Chen, J. Gong, T. Chen, "Accuracy Can Lie: On the Impact of Surrogate Model in Configuration Tuning," IEEE TSE 2025, doi:10.1109/TSE.2025.3525955.
