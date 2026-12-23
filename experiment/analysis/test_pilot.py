@@ -4,13 +4,13 @@ import csv, json, os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAG = 0.1  # the measured window starts this long after the series clock
 
-def campaign(root, p99, reps=2, skip=(), tuner_error=(), replay_cfg=None):
+def campaign(root, p99, reps=2, arms=("S", "GA", "F", "R"), skip=(), tuner_error=(), replay_cfg=None):
     """p99(arm, second, rep) gives each second's p99 in ms, or None for a second without calls."""
     runs = []
     for rep in range(1, reps + 1):
-        for arm in ("S", "GA", "F", "R"):
+        for arm in arms:
             run = dict(id=f"grid-step-{arm}-r{rep:02d}", stage="grid", arm=arm, condition="step", rep=rep, duration="4m0s", disturb_at="1m0s", recover_at="3m0s", rate=1000)
-            if arm == "GA": run["targets"] = dict(objective="10ms", commit_target=500)
+            if arm in ("GA", "LT"): run["targets"] = dict(objective="10ms", commit_target=500)
             runs.append(run)
             if (arm, rep) in skip: continue
             bench = f"{root}/{run['id']}/bench/b"; os.makedirs(bench)
@@ -25,7 +25,7 @@ def campaign(root, p99, reps=2, skip=(), tuner_error=(), replay_cfg=None):
                     v, load = p99(arm, t, rep), 3600 if 60 < t <= 180 else 1000
                     cfg = replay_cfg if arm == "R" and replay_cfg else 1000000
                     w.writerow([t + LAG, "measure", load, load if v else 0, load // 8 if v else 0, 2e6 if v else "", v * 1e6 if v else "", 500, 0.5, cfg, 65536])
-            if arm == "GA":
+            if arm in ("GA", "LT"):
                 with open(f"{root}/{run['id']}/tuner.csv", "w", newline="") as f:
                     csv.writer(f).writerows([["state", "decision", "update_error"], ["adapt", "apply:particle", ""], ["adapt", "hold", ""], ["error", "none", "gone"]])
     json.dump(dict(capacity=4000, runs=runs), open(root + "/manifest.json", "w"))
@@ -72,4 +72,8 @@ assert "1. S is over the objective in its median second, in every run: FAIL" in 
 out = report(p99=lambda arm, t, rep: None if arm == "S" and t == 90 else clean(arm, t, rep), skip={("F", 2)}, tuner_error={("GA", 1)}, replay_cfg=2000000)
 for want in ("grid-step-F-r02: not completed", "grid-step-GA-r01: not completed", "grid-step-S-r01: 1 disturbed seconds completed no calls", "matched GA's setting in only 0%"):
     assert want in out, (want, out)
+
+# A tuner arm outside the decomposition gets its own checks and row.
+out = report(p99=lambda arm, t, rep: clean("S" if arm == "LT" else arm, t, rep), arms=("S", "LT"))
+assert "grid-step-LT-r01 made 1 moves" in out and line(out, "  LT ", "120/120")[2] == "2.00", out
 print("ok")

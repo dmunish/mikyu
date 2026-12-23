@@ -28,29 +28,31 @@ type gridOptions struct {
 	Targets    targets
 }
 
-// targets are what GA's fitness aims at, measured in the same session (EXPERIMENT.md §7.1, §9).
+// targets are what the tuners aim at, measured in the same session (EXPERIMENT.md §7.1, §9).
 type targets struct {
 	Objective duration `json:"objective"`     // L_t: 1.1 × the static default's median p99 at half capacity
 	Commits   float64  `json:"commit_target"` // C_t: its median commits per second there
 }
 
 // gridArms maps the arms the driver can run to the tuner policy beside them.
-var gridArms = map[string]string{"S": "", "N": "null", "GA": "ga", "F": "", "R": ""}
+var gridArms = map[string]string{"S": "", "N": "null", "GA": "ga", "GT": "gt", "LA": "la", "LT": "lt", "F": "", "R": ""}
+
+// aims reports whether an arm's tuner works towards the targets.
+func aims(arm string) bool { return gridArms[arm] != "" && arm != "N" }
 
 // buildGrid plans repetition blocks: each holds every arm × condition once in random order, except that GA precedes the F and R built from it.
 func buildGrid(base run, o planOptions) ([]run, error) {
 	g := o.Grid
 	for _, arm := range g.Arms {
 		if _, ok := gridArms[arm]; !ok {
-			return nil, fmt.Errorf("arm %q is not built (have: S, N, GA, F, R)", arm)
+			return nil, fmt.Errorf("arm %q is not built (have: S, N, GA, GT, LA, LT, F, R)", arm)
 		}
 	}
-	tuned := slices.Contains(g.Arms, "GA")
-	if !tuned && (slices.Contains(g.Arms, "F") || slices.Contains(g.Arms, "R")) {
+	if !slices.Contains(g.Arms, "GA") && (slices.Contains(g.Arms, "F") || slices.Contains(g.Arms, "R")) {
 		return nil, errors.New("arms F and R are built from GA's run; add GA")
 	}
-	if tuned && (g.Targets.Objective <= 0 || g.Targets.Commits <= 0) {
-		return nil, errors.New("arm GA needs --targets-from, or --objective and --commit-target")
+	if slices.ContainsFunc(g.Arms, aims) && (g.Targets.Objective <= 0 || g.Targets.Commits <= 0) {
+		return nil, errors.New("the tuner arms need --targets-from, or --objective and --commit-target")
 	}
 	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x9e3779b97f4a7c15))
 	var out []run
@@ -68,11 +70,11 @@ func buildGrid(base run, o planOptions) ([]run, error) {
 				r.Duration = duration(g.Timeline[0] + g.Timeline[1] + g.Timeline[2])
 				r.DisturbAt, r.RecoverAt = duration(g.Timeline[0]), duration(g.Timeline[0]+g.Timeline[1])
 				r.ID = gridID(cond, arm, rep)
-				switch arm {
-				case "GA":
+				if aims(arm) {
 					t := g.Targets
 					r.Targets, r.TunerSeed = &t, uint64(rep)
-				case "F", "R":
+				}
+				if arm == "F" || arm == "R" {
 					r.Source = gridID(cond, "GA", rep)
 				}
 				block = append(block, r)

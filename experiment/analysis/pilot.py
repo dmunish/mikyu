@@ -50,11 +50,12 @@ for r in runs:
 planned = [r for r in m["runs"] if r["stage"] == "grid"]
 if not G: raise SystemExit("no completed grid runs in this campaign")
 aims = [r["targets"] for r in planned if r.get("targets")]
-if not aims: raise SystemExit("this campaign has no GA run, so it carries no objective")
+if not aims: raise SystemExit("this campaign has no tuner run, so it carries no objective")
 OBJ, COMMITS = secs(aims[0]["objective"]) * 1e3, aims[0]["commit_target"]
 print(f"capacity {m['capacity']:.0f} msg/s, objective p99 <= {OBJ:.1f} ms, commit target {COMMITS:.0f}/s, step to {m.get('disturbed_load') or 0:g} of capacity; {len(G)} of {len(planned)} runs complete")
 M = {k: measure(r, OBJ) for k, r in G.items()}
-ORDER = ["S", "N", "F", "R", "GA"]
+ORDER = ["S", "N", "F", "R", "GA", "GT", "LA", "LT"]
+TUNERS = ("GA", "GT", "LA", "LT")
 arms = [a for a in ORDER if any(k[2] == a for k in G)]
 
 print("\nRUN CHECKS")
@@ -74,7 +75,7 @@ for (c, rep, arm), r in sorted(G.items()):
         both = A.keys() & B.keys(); same = sum(A[t] == B[t] for t in both) / max(len(both), 1)
         print(f"  {i} was on GA's setting in {same:.0%} of seconds")
         if same < 0.95: notes.append(f"{i}: matched GA's setting in only {same:.0%} of seconds, so R - F and GA - R mix")
-    if arm == "GA":
+    if arm in TUNERS:
         W = window(x["secs"], secs(r["m"]["disturb_at"]), secs(r["m"]["recover_at"]))
         tried = sum(t["decision"].startswith("apply:") for t in r["tun"]); weak = sum(y["got"] < 0.95 * y["sent"] for y in W) / len(W)
         print(f"  {i} made {tried} moves and delivered under 95 % of the load in {weak:.0%} of disturbed seconds")

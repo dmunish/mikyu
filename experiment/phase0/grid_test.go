@@ -19,7 +19,7 @@ func gridPlan() planOptions {
 	o := fullPlan()
 	o.Stages = []string{"grid"}
 	o.Grid = gridOptions{
-		Arms: []string{"S", "N", "GA", "F", "R"}, Conditions: []string{"steady", "step", "ramp"}, Reps: 5, Disturbed: 0.9,
+		Arms: []string{"S", "N", "GA", "GT", "LA", "LT", "F", "R"}, Conditions: []string{"steady", "step", "ramp"}, Reps: 5, Disturbed: 0.9,
 		Timeline: [3]time.Duration{time.Minute, 2 * time.Minute, time.Minute},
 		Targets:  targets{Objective: duration(11900 * time.Microsecond), Commits: 473},
 	}
@@ -32,16 +32,16 @@ func TestGridBlocksRunGABeforeWhatItFeeds(t *testing.T) {
 		o.Seed = seed
 		m, err := buildPlan(o)
 		require.NoError(t, err)
-		require.Len(t, m.Runs, 75)
+		require.Len(t, m.Runs, 120)
 		seen := map[string]bool{}
 		for i, r := range m.Runs {
-			require.Equal(t, i/15+1, r.Rep, "a block finishes before the next begins")
+			require.Equal(t, i/24+1, r.Rep, "a block finishes before the next begins")
 			require.False(t, seen[r.ID])
 			seen[r.ID] = true
 			if r.Source != "" {
 				require.True(t, seen[r.Source], "seed %d: %s before %s", seed, r.ID, r.Source)
 			}
-			require.Equal(t, r.Arm == "GA", r.Targets != nil)
+			require.Equal(t, r.Tuner != "" && r.Tuner != "null", r.Targets != nil)
 		}
 	}
 }
@@ -76,7 +76,7 @@ func TestGridRefusesWhatItCannotRun(t *testing.T) {
 	for want, change := range map[string]func(*planOptions){
 		"add GA":           func(o *planOptions) { o.Grid.Arms = []string{"S", "F"} },
 		"--targets-from":   func(o *planOptions) { o.Grid.Targets = targets{} },
-		"arm \"LT\"":       func(o *planOptions) { o.Grid.Arms = []string{"LT"} },
+		"arm \"O\"":        func(o *planOptions) { o.Grid.Arms = []string{"O"} },
 		"condition \"net":  func(o *planOptions) { o.Grid.Conditions = []string{"netem"} },
 		"cannot share":     func(o *planOptions) { o.Stages = []string{"0b", "grid"} },
 		"needs the capaci": func(o *planOptions) { o.Capacity = 0 },
@@ -175,6 +175,14 @@ func TestTunerArgsCarryTheTargets(t *testing.T) {
 	require.Contains(t, args, "--policy ga")
 	require.Contains(t, args, "--objective 11.9ms --commit-target 473.000 --seed 1")
 	require.NotContains(t, strings.Join(tunerArgs(gridRun(t, "N"), "tcp://127.0.0.1:1", "dir"), " "), "--objective")
+}
+
+func TestEveryTunerArmGetsItsPolicy(t *testing.T) {
+	for arm, policy := range map[string]string{"GA": "ga", "GT": "gt", "LA": "la", "LT": "lt"} {
+		args := strings.Join(tunerArgs(gridRun(t, arm), "tcp://127.0.0.1:1", "dir"), " ")
+		require.Contains(t, args, "--policy "+policy+" ")
+		require.Contains(t, args, "--objective 11.9ms")
+	}
 }
 
 func TestTargetsFromPhase0(t *testing.T) {

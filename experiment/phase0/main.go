@@ -67,15 +67,15 @@ func planCmd(args []string) error {
 	cells := fs.String("cells", "", "0c confirmation: only these load/wait/bytes cells, comma-separated, e.g. 0.5/10ms/64K,0.9/10ms/256K")
 	axes := fs.String("atlas-axes", "", "0d: only these transition axes, comma-separated (wait-far, bytes-far, diag-up, diag-cross, segment-age, wait-near, bytes-near); empty is all")
 	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
-	arms := fs.String("arms", "S,GA,F,R", "grid: comma-separated arms (S, N, GA, F, R)")
+	arms := fs.String("arms", "S,GA,F,R", "grid: comma-separated arms (S, N, GA, GT, LA, LT, F, R)")
 	conditions := fs.String("conditions", "step", "grid: comma-separated conditions (steady, step, ramp)")
 	timeline := fs.String("timeline", "60s,120s,60s", "grid: baseline, disturbed and recovery lengths")
 	fs.IntVar(&o.Grid.Reps, "grid-reps", 2, "grid: repetition blocks")
 	fs.Float64Var(&o.Grid.Disturbed, "disturbed-load", 0.9, "grid: load during the step, and at the top of the ramp, as a fraction of capacity")
 	disturbedFrom := fs.String("disturbed-from", "", "grid: take the disturbed load from this campaign's finished load check, instead of --disturbed-load; no fitting load is an error")
-	targetsFrom := fs.String("targets-from", "", "grid: take GA's objective and commit target from this campaign's finished 0b runs of S")
-	objective := fs.Duration("objective", 0, "grid: GA's latency objective, instead of --targets-from")
-	commitTarget := fs.Float64("commit-target", 0, "grid: GA's commits per second target, instead of --targets-from")
+	targetsFrom := fs.String("targets-from", "", "grid: take the tuners' objective and commit target from this campaign's finished 0b runs of S")
+	objective := fs.Duration("objective", 0, "grid: the tuners' latency objective, instead of --targets-from")
+	commitTarget := fs.Float64("commit-target", 0, "grid: the tuners' commits per second target, instead of --targets-from")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

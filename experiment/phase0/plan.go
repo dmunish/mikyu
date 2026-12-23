@@ -40,7 +40,7 @@ type run struct {
 	DisturbAt duration `json:"disturb_at,omitempty"` // grid: the disturbed window
 	RecoverAt duration `json:"recover_at,omitempty"`
 	Source    string   `json:"source,omitempty"`  // grid: the GA run that F or R is built from; its real setting or schedule is in driver.json's bench_args
-	Targets   *targets `json:"targets,omitempty"` // grid: what GA's fitness aims at
+	Targets   *targets `json:"targets,omitempty"` // grid: what the run's tuner aims at
 	TunerSeed uint64   `json:"tuner_seed,omitempty"`
 }
 
