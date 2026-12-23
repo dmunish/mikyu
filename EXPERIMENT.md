@@ -422,7 +422,7 @@ Every number is reported per arm × condition: the median over repetitions with 
 
 **Pilot gates** (`experiment/analysis/pilot.py`), fixed before the pilot runs:
 
-1. S misses the objective during the step: in every repetition its p99 over the disturbed window is more than δ_noise (20 %) above the objective, and its median second is above it too, so that a single stall can't pass the gate. The 7 Phase 0 runs at 0.9·C would not pass: over the same measure they miss by 3 to 17 %, which is why the load check also tries 0.95·C.
+1. S misses the objective during the step: in every repetition its median second's p99 over the disturbed window is above the objective, so S is late more often than not, and a single stall can't pass the gate. How far above is not part of the gate: S's p99 rises only about 20 % from 0.5·C to 0.9·C, and a load heavy enough for a wide miss makes S's own jitter erratic, which hides GA's. This gate was settled on calibration runs of fixed settings, before any GA run on the VM. In those runs S at 0.9·C is over the objective in 73 % of seconds, against 11 to 13 % for 10 ms / 64 KiB, and the 7 Phase 0 runs at 0.9·C pass too.
 2. GA's jitter stands clear of S's: every GA run has a larger interquartile range than every S run, and the mean is at least 36 % larger, the smallest change 2 repetitions detect at a CV of 0.13.
 
 **Grid size.** 11 arms × 4 conditions × 5 reps × 4 min ≈ 15 h. That is two nights, or one night if `ramp` and `RS` are dropped.

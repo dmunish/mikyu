@@ -39,12 +39,12 @@ The pilot (§10) calibrates, picks the disturbed load, then runs S, GA, F and R,
 
 ```bash
 bash experiment/vm/launch.sh tune 'P=experiment/bin/phase0; R=experiment/runs; D="--data-root /mnt/mikyu"
-$P plan --campaign $R/pilot-0a --stages 0a
-$P run --campaign $R/pilot-0a $D
-$P plan --campaign $R/pilot-cal --stages 0b,load --noise-reps 5 --null-reps 0 --capacity-from $R/pilot-0a
-$P run --campaign $R/pilot-cal $D
-$P plan --campaign $R/pilot --stages grid --capacity-from $R/pilot-0a --targets-from $R/pilot-cal --disturbed-from $R/pilot-cal
-$P run --campaign $R/pilot $D'
+$P plan --campaign $R/pilot2-0a --stages 0a
+$P run --campaign $R/pilot2-0a $D
+$P plan --campaign $R/pilot2-cal --stages 0b,load --noise-reps 5 --null-reps 0 --capacity-from $R/pilot2-0a
+$P run --campaign $R/pilot2-cal $D
+$P plan --campaign $R/pilot2 --stages grid --capacity-from $R/pilot2-0a --targets-from $R/pilot2-cal --disturbed-from $R/pilot2-cal
+$P run --campaign $R/pilot2 $D'
 ```
 
 Check on it, and fetch the results:

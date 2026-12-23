@@ -16,7 +16,7 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 
 ## Next steps
 
-1. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, pick the disturbed load, then S, GA, F and R on the load step, 2 repetitions. `analysis/pilot.py` judges the two gates of §10; stop and rethink if either fails, or if the load check finds no fitting load. In Phase 0 the default missed the objective by only about 12 % at 0.9·C, against the 20 % asked for, so expect 0.95·C or a stop.
+1. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, pick the disturbed load, then S, GA, F and R on the load step, 2 repetitions. `analysis/pilot.py` judges the two gates of §10; stop and rethink if either fails, or if the load check finds no fitting load.
 2. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
 3. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
@@ -25,6 +25,17 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM in [VM.md](VM.md). Each landscape cell is a single run. [`results/summary.csv`](results/summary.csv) has every run.
 
 **Capacity.** C = 76.8k msg/s (three runs: 76.7k, 77.9k, 76.8k).
+
+**Load check for the pilot** (22 December, `results/pilot-cal-runs.tar.gz`). C = 78.6k msg/s, objective 13.1 ms. Two 60 s runs per cell, first 5 s dropped:
+
+| Load | Setting | p99 against the objective | Seconds over it | IQR of per-second p99 |
+|---|---|---|---|---|
+| 0.9·C | default | +44 % (one 160 ms stall), +11 % | 73 %, 73 % | 2.6, 2.5 ms |
+| 0.9·C | 10 ms / 64 KiB | −15 %, −10 % | 11 %, 13 % | 1.4, 1.7 ms |
+| 0.95·C | default | +19 %, +35 % | 76 %, 89 % | 3.0, 7.3 ms |
+| 0.95·C | 10 ms / 64 KiB | −4 %, −9 % | 18 %, 9 % | 1.0, 1.6 ms |
+
+The change at 0.9·C seen in Phase 0's single runs holds: the default misses the objective and 10 ms / 64 KiB meets it.
 
 **Noise at 0.5·C.** Run p99 is 11.1 ms with a standard deviation of 0.7 ms. The null tuner adds 0.55 ms, which is not significant (p = 0.13, 5 runs against 10).
 

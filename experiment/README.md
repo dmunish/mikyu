@@ -79,6 +79,7 @@ Unpack the finished runs into `runs/`, and set up Python once:
 
 ```powershell
 tar -xzf experiment/results/phase0-runs.tar.gz -C experiment/runs
+tar -xzf experiment/results/pilot-cal-runs.tar.gz -C experiment/runs
 cd experiment/analysis
 uv venv
 uv pip install -r requirements.txt
