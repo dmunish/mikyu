@@ -36,7 +36,7 @@ func TestSeriesWeighsSecondsAndReportsDelivery(t *testing.T) {
 	add("2.000,measure,1000.000,0,400.000,300,1,30000000\n3.000,meas")
 	got, err := s.interval()
 	require.NoError(t, err)
-	require.Equal(t, clientSignal{Rows: 2, Samples: 400, P99: 25 * time.Millisecond, Delivered: 0.7}, got)
+	require.Equal(t, clientSignal{Rows: 2, Samples: 400, P99: 25 * time.Millisecond, Delivered: 0.7, Offered: 1000}, got)
 
 	got, err = s.interval()
 	require.NoError(t, err)
@@ -45,7 +45,7 @@ func TestSeriesWeighsSecondsAndReportsDelivery(t *testing.T) {
 	add("ure,1000.000,900,0.000,0,,\n4.000,drain,,,5000.000,10,1,99\n")
 	got, err = s.interval()
 	require.NoError(t, err)
-	require.Equal(t, clientSignal{Rows: 1}, got, "a stalled second delivers nothing and has no p99; drain rows never count")
+	require.Equal(t, clientSignal{Rows: 1, Offered: 1000}, got, "a stalled second delivers nothing and has no p99; drain rows never count")
 
 	add("5.000,measure,,,5000.000,10,1,20\n")
 	got, err = s.interval()

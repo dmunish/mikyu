@@ -67,7 +67,7 @@ func planCmd(args []string) error {
 	cells := fs.String("cells", "", "0c: hold exactly these load/wait/bytes cells, comma-separated, e.g. 0.5/10ms/64K,1.1/10ms/256K")
 	axes := fs.String("atlas-axes", "", "0d: only these transition axes, comma-separated (wait-far, bytes-far, diag-up, diag-cross, segment-age, wait-near, bytes-near); empty is all")
 	fs.BoolVar(&o.Coarse, "coarse", false, "0c coarse pass: 4 waits × 4 byte sizes × 3 loads")
-	arms := fs.String("arms", "S,GA,F,R", "grid: comma-separated arms (S, N, GA, GT, LA, LT, F, R)")
+	arms := fs.String("arms", "S,GA,F,R", "grid: comma-separated arms (S, W, N, GA, GC, RS, SB, GT, LA, LT, F, R)")
 	conditions := fs.String("conditions", "step", "grid: comma-separated conditions (steady, step, ramp)")
 	timeline := fs.String("timeline", "60s,120s,60s", "grid: baseline, disturbed and recovery lengths")
 	fs.IntVar(&o.Grid.Reps, "grid-reps", 2, "grid: repetition blocks")

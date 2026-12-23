@@ -33,7 +33,7 @@ func (q *queue) interval() observation {
 	busy := min(q.rate/capacity, 0.95)
 	p99 := 1.2e-3 + cycle*(1+0.1*busy/(1-busy)) + q.backlog/capacity
 	p99 *= 1 + q.noise*q.rng.NormFloat64()
-	return observation{Rows: 2, Samples: uint64(done / 8), P99: time.Duration(p99 * float64(time.Second)), Delivered: done / offered, Current: q.at, Commits: min(1/cycle, q.rate/64)}
+	return observation{Rows: 2, Samples: uint64(done / 8), P99: time.Duration(p99 * float64(time.Second)), Delivered: done / offered, Offered: q.rate, Current: q.at, Commits: min(1/cycle, q.rate/64)}
 }
 
 // simulate drives a policy the way loop does and returns what it saw and decided, one entry per 2 s.
@@ -88,7 +88,8 @@ func moves(made []decision, from, to int) int {
 }
 
 func TestEveryPolicyStaysInBoundsAndRepeats(t *testing.T) {
-	for _, name := range []string{"ga", "gt", "la", "lt"} {
+	t.Parallel()
+	for _, name := range []string{"ga", "gt", "gc", "rs", "sb", "la", "lt"} {
 		for seed := range uint64(20) {
 			_, made := simulate(t, name, seed, 0.05, stepLoad)
 			_, again := simulate(t, name, seed, 0.05, stepLoad)
@@ -192,8 +193,9 @@ func firstAdapt(made []decision) int {
 }
 
 func TestQuietLoadSeparatesTheArms(t *testing.T) {
+	t.Parallel()
 	count := map[string]int{}
-	for _, name := range []string{"ga", "gt", "la", "lt"} {
+	for _, name := range []string{"ga", "gt", "gc", "rs", "sb", "la", "lt"} {
 		for seed := range uint64(20) {
 			_, made := simulate(t, name, seed, 0.05, quietLoad)
 			count[name] += moves(made, 0, 240)
@@ -206,10 +208,11 @@ func TestQuietLoadSeparatesTheArms(t *testing.T) {
 
 // TestSimulatedLoads prints how each policy fares on the made-up queue with -v; the assertions hold only what the design promises.
 func TestSimulatedLoads(t *testing.T) {
+	t.Parallel()
 	const seeds = 20
 	for load, rate := range map[string]func(int) float64{"step": stepLoad, "ramp": rampLoad} {
 		over := map[string]float64{}
-		for _, name := range []string{"null", "ga", "gt", "la", "lt"} {
+		for _, name := range []string{"null", "ga", "gt", "gc", "rs", "sb", "la", "lt"} {
 			var worst, n float64
 			for seed := range uint64(seeds) {
 				seen, made := simulate(t, name, seed, 0.05, rate)

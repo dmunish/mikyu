@@ -134,7 +134,7 @@ func TestPSOPolicyScoresOnlySettledIntervals(t *testing.T) {
 	require.False(t, retry.Scored)
 	require.Equal(t, d.Next, retry.Next)
 
-	for _, name := range []string{"ga", "gt", "la", "lt"} {
+	for _, name := range []string{"ga", "gt", "gc", "rs", "sb", "la", "lt"} {
 		_, err = newPolicy(name, policyOptions{})
 		require.ErrorContains(t, err, "--objective")
 	}

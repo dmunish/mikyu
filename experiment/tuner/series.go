@@ -34,6 +34,7 @@ type clientSignal struct {
 	Samples   uint64
 	P99       time.Duration // sample-weighted mean of the per-second p99s; 0 with no samples
 	Delivered float64       // acknowledged over offered messages; -1 when nothing was offered
+	Offered   float64       // mean messages/s offered; 0 when nothing was
 }
 
 // seriesTail follows a running bench's series.csv, which gains one complete row per second.
@@ -186,7 +187,7 @@ func summarize(rows []clientRow) clientSignal {
 		out.P99 = time.Duration(weighted / float64(out.Samples))
 	}
 	if offered > 0 {
-		out.Delivered = rate / offered
+		out.Delivered, out.Offered = rate/offered, offered/float64(len(rows))
 	}
 	return out
 }

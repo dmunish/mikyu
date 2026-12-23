@@ -116,7 +116,9 @@ func fakeGA(t *testing.T, campaign, id string, rows ...string) {
 // gridRun finds one planned run of repetition 1 under step.
 func gridRun(t *testing.T, arm string) run {
 	t.Helper()
-	m, err := buildPlan(gridPlan())
+	o := gridPlan()
+	o.Grid.Arms = append(o.Grid.Arms, "W", "GC", "RS", "SB")
+	m, err := buildPlan(o)
 	require.NoError(t, err)
 	i := slices.IndexFunc(m.Runs, func(r run) bool { return r.ID == gridID("step", arm, 1) })
 	require.GreaterOrEqual(t, i, 0)
@@ -178,11 +180,21 @@ func TestTunerArgsCarryTheTargets(t *testing.T) {
 }
 
 func TestEveryTunerArmGetsItsPolicy(t *testing.T) {
-	for arm, policy := range map[string]string{"GA": "ga", "GT": "gt", "LA": "la", "LT": "lt"} {
+	for arm, policy := range map[string]string{"GA": "ga", "GC": "gc", "RS": "rs", "SB": "sb", "GT": "gt", "LA": "la", "LT": "lt"} {
 		args := strings.Join(tunerArgs(gridRun(t, arm), "tcp://127.0.0.1:1", "dir"), " ")
 		require.Contains(t, args, "--policy "+policy+" ")
 		require.Contains(t, args, "--objective 11.9ms")
 	}
+}
+
+func TestFixedRivalHoldsTheWitnessWithoutATuner(t *testing.T) {
+	w, s := gridRun(t, "W"), gridRun(t, "S")
+	require.Equal(t, point{10 * time.Millisecond, 64 << 10}, point{time.Duration(w.Wait), w.Bytes})
+	require.Equal(t, s.Schedule, w.Schedule, "the same load as every other arm")
+	require.Empty(t, w.Tuner)
+	require.Nil(t, w.Targets)
+	require.Equal(t, uint64(1), gridRun(t, "RS").TunerSeed, "random search starts from GA's draws")
+	require.Equal(t, gridRun(t, "GA").TunerSeed, gridRun(t, "RS").TunerSeed)
 }
 
 func TestTargetsFromPhase0(t *testing.T) {

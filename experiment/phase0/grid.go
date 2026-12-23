@@ -34,8 +34,8 @@ type targets struct {
 	Commits   float64  `json:"commit_target"` // C_t: its median commits per second there
 }
 
-// gridArms maps the arms the driver can run to the tuner policy beside them.
-var gridArms = map[string]string{"S": "", "N": "null", "GA": "ga", "GT": "gt", "LA": "la", "LT": "lt", "F": "", "R": ""}
+// gridArms maps the arms the driver can run to the tuner policy beside them. W holds the load check's witness for the whole run.
+var gridArms = map[string]string{"S": "", "W": "", "N": "null", "GA": "ga", "GC": "gc", "RS": "rs", "SB": "sb", "GT": "gt", "LA": "la", "LT": "lt", "F": "", "R": ""}
 
 // aims reports whether an arm's tuner works towards the targets.
 func aims(arm string) bool { return gridArms[arm] != "" && arm != "N" }
@@ -45,7 +45,7 @@ func buildGrid(base run, o planOptions) ([]run, error) {
 	g := o.Grid
 	for _, arm := range g.Arms {
 		if _, ok := gridArms[arm]; !ok {
-			return nil, fmt.Errorf("arm %q is not built (have: S, N, GA, GT, LA, LT, F, R)", arm)
+			return nil, fmt.Errorf("arm %q is not built (have: S, W, N, GA, GC, RS, SB, GT, LA, LT, F, R)", arm)
 		}
 	}
 	if !slices.Contains(g.Arms, "GA") && (slices.Contains(g.Arms, "F") || slices.Contains(g.Arms, "R")) {
@@ -73,6 +73,9 @@ func buildGrid(base run, o planOptions) ([]run, error) {
 				if aims(arm) {
 					t := g.Targets
 					r.Targets, r.TunerSeed = &t, uint64(rep)
+				}
+				if arm == "W" {
+					r.Wait, r.Bytes = duration(witness.Wait), witness.Bytes
 				}
 				if arm == "F" || arm == "R" {
 					r.Source = gridID(cond, "GA", rep)

@@ -102,7 +102,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.Target, "target", "", "daemon to dial, e.g. tcp://127.0.0.1:7420")
 	fs.StringVar(&cfg.Queue, "queue", "", "log queue to tune; empty finds the first queue named with --queue-prefix")
 	fs.StringVar(&cfg.Prefix, "queue-prefix", "bench-", "name prefix used to find the queue when --queue is empty")
-	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy, named after its arm: null (N), ga, gt, la or lt")
+	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy, named after its arm: null (N), ga, gt, gc, rs, sb, la or lt")
 	fs.StringVar(&cfg.Out, "out", "tuner.csv", "CSV file, one row per control interval")
 	fs.DurationVar(&cfg.Interval, "interval", 2*time.Second, "control interval")
 	fs.StringVar(&cfg.Series, "series", "", "the running bench's series.csv, the latency signal; a glob matching one file, which may appear later")
@@ -262,7 +262,7 @@ func (l *loop) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	obs.Rows, obs.Samples, obs.P99, obs.Delivered = sig.Rows, sig.Samples, sig.P99, sig.Delivered
+	obs.Rows, obs.Samples, obs.P99, obs.Delivered, obs.Offered = sig.Rows, sig.Samples, sig.P99, sig.Delivered, sig.Offered
 	obs.Baseline = l.baseline.value()
 	if obs.Samples > 0 {
 		obs.Signal = l.smooth.push(obs.P99)

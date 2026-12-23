@@ -65,7 +65,8 @@ func (p *particle) best() evaluation {
 // swarm is a synchronous global-best PSO evaluated one particle at a time, because the live system holds one setting at a time.
 type swarm struct {
 	rng       *rand.Rand
-	remember  int // evaluations each particle remembers; 0 remembers all, as textbook PSO does
+	remember  int  // evaluations each particle remembers; 0 remembers all, as textbook PSO does
+	random    bool // draw every new position uniformly instead of moving the swarm: random search on the same budget
 	particles [psoParticles]particle
 	next      int
 }
@@ -99,6 +100,12 @@ func (s *swarm) tell(fitness float64) {
 		return
 	}
 	s.next = 0
+	if s.random {
+		for i := range s.particles {
+			s.particles[i].at = point{s.rng.Float64(), s.rng.Float64()}
+		}
+		return
+	}
 	global, _ := s.best()
 	for i := range s.particles {
 		s.particles[i].move(global.at, s.rng)
@@ -118,6 +125,18 @@ func (p *particle) move(global point, rng *rand.Rand) {
 	}
 }
 
+// reach pulls the next position to within one stride of from on each axis. The particle is then scored where it got to, and its velocity becomes the move it really made.
+func (s *swarm) reach(from, stride point) {
+	p := &s.particles[s.next]
+	for d := range p.at {
+		x := min(max(p.at[d], from[d]-stride[d], 0), from[d]+stride[d], 1)
+		if len(p.memory) > 0 {
+			p.velocity[d] += x - p.at[d]
+		}
+		p.at[d] = x
+	}
+}
+
 // best returns the best evaluation the swarm remembers, or false before the first.
 func (s *swarm) best() (evaluation, bool) {
 	var out evaluation
@@ -133,8 +152,10 @@ func (s *swarm) best() (evaluation, bool) {
 	return out, found
 }
 
-// psoPolicy is arm GA: PSO over the whole range, never stopping. Each particle is applied, given settle intervals, then scored on the next one.
+// psoPolicy is arm GA: PSO over the whole range, never stopping. Arm GC caps every move of the live system at one local step per axis, and arm RS replaces the swarm's moves with random draws. Each particle is applied, given settle intervals, then scored on the next one.
 type psoPolicy struct {
+	name    string
+	capped  bool // no applied setting is more than one step from the one before it, on either axis
 	space   space
 	targets targets
 	swarm   *swarm
@@ -143,7 +164,7 @@ type psoPolicy struct {
 	applied bool
 }
 
-func (*psoPolicy) Name() string { return "ga" }
+func (p *psoPolicy) Name() string { return p.name }
 
 // Decide scores the applied particle once its dwell is over and applies the next one.
 func (p *psoPolicy) Decide(obs observation) decision {
@@ -151,14 +172,14 @@ func (p *psoPolicy) Decide(obs observation) decision {
 	if obs.Rows > 0 {
 		switch {
 		case !p.applied || obs.Current != p.candidate():
-			d.Apply, d.Next, d.Reason = true, p.candidate(), "particle"
+			d.Apply, d.Next, d.Reason = true, p.advance(obs.Current), "particle"
 			p.applied, p.waited = true, 0
 		case p.waited < p.settle:
 			p.waited++
 		default:
 			d.Scored, d.Fitness = true, p.targets.fitness(obs)
 			p.swarm.tell(d.Fitness)
-			d.Apply, d.Next, d.Reason = true, p.candidate(), "particle"
+			d.Apply, d.Next, d.Reason = true, p.advance(obs.Current), "particle"
 			p.waited = 0
 		}
 	}
@@ -166,6 +187,15 @@ func (p *psoPolicy) Decide(obs observation) decision {
 		d.Best = p.space.denormalize(b.at[0], b.at[1])
 	}
 	return d
+}
+
+// advance returns the setting to apply next, pulled within reach of the current one when moves are capped.
+func (p *psoPolicy) advance(from setting) setting {
+	if p.capped {
+		x, y := p.space.normalize(from)
+		p.swarm.reach(point{x, y}, p.space.stride())
+	}
+	return p.candidate()
 }
 
 // candidate is the setting of the particle under evaluation.

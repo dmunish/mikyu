@@ -43,6 +43,11 @@ func (sp space) denormalize(x, y float64) setting {
 	}
 }
 
+// stride is one local step, ×√2, on each normalized axis.
+func (sp space) stride() point {
+	return point{math.Ln2 / 2 / math.Log(float64(sp.MaxWait)/float64(sp.MinWait)), math.Ln2 / 2 / math.Log(float64(sp.MaxBytes)/float64(sp.MinBytes))}
+}
+
 // unitLog places v on [lo, hi] in log space, clamped to [0,1].
 func unitLog(v, lo, hi float64) float64 {
 	if v <= lo {
@@ -68,6 +73,7 @@ type observation struct {
 	Signal    time.Duration // median of the last three non-empty interval p99s
 	Baseline  time.Duration // median interval p99 over recent Hold intervals before this one; 0 until there are enough
 	Delivered float64       // share of offered messages acknowledged; -1 when nothing was offered
+	Offered   float64       // messages per second the client meant to send; 0 in a closed loop
 	Samples   uint64        // append calls completed in the interval
 	Current   setting       // the queue's effective setting as the snapshot reports it
 	Commits   float64       // wal_commits per second over the interval
@@ -126,15 +132,15 @@ type policyOptions struct {
 
 // newPolicy resolves a policy name.
 func newPolicy(name string, o policyOptions) (policy, error) {
-	global := name == "ga" || name == "gt"
-	local := name == "la" || name == "lt"
-	if (global || local) && o.Targets.Latency <= 0 {
+	scored := name == "ga" || name == "gt" || name == "gc" || name == "rs"
+	aims := scored || name == "la" || name == "lt" || name == "sb"
+	if aims && o.Targets.Latency <= 0 {
 		return nil, fmt.Errorf("policy %s needs --objective", name)
 	}
-	if global && o.Targets.Commits <= 0 {
+	if scored && o.Targets.Commits <= 0 {
 		return nil, fmt.Errorf("policy %s needs --commit-target", name)
 	}
-	search := psoPolicy{space: defaultSpace, targets: o.Targets, swarm: newSwarm(o.Seed, o.Remember), settle: o.Settle}
+	search := psoPolicy{name: name, space: defaultSpace, targets: o.Targets, swarm: newSwarm(o.Seed, o.Remember), settle: o.Settle}
 	climb := climber{space: defaultSpace, objective: o.Targets.Latency, settle: o.Settle}
 	trig := trigger{rule: ruleNoise, objective: o.Targets.Latency}
 	switch name {
@@ -142,6 +148,14 @@ func newPolicy(name string, o policyOptions) (policy, error) {
 		return nullPolicy{}, nil
 	case "ga":
 		return &search, nil
+	case "gc":
+		search.capped = true
+		return &search, nil
+	case "rs":
+		search.swarm.random = true
+		return &search, nil
+	case "sb":
+		return newSafeBO(defaultSpace, o.Targets.Latency, o.Settle), nil
 	case "gt":
 		return &triggeredPSO{search: search, trig: trig}, nil
 	case "la":
@@ -149,5 +163,5 @@ func newPolicy(name string, o policyOptions) (policy, error) {
 	case "lt":
 		return &triggeredLocal{climb: climb, trig: trig}, nil
 	}
-	return nil, fmt.Errorf("unknown policy %q (have: null, ga, gt, la, lt)", name)
+	return nil, fmt.Errorf("unknown policy %q (have: null, ga, gt, gc, rs, sb, la, lt)", name)
 }
