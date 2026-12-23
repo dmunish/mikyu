@@ -7,7 +7,7 @@ Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). Ne
 - **`results/`**: every finished run, compressed, and `summary.csv` with one row per run.
 - **`analysis/`**: Python scripts behind the numbers in the plan and STATUS.md.
 
-- **`tuner/`**: the online tuner of §7. It dials a running daemon, follows the bench's `series.csv` (`--series`) for corrected client latency and delivered share, decides every control interval, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. It writes `tuner.csv` (§7.4). Its policies are `null` (arm N: it observes and never changes anything) and `ga` (arm GA: PSO, which needs `--objective` and `--commit-target`). GT, LA and LT will plug into the same `policy` interface.
+- **`tuner/`**: the online tuner of §7. It dials a running daemon, follows the bench's `series.csv` (`--series`) for corrected client latency and delivered share, decides every control interval, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. It writes `tuner.csv` (§7.4). Its policies are `null` (arm N: it observes and never changes anything), `ga` and `gt` (PSO, always on or triggered; both need `--objective` and `--commit-target`), and `la` and `lt` (small local steps, always on or triggered; both need `--objective`). `go test ./experiment/tuner -run Simulated -v` runs them on a made-up queue.
 - **`phase0/`**: plans and runs the calibration campaign of §5 and the tuner grid of §6 and §8. Analysis is done separately, in Python, from the files each run leaves.
 
 ## Build
@@ -41,7 +41,7 @@ experiment/bin/phase0 plan --campaign experiment/runs/cal-confirm --stages 0c --
 experiment/bin/phase0 run --campaign experiment/runs/cal-confirm
 ```
 
-The tuner grid takes its capacity, GA's targets and the disturbed load from campaigns of the same VM session. Here `cal` was planned with `--stages 0b,load`; its load check (§10) makes `plan` fail when no load fits. `--disturbed-load` sets the load by hand instead.
+The tuner grid takes its capacity, the tuners' targets and the disturbed load from campaigns of the same VM session. Here `cal` was planned with `--stages 0b,load`; its load check (§10) makes `plan` fail when no load fits. `--disturbed-load` sets the load by hand instead.
 
 ```powershell
 experiment/bin/phase0 plan --campaign experiment/runs/pilot --stages grid --arms S,GA,F,R --conditions step --grid-reps 2 --capacity-from experiment/runs/cal-0a --targets-from experiment/runs/cal --disturbed-from experiment/runs/cal

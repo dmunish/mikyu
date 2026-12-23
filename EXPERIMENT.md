@@ -212,7 +212,7 @@ This table is the independent check on the switching term in §6. It also sets t
 | | Global (whole range) | Local (trust region around current) |
 |---|---|---|
 | **Always on** | **GA**: PSO, FrameMQ's method ported (§7.1) | **LA**: continuous safe hill-climb (§7.2) |
-| **Triggered** | **GT**: PSO that runs only while the objective is violated, then holds its gBest | **LT**: hysteresis tuner with a noise-derived trigger (§7.2–7.3) |
+| **Triggered** | **GT**: the same PSO, run only while the trigger is on, then holding its gBest | **LT**: hysteresis tuner with a noise-derived trigger (§7.2–7.3) |
 
 GA is FrameMQ's design. LT is the design proposed here. GT is FrameMQ with their §7.2 suggestion applied. LA is "safe but never stops".
 
@@ -266,37 +266,39 @@ The search space is 2-D, in log space: `max_flush_wait` ∈ [0.2 ms, 50 ms] × `
 - **Swarm and coefficients:** 6 particles; inertia 0.7, cognitive and social 1.5 [7, 8]. Positions are clamped to bounds. Particles start scattered uniformly and at rest, and the swarm moves once all 6 are scored.
 - **Memory:** each particle keeps its last 3 scores (`--pso-remember`). Textbook PSO keeps the best score forever, so after a load change it would still trust a setting that was only good at the old load. [1] doesn't say what it does.
 - **Timing:** each particle is applied for one dwell, 2 s to settle and 2 s measured, so an iteration takes 24 s and a run holds 10. The swarm runs continuously. In 0d most moves cost nothing measurable in that time; leaving the cliff takes 8–9 s, and that backlog counts against the particles that follow, as it would on any live system. The values [1] leaves unstated are ours, and are stated as such.
-- **GT only:** the swarm stays idle in Hold. Entering Adapt re-seeds the swarm around the current setting. When the objective has been met for k intervals, GT applies gBest and returns to Hold.
+- **GT only:** the swarm stays idle in Hold. Entering Adapt scatters a new swarm over the whole range, as GA's is, with one particle at the current setting; a swarm seeded near the current setting would change "how far" as well as "when". On returning to Hold (§7.3) GT applies gBest. Because the fitness can prefer a setting that slightly misses the objective, gBest may trigger the next search.
 
 ### 7.2 Local: safe hill-climb (LA, LT)
 
-- **Step:** coordinate-wise, ×√2 or ÷√2 along one axis at a time. Each move tries the axis whose last move helped most, and alternates when neither has a record. Coordinate steps are deliberately honest about local search's weakness on a diagonal valley.
-- **Trust region:** at most 2 steps from the last-known-good setting, in the spirit of SafeOpt [9] and OnlineTune [3].
-- **Direction:** the first move under violation comes from the 0c map (under load, less linger). Keep a move if p99 improved; otherwise reverse.
-- **Cooldown:** wait the atlas settling time after each move.
+- **Step:** coordinate-wise, ×√2 or ÷√2 along one axis at a time. Each move tries the axis whose last move helped most, and alternates on a tie. Coordinate steps are deliberately honest about local search's weakness on a diagonal valley: from 4 MiB, `max_flush_bytes` has eight steps that change nothing.
+- **Trust region:** every trial is one step from the last good setting, in the spirit of SafeOpt [9] and OnlineTune [3].
+- **Direction:** the first move under violation shortens `max_flush_wait`, from the 0c map (under load, less linger).
+- **Judging a move:** 2 s to settle, then the median of three intervals, 8 s in all. One interval is too noisy: its p99 varies by 3 to 80 % within a steady run, a median of three by 1 to 12 %. A move is kept if it meets the objective or lowers p99. When either setting fails to carry the load, the delivered share decides instead, because a growing backlog raises p99 whatever the setting.
 - **Safety:**
-  - Revert to last-known-good after 2 worsening moves.
+  - A worse move is undone and the other direction on that axis tried; after 2 worse moves the tuner goes back to the last good setting and measures it afresh.
+  - A cheaper move that misses the objective, or any move that stops carrying the load, is undone at once.
   - Hard bounds.
   - An **unsafe interval** is a 2 s window where p99 exceeds the objective *because of* a tuner move, i.e. the objective was met in the window before the move. Unsafe intervals are counted, after OnlineTune's "unsafe recommendations" [3].
-- **LA:** after each settled move it tries the cheaper direction, forever.
+- **LA:** whenever the objective is met it tries a cheaper step (longer wait or more bytes), and whenever it is missed a faster one, forever.
 
 ### 7.3 Trigger (GT, LT)
 
-- **Baseline:** the median interval p99 over the last 60 s spent in Hold, once there are 5 intervals. It is frozen while adapting, so a lasting degradation cannot become the new normal. The window expires, as BBR's filter does [5], but it is a median and not a minimum: a minimum sits below ordinary noise, so a steady system would look violated most of the time.
+- **Baseline:** the median interval p99 over the last 60 s spent in Hold, once there are 5 intervals. It is frozen while adapting, so a lasting degradation cannot become the new normal, and starts afresh on returning to Hold. The window expires, as BBR's filter does [5], but it is a median and not a minimum: a minimum sits below ordinary noise, so a steady system would look violated most of the time.
 - **Violation:** any of
   - signal > objective (§9);
   - signal > baseline × (1 + δ);
   - delivered share < 95 %.
-- **Hysteresis:** leave Hold after k consecutive violations; return to Hold after k intervals without one.
+- **Hysteresis:** leave Hold after k consecutive violations; return to Hold after k intervals that meet the objective and deliver the load. The baseline test plays no part in returning: in the pilot, even a good setting's p99 was 14 to 17 % higher at 0.9·C than at 0.25·C, so waiting for a quiet load's baseline could mean searching for good.
 - **Two rules, compared (RQ4).** Both use the same baseline, so they differ only in threshold and persistence:
 
 | Rule | Signal | δ | k | False triggers per 4 min at 0.5·C | Same, with the objective test | Time to detect the cliff |
 |---|---|---|---|---|---|---|
-| **δ_noise** | median of the last 3 intervals | 20 % | 2 | 0.3 | 3.0 | 4 s |
-| **δ_40**, FrameMQ's §7.2 rule | single interval | 40 % | 1 | 2.3 | 15.6 | 2 s |
+| **δ_noise** | median of the last 3 intervals | 20 % | 2 | 0.4 | 3.0 | 4 s |
+| **δ_40**, FrameMQ's §7.2 rule | single interval | 40 % | 1 | 1.8 | 15.6 | 2 s |
 
   The right-hand columns replay the tuner's own trigger over the 15 runs of 0b (26 min of signal) and 6 atlas switches into 20 ms / 4 MiB at 0.9·C (`go test ./experiment/tuner -run Phase0 -v`). At 0.5·C the objective sits only 10 % above S's own p99 by construction, inside ordinary noise, so there the objective test fires far more often than the baseline test. The conditions therefore start from 0.25·C (§8), where S has more room: 9.3 ms against 11.9. δ_noise is the 99th percentile of the smoothed signal's deviation (18 %, `experiment/analysis/trigger.py`), rounded up. These are calibration figures: the band was chosen on the same data, and the cliff is an easy target. The grid's steady and step runs are the test.
-- **Relax path (LT only):** after 30 s in Hold at p99 < 0.9 × objective, take one step cheaper, and revert at once if that step violates.
+- **Relax path (LT only):** after 30 s in Hold with the median interval p99 below 0.9 × objective, take one step cheaper, and revert at once if that step misses the objective. It never goes cheaper than the setting LT started with: 0c shows that a quiet load hides the cliff, so a wait that looks free at 0.25·C can fail to carry 0.9·C. LA has no such limit, so its cheaper moves can cross the cliff.
+- The trigger pauses while a cheaper step is judged and while a failed one settles, so LT does not react to its own test.
 
 ### 7.4 What the tuner records about itself
 
@@ -314,7 +316,7 @@ A tuner's cost lands in three places, each measured differently:
 - `samples`, `p99_ns`, `delivered`: the interval's calls, corrected p99 and delivered share, from the bench's `series.csv`.
 - `broker_p99_ns`: the broker's `append_duration` p99 for the interval, from diffed buckets. It is recorded for comparison and never used to decide.
 - `signal_p99_ns`, `baseline_ns`, `commits_per_sec`, `state`, `decision`, `wait_ns`, `bytes`: what it saw and what it did.
-- `fitness`, `best_wait_ns`, `best_bytes`: the score of the setting this interval measured, and the best setting the swarm remembers. Arm F reads the latter at 180 s.
+- `fitness`, `best_wait_ns`, `best_bytes`: the score of the setting this interval measured, and the best setting the swarm remembers, or a local tuner's last good one. Arm F reads the latter at 180 s.
 - `update_ns`, `update_error`: how long `UpdateQueue` took, when there was one, and its error if it failed. A failed `Metrics` call also writes a row, with state `error`.
 - `cpu_user_s`, `cpu_sys_s`, `peak_rss_bytes`: cumulative own usage.
 
@@ -449,7 +451,8 @@ Every number is reported per arm × condition: the median over repetitions with 
 - **The tuner reads the metric it is judged on.** This favours every tuner arm equally over what a broker-only tuner could do, and matches [1]'s placement.
 - **Per-second percentiles, not per-frame latency.** Jitter definitions differ from [1]'s, which [1] does not state. Every comparison is within this experiment.
 - **PSO settings [1] leaves unstated are our choices.** They are stated, and RS checks that the conclusions don't hinge on PSO specifics.
-- **GA's fitness doesn't treat the objective as a limit.** It is [1]'s form, which penalizes distance from both targets, so a slightly late setting with the right number of commits wins. At 0.9·C, 10 ms / 256 KiB (12.8 ms, 417 commits/s) scores 0.11, while the cheapest setting that meets the 11.9 ms objective, 10 ms / 64 KiB (10.8 ms, 698), scores 0.85. GA can therefore settle just above the objective by design. LT treats it as a limit, so their times within the objective don't compare like for like; the configuration term (F − S) shows the effect.
+- **GA's and GT's fitness doesn't treat the objective as a limit.** It is [1]'s form, which penalizes distance from both targets, so a slightly late setting with the right number of commits wins. At 0.9·C, 10 ms / 256 KiB (12.8 ms, 417 commits/s) scores 0.11, while the cheapest setting that meets the 11.9 ms objective, 10 ms / 64 KiB (10.8 ms, 698), scores 0.85. GA can therefore settle just above the objective by design. LT treats it as a limit, so their times within the objective don't compare like for like; the configuration term (F − S) shows the effect.
+- **LT was refined on what 0c and the pilot showed, and on a made-up queue** (`experiment/tuner/climb_test.go`), before any run of it on the VM: how a move is judged, when it stops, and the limit on relaxing. FrameMQ's search got no such care beyond what [1] states, except for expiring its memory.
 - **R makes each of GA's moves in two updates.** GA changes both knobs in one `UpdateQueue`; a schedule changes one key at a time. R therefore spends about a millisecond per move at a mixed setting (one update took 1.1 ms on the VM), and pays for one more update.
 - **R replays GA's trajectory open-loop.** If GA's moves depended on transient state that replay does not reproduce, R − F slightly misattributes. The GA − R residual reports how much.
 
