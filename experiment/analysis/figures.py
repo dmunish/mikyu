@@ -72,7 +72,7 @@ def series(D, out):
     for c in D["conds"]:
         arms = [a for a in ("S", "GA", "LT") if middle(D, c, a) is not None]
         if len(arms) < 2: continue
-        fig, axes = plt.subplots(2, 1, figsize=(8.6, 5.3), sharex=True, height_ratios=(1.7, 1)); room(fig, .75, .8, 1.1, .95, hspace=.28)
+        fig, axes = plt.subplots(2, 1, figsize=(8.6, 5.1), sharex=True, height_ratios=(1.7, 1)); room(fig, .75, .55, 1.1, .95, hspace=.28)
         for a in arms:
             i = middle(D, c, a); S = D["X"][c, i, a]["secs"]; t = [x["t"] for x in S]
             axes[0].plot(t, [x["p99"] for x in S], color=HUE.get(a, GRAY), lw=2); axes[1].step(t, [x["cfg"][0] / 1e6 for x in S], color=HUE.get(a, GRAY), lw=2)
@@ -82,11 +82,14 @@ def series(D, out):
             if c != "steady": ax.axvspan(secs(r["disturb_at"]), secs(r["recover_at"]), color=SHADE, zorder=0, lw=0)
             lo, hi = ax.get_ylim(); ticks = [10.0 ** k for k in range(-1, 5) if lo <= 10.0 ** k <= hi]
             if len(ticks) < 2: ticks = [k for k in (1, 2, 3, 5, 7, 10, 15, 20, 30, 50) if lo <= k <= hi]
-            ax.set_yticks(ticks, [plain(k) for k in ticks]); ax.minorticks_off(); ax.set_ylim(lo, hi)
+            ax.set_yticks(ticks, [plain(k) for k in ticks]); ax.minorticks_off(); ax.set_ylim(lo, hi * (4 if ax is axes[0] and c != "steady" else 1))   # headroom for the load labels
         axes[0].axhline(D["obj"], color=SOFT, lw=1.5, ls=(0, (4, 3)), zorder=1); axes[0].annotate(f"{D['obj']:.0f} ms target", (1, D["obj"]), (6, 0), xycoords=("axes fraction", "data"), textcoords="offset points", va="center", color=SOFT); axes[1].set_xlabel("Seconds")
-        if c != "steady": axes[0].annotate("Heavy load", ((secs(r["disturb_at"]) + secs(r["recover_at"])) / 2, 1), (0, 6), xycoords=("data", "axes fraction"), textcoords="offset points", ha="center", color=SOFT); axes[0].set_xlim(0, secs(r["duration"]))
+        axes[0].set_xlim(0, secs(r["duration"])); cuts = [0, secs(r["disturb_at"]), secs(r["recover_at"]), secs(r["duration"])]
+        for k, (a0, a1) in enumerate(zip(cuts, cuts[1:])) if c != "steady" else ():   # each stretch's load, as a share of capacity
+            share = np.median([x["sent"] for x in S if a0 < x["t"] <= a1]) if c == "step" or k != 1 else max(x["sent"] for x in S if a0 < x["t"] <= a1)
+            axes[0].annotate(("" if c == "step" or k != 1 else "up to ") + f"{share / D['m']['capacity']:.0%} load", ((a0 + a1) / 2, 1), (0, -8), xycoords=("data", "axes fraction"), textcoords="offset points", ha="center", va="top", color=INK if k == 1 else SOFT, fontweight="bold" if k == 1 else "normal")
         keys = [Line2D([], [], color=HUE.get(a, GRAY), lw=3, label=TUNER[a]) for a in arms]
-        finish(fig, out, f"series-{c}", "Latency under steady load" if c == "steady" else f"Latency through a load {c}", keys, "Median runs")
+        finish(fig, out, f"series-{c}", "Latency under steady load" if c == "steady" else f"Latency through a load {c}", keys)
 
 def landscape(D, out):  # the settings map, with the settings the median runs visited
     M = D["M"]
