@@ -48,6 +48,13 @@ experiment/bin/phase0 plan --campaign experiment/runs/pilot --stages grid --arms
 experiment/bin/phase0 run --campaign experiment/runs/pilot
 ```
 
+The analysis also needs each setting held still at the grid's two loads, in the same session, to price what the global search tries (§6). `map` takes the same options for capacity, targets and load as the grid:
+
+```powershell
+experiment/bin/phase0 plan --campaign experiment/runs/map --stages map --capacity-from experiment/runs/cal-0a --targets-from experiment/runs/cal --disturbed-from experiment/runs/cal
+experiment/bin/phase0 run --campaign experiment/runs/map
+```
+
 F and R are built from the GA run of the same block when they start: F holds the best setting GA knew when the disturbance ended, and R replays GA's moves through `--schedule`. The manifest names that run as `source`; what F and R really ran is in their `driver.json`. `--timeline` shortens the 60 s, 120 s, 60 s phases for a dry run on a laptop.
 
 - `--atlas-axes` picks the 0d transitions, and `--warmup` records how many seconds the analysis should discard.
@@ -100,6 +107,8 @@ Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
 | `python review.py ../runs/phase0 ../runs/linger-fixed` | broker against client latency, and jitter metrics' power (§9) |
 | `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
 | `python pilot.py ../runs/pilot2` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
+| `python grid.py ../runs/<grid> --map ../runs/<map>` | the grid (§9): run checks, metrics per arm, the decomposition, the 2×2 of tuner designs, safety, cost and the trigger rules; `--csv` writes one row per run (`python test_grid.py` checks it) |
+| `python figures.py ../runs/<grid> <output dir> --map ../runs/<map> --atlas ../runs/phase0` | the figures of §9, as PNG and SVG |
 | `python summary.py ../runs/<campaign>...` | the rows of `results/summary.csv` |
 
 The first archive holds `phase0-0a` (capacity), `phase0` (0b, 0c, `max_cache`, 0d), `linger-fixed` and `linger-adaptive`; the second a load check without a grid; the third the pilot and its calibration (`pilot2-0a`, `pilot2-cal`, `pilot2`).

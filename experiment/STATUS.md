@@ -13,16 +13,16 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Pilot analysis (`analysis/pilot.py`) | Built; checked on made-up runs (`test_pilot.py`) |
 | Pilot (S, GA, F, R on the step, 2 repetitions) | Done. Both gates passed: **go** |
 | Tuners GT, LA, LT | Built; checked on a made-up queue and in one short laptop run each |
-| The composite series E and the grid's figures | Not started; needed for the minimum grid |
+| Grid analysis and figures (`analysis/grid.py`, `analysis/figures.py`), with the composite series E | Built; checked on made-up campaigns with known answers (`test_grid.py`) and run on the pilot |
+| Settings map that E needs (driver stage `map`) | Built; not run yet |
 | Arm O; the noise condition | Not started; needed only for the full grid |
-| Main grid, figures, email to the authors | Not started |
+| Main grid, email to the authors | Not started |
 
 ## Next steps
 
-1. **Write the composite series E and the grid's figures** (§6, §9), tested on the pilot's runs. E also needs a coarse 0c screen in the grid's own session.
-2. **Minimum grid on the VM** (§10): S, N, F, R, GA and LT on steady and step, 5 repetitions, 60 runs. With recalibration and the coarse screen that is about 5½ h, or 7 h with GT and LA, which completes the 2×2. About $2 at most.
-3. **Figures, the one-page write-up and the email.**
-4. Optional: arm O and the noise condition, then the full grid.
+1. **Grid on the VM** (§10, command in [VM.md](VM.md)): the settings map, then all 8 built arms on steady and step, 5 repetitions, 80 runs. With recalibration about 7 h and $2.
+2. **Figures, the one-page write-up and the email.**
+3. Optional: arm O and the noise condition, then the full grid.
 
 ## Findings so far
 
@@ -43,7 +43,7 @@ All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM
 - Replaying GA's moves with no tuner (R) gives the same spikes, so the moves cause them and the tuner process does not. By IQR, F − S is −0.5 and −0.3 ms, R − F +241 and +740 ms, GA − R −9 and +98 ms.
 - The spikes come from trying waits of about 16 ms or more, which fall off the cliff below; the backlog then spoils the settings tried next, even good ones. GA delivered under 95 % of the load in 18 and 19 % of the disturbed seconds.
 - At 0.25·C, where nothing needs tuning, GA's IQR is 1.4 to 2.3 ms against S's 0.2 to 0.5.
-- Two repetitions are a hint, not a result, and the size of the spikes depends on the 256-message cap (below). Exploration and switching are not separated yet; that needs the composite series E.
+- Two repetitions are a hint, not a result, and the size of the spikes depends on the 256-message cap (below). Exploration and switching are not separated: the pilot's session has no settings map, and one from another host does not fit (it puts S's mean excess at 8.5 ms where S measured 1.2).
 
 **An earlier load check** (22 December, `results/pilot-cal-runs.tar.gz`). C = 78.6k msg/s, objective 13.1 ms. Two 60 s runs per cell, first 5 s dropped:
 

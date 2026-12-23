@@ -47,6 +47,21 @@ $P plan --campaign $R/pilot2 --stages grid --capacity-from $R/pilot2-0a --target
 $P run --campaign $R/pilot2 $D'
 ```
 
+The grid (§10) does the same, holds every setting still for the settings map, then runs all 8 arms on steady and step: about 7 hours and $2. Start it just after 22:00 UTC, so the daily shutdown can't cut it short:
+
+```bash
+bash experiment/vm/launch.sh tune 'P=experiment/bin/phase0; R=experiment/runs; D="--data-root /mnt/mikyu"
+$P plan --campaign $R/grid1-0a --stages 0a
+$P run --campaign $R/grid1-0a $D
+$P plan --campaign $R/grid1-cal --stages 0b,load --noise-reps 5 --null-reps 0 --capacity-from $R/grid1-0a
+$P run --campaign $R/grid1-cal $D
+FROM="--capacity-from $R/grid1-0a --targets-from $R/grid1-cal --disturbed-from $R/grid1-cal"
+$P plan --campaign $R/grid1-map --stages map $FROM
+$P run --campaign $R/grid1-map $D
+$P plan --campaign $R/grid1 --stages grid --arms S,N,F,R,GA,GT,LA,LT --conditions steady,step --grid-reps 5 $FROM
+$P run --campaign $R/grid1 $D'
+```
+
 Check on it, and fetch the results:
 
 ```bash
