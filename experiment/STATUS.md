@@ -13,22 +13,44 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Pilot analysis (`analysis/pilot.py`) | Built; checked on made-up runs (`test_pilot.py`) |
 | Pilot (S, GA, F, R on the step, 2 repetitions) | Done. Both gates passed: **go** |
 | Tuners GT, LA, LT | Built; checked on a made-up queue and in one short laptop run each |
-| Grid analysis and figures (`analysis/grid.py`, `analysis/figures.py`), with the composite series E | Built; checked on made-up campaigns with known answers (`test_grid.py`) and run on the pilot |
-| Settings map that E needs (driver stage `map`) | Built; not run yet |
+| Grid analysis and figures (`analysis/grid.py`, `analysis/figures.py`), with the composite series E | Built; checked on made-up campaigns with known answers (`test_grid.py`) and run on the pilot and the main grid |
+| Settings map that E needs (driver stage `map`) | Done: 52 of 52 runs |
+| Rivals (W, GC, RS, SB) and their comparison with LT | Built; checked on a made-up queue, made-up campaigns and one short laptop run each; not run on the VM |
+| Main grid: S, N, F, R, GA, GT, LA, LT on steady and step, 5 repetitions | Done: 80 of 80 runs |
+| Workload check that decides where the rivals run (`analysis/shift.py`) | Built; launched on the VM on 23 December, not analysed |
 | Arm O; the noise condition | Not started; needed only for the full grid |
-| Main grid, email to the authors | Not started |
+| Email to the authors | Figures ready (`figures/grid1`); not written |
 
 ## Next steps
 
-1. **Grid on the VM** (§10, command in [VM.md](VM.md)): the settings map, then all 8 built arms on steady and step, 5 repetitions, 80 runs. With recalibration about 7 h and $2.
-2. **Figures, the one-page write-up and the email.**
-3. Optional: arm O and the noise condition, then the full grid.
+1. **The one-page write-up and the email.**
+2. **Analyse the workload check** (§10): is there a workload where 10 ms / 64 KiB fails and another setting works?
+3. **Rivals on the VM**, only if there is (§6, command in [VM.md](VM.md)): S, W, GA, GC, RS, SB and LT on step and ramp, 5 repetitions, 70 runs. About 5½ h and $1.60.
+4. Optional: arm O and the noise condition, then the full grid.
 
 ## Findings so far
 
 All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM in [VM.md](VM.md). Each landscape cell is a single run. [`results/summary.csv`](results/summary.csv) has every run.
 
 **Capacity.** C = 76.8k msg/s (three runs: 76.7k, 77.9k, 76.8k).
+
+**The main grid: the spikes come from the settings GA tries, and small steps taken only when needed avoid them.** 23 December, `results/grid1-runs.tar.gz`: C = 91.4k msg/s, objective 5.0 ms, step from 0.25·C to 0.95·C. Medians of 5 repetitions over the 120 disturbed seconds:
+
+| Arm | Seconds over the objective | Mean excess | IQR of per-second p99 | Worst second | Commits/s |
+|---|---|---|---|---|---|
+| S | 116 | 2.1 ms | 1.7 ms | 26 ms | 470 |
+| F | 66 | 0.75 ms | 0.71 ms | 24 ms | 558 |
+| R | 67 | 390 ms | 267 ms | 2476 ms | 633 |
+| GA | 60 | 407 ms | 279 ms | 2548 ms | 636 |
+| GT | 62 | 67 ms | 2.0 ms | 1172 ms | 704 |
+| LA | 59 | 22 ms | 2.4 ms | 461 ms | 551 |
+| LT | 34 | 0.86 ms | 0.70 ms | 24 ms | 629 |
+
+- **The moves cause the spikes.** F, GA's own final setting, beats the default, and R, GA's moves with no tuner, spikes like GA. The more seconds GA spent at waits of 14 ms or more (8 to 32), the larger its excess (29 to 1742 ms).
+- **"Switching" is mostly backlog.** By means, trying settings adds 131 ms of excess, and switching and backlog 454 ms. Without the overloaded seconds, switching adds no excess that 5 repetitions can resolve.
+- **Both design choices help.** Under steady load, always-on tuners have 3.6 times the IQR of triggered ones [2.2, 6.0]. On the step, searching the whole range has 36 times the IQR of small steps [10, 267]. GT varies most: two of its runs never spiked.
+- **Trigger.** Ours noticed the step after 6 s, with 0.8 false alarms per 4 min of steady load. FrameMQ's 40 % rule took 2 s, with 2.6.
+- **LT is not shown to beat a fixed setting.** Its excess matches F's, and it makes about 96 more commits/s. W was not in this grid; in the map it meets the objective at both loads, at 829 commits/s on the heavier one.
 
 **The pilot: moving the setting causes GA's jitter, not where it ends up.** 23 December, `results/pilot2-runs.tar.gz`: C = 91.6k msg/s, objective 5.1 ms, commit target 562/s, step to 0.9·C. One figure per repetition, over the 120 disturbed seconds:
 
@@ -78,8 +100,9 @@ The first two are near-ties with their neighbours, so the real change is between
 
 ## Known gaps
 
+- **The settings map is too short for small effects.** It judges a setting on 15 s, and S's own IQR ranges from 0.8 to 3.8 ms between windows that long. Terms of E of a few ms are unreliable; those in the hundreds are not affected.
 - **The `tuner.csv` files of the finished campaigns predate the client signal.** Their `p99_ns` and `signal_p99_ns` are broker latency; new files put that in `broker_p99_ns`.
-- **The trigger thresholds were chosen and scored on the same data** (§7.3). GT and LT in the grid are their first real test.
+- **The trigger thresholds were chosen and scored on the same data** (§7.3). The grid's false-alarm counts above are their first independent test.
 - **The load step may be too weak on a fast host**: there the default at 0.9·C missed the objective by only 0.1 ms.
 - **The `max_cache` runs at 16 MiB failed**, because the spec requires at least 32 MiB. The driver now plans 32 MiB.
 
