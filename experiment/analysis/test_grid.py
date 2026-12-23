@@ -1,5 +1,5 @@
 """Checks grid.py on made-up campaigns whose answers are known, and its trigger against tuner/trigger.go's figures on Phase 0. Usage: python test_grid.py"""
-import csv, glob, json, math, os, sys, tempfile
+import contextlib, csv, glob, io, json, math, os, sys, tempfile
 from datetime import datetime, timezone
 
 sys.argv = [sys.argv[0], "unused"]
@@ -22,15 +22,15 @@ def write_run(root, run, seconds, tuner=(), start=A):
         for i, (p, cfg, sent, share, owed) in enumerate(seconds): w.writerow([i + 1 + LAG, "measure", sent, sent * share, 100, p * 5e5, p * 1e6, owed, 500, 0.5, *cfg])
     if tuner:
         with open(f"{root}/{run['id']}/tuner.csv", "w", newline="") as f:
-            w = csv.writer(f); w.writerow("wall_ns,metrics_ns,p99_ns,state,decision,wait_ns,bytes,update_ns,update_error,cpu_user_s,cpu_sys_s,peak_rss_bytes".split(","))
-            for t, p, decision, cfg in tuner: w.writerow([int((START.timestamp() + 0.123456 + LAG + t) * 1e9), 1e6, p * 1e6, "adapt", decision, *cfg, 1e6, "", t * 0.01, 0, 1 << 20])
+            w = csv.writer(f); w.writerow("wall_ns,metrics_ns,p99_ns,fitness,state,decision,wait_ns,bytes,update_ns,update_error,cpu_user_s,cpu_sys_s,peak_rss_bytes".split(","))
+            for t, p, decision, cfg in tuner: w.writerow([int((START.timestamp() + 0.123456 + LAG + t) * 1e9), 1e6, p * 1e6, 4 if t <= 120 else 2, "adapt", decision, *cfg, 1e6, "", t * 0.01, 0, 1 << 20])
 
 def campaign(root, arms, second, cond="step", reps=5, tuner=None, skip=()):
     runs = []; os.makedirs(root)
     for rep in range(1, reps + 1):
         for arm in arms:
             run = dict(id=f"grid-{cond}-{arm}-r{rep:02d}", stage="grid", arm=arm, condition=cond, rep=rep, duration="4m0s", disturb_at="1m0s", recover_at="3m0s", rate=1000)
-            if arm in ("GA", "GT", "LA", "LT"): run["targets"] = dict(objective="1ms", commit_target=500)
+            if arm in ("GA", "GC", "RS", "SB", "GT", "LA", "LT"): run["targets"] = dict(objective="1ms", commit_target=500)
             runs.append(run)
             if (arm, rep) not in skip: write_run(root, run, [second(arm, t, rep) for t in range(240)], tuner(arm) if tuner else ())
     json.dump(dict(capacity=4000, disturbed_load=0.9, runs=runs), open(root + "/manifest.json", "w"))
@@ -84,7 +84,19 @@ with tempfile.TemporaryDirectory() as tmp:
     log = X["X"]["step", 1, "LT"]["log"]
     assert log["moves"] == 2 and log["unsafe"] == 3, log                              # 102 and 104 follow the move at 100, 112 the one at 110; 108 follows nothing
     near(log["cores"], 0.01); near(log["wait_path"], math.log(5) / math.log(250))
+    near(log["found"][0], 4); near(log["found"][1], 2)
     write_csv(X, tmp + "/x.csv"); assert len(open(tmp + "/x.csv").readlines()) == 26
+
+with tempfile.TemporaryDirectory() as tmp:  # the follow-up's arms: every rival against LT, without F, R or a map
+    late_by = dict(S=60, W=10, GA=40, GC=30, RS=50, SB=5, LT=20)
+    campaign(tmp + "/r", tuple(late_by), lambda arm, t, rep: (6 if 60 <= t < 60 + late_by[arm] + rep else 0.5, A, 3600 if 60 <= t < 180 else 1000, 1, 0), tuner=lambda arm: moves if arm not in "SW" else ())
+    R = collect(tmp + "/r"); assert not R["notes"], R["notes"]; report(R)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out): rivals(R)
+    print(out.getvalue()); lines = out.getvalue().splitlines()
+    for arm, n in late_by.items():
+        if arm != "LT": assert any(f"step   {arm:<4}5 blocks: s over {n - 20:+d} [" in l for l in lines), arm
+    assert sum("first half 4.00, second half 2.00" in l for l in lines) == 3
 
 def phase0(root="../runs/phase0"):
     dirs = sorted(glob.glob(root + "/0b-*"))

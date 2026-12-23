@@ -9,8 +9,8 @@ SEED, DRAWS, RESAMPLES = 1, 200, 10000
 SPACE = ((0.2e6, 50e6), (16 * 1024, 4096 * 1024))   # wait in ns, bytes (7)
 LATE = 0.025       # client backlog, in seconds of load, that marks a second as overloaded
 COLLAPSE = 0.99    # a map cell that delivers less than this never settles
-ORDER = ["S", "N", "F", "R", "GA", "GT", "LA", "LT"]
-NAME = dict(S="default setting", N="observer only", F="GA's best, held still", E="GA's settings, if switching were free", R="GA's moves, no tuner",
+ORDER = ["S", "W", "N", "F", "R", "GA", "GC", "RS", "SB", "GT", "LA", "LT"]
+NAME = dict(S="default setting", W="10 ms / 64 KiB, held still", GC="always on, PSO in single steps", RS="always on, random search", SB="always on, safe Bayesian", N="observer only", F="GA's best, held still", E="GA's settings, if switching were free", R="GA's moves, no tuner",
             GA="always on, global (PSO)", GT="triggered, global", LA="always on, small steps", LT="triggered, small steps")
 METRICS = (("iqr", "IQR of per-second p99"), ("excess", "mean excess over the objective"))
 
@@ -100,7 +100,10 @@ def tuner_log(r, obj):  # moves, distance, unsafe intervals and own cost, from t
                 if j in moved: break
     a, b = T[0], T[-1]; cpu = lambda t: (num(t["cpu_user_s"]) or 0) + (num(t["cpu_sys_s"]) or 0)
     q = lambda k: float(np.median([ms(t[k]) for t in T if num(t[k]) is not None] or [float("nan")]))
-    return dict(moves=len(moved), wait_path=float(path[0]), bytes_path=float(path[1]), unsafe=unsafe, cores=(cpu(b) - cpu(a)) / max(b["t"] - a["t"], 1),
+    lo, hi = secs(m["disturb_at"]), secs(m["recover_at"]); mid = (lo + hi) / 2
+    half = lambda a, b: [num(t["fitness"]) for t in T if a < t["t"] <= b and num(t.get("fitness")) is not None]
+    found = [float(np.median(h)) if h else float("nan") for h in (half(lo, mid), half(mid, hi))]
+    return dict(found=found, moves=len(moved), wait_path=float(path[0]), bytes_path=float(path[1]), unsafe=unsafe, cores=(cpu(b) - cpu(a)) / max(b["t"] - a["t"], 1),
                 rss=max(num(t["peak_rss_bytes"]) or 0 for t in T) / 2**20, metrics_ms=q("metrics_ns"), update_ms=q("update_ns"))
 
 # The two trigger rules of 7.3, replayed on a run no tuner touched. This mirrors tuner/trigger.go and signal.go.
@@ -242,6 +245,22 @@ def report(D):
                 line.append(f"step: noticed in {sum(t < math.inf for t in lag)} of {len(g)}, median after {np.median(lag):.0f} s; {np.mean([sum(t <= at for t in f) for f in fired]):.1f} alarms before it")
         print(f"  {name:<34}" + "; ".join(line))
 
+def rivals(D):
+    """Every arm against LT within its block: does tuning beat a good fixed setting, and does the choice of search matter? Then what the score-driven searches found."""
+    X = D["X"]
+    print("\nRIVALS against LT (triggered, small steps), paired within blocks: rival minus LT, median [95 % interval]. Positive favours LT.")
+    for c in D["conds"]:
+        for a in ("S", "W", "GA", "GC", "RS", "SB"):
+            B = sorted({i for (cc, i, aa) in X if cc == c and aa == a and (c, i, "LT") in X})
+            if not B: continue
+            d = lambda k: boot([X[c, i, a][k] - X[c, i, "LT"][k] for i in B])
+            print(f"  {c:<7}{a:<4}{len(B)} blocks: s over {ci(d('over'), '{:+.0f}')}; mean excess {ci(d('excess'))} ms; IQR {ci(d('iqr'))} ms; commits/s {ci(d('commits'), '{:+.0f}')}   {NAME[a]}")
+    print("\nSEARCH QUALITY: median fitness of the settings scored in each half of the disturbed window, lower is better. A search that learns improves; random search is the yardstick.")
+    for c in D["conds"]:
+        for a in ("GA", "GC", "RS"):
+            g = [x["log"]["found"] for (cc, _, aa), x in X.items() if cc == c and aa == a and x["log"]]
+            if g: print(f"  {c:<7}{a:<4}first half {np.nanmedian([f[0] for f in g]):.2f}, second half {np.nanmedian([f[1] for f in g]):.2f}   {NAME[a]}")
+
 def write_csv(D, path):
     keys = ["iqr", "excess", "med", "p99", "p50", "worst", "over", "dp50", "sd", "delivered", "commits", "cpu", "up", "down"]; logs = ["moves", "unsafe", "wait_path", "bytes_path", "cores", "rss", "metrics_ms", "update_ms"]
     with open(path, "w", newline="", encoding="utf-8") as f:
@@ -251,5 +270,5 @@ def write_csv(D, path):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("grid"); p.add_argument("--map"); p.add_argument("--csv")
-    a = p.parse_args(); D = collect(a.grid, a.map); report(D)
+    a = p.parse_args(); D = collect(a.grid, a.map); report(D); rivals(D)
     if a.csv: write_csv(D, a.csv)
