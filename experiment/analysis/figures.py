@@ -1,118 +1,112 @@
-"""Draws the figures of EXPERIMENT.md §9 as PNG and SVG. Usage: python figures.py <grid campaign> <output dir> [--map <map campaign>] [--atlas <campaign with 0d runs>]"""
+"""Draws the figures of EXPERIMENT.md §9 as PNG and SVG. Usage: python figures.py <grid campaign> <output dir> [--all] [--map <map campaign>] [--atlas <campaign with 0d runs>]
+Without --all it draws the two main figures of each load change: latency over time, and how far each tuner overshoots.
+One look throughout: a title, one legend and at most one note. Gray is no tuner, orange is PSO, green is small steps, and the numbers behind each figure are in grid.py's report."""
 import argparse, os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, LogNorm
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from grid import *
 
-BLUE, ORANGE, AQUA, RED = "#257de0", "#f47230", "#00b894", "#dc3c3d"
-INK, SOFT, RULE = "#191919", "#666666", "#e4e4e4"
-RAMP = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#6aabf1", "#257de0", "#0e3d7e"])
-HUE = dict(S=BLUE, GA=ORANGE, LT=AQUA)
-plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "text.color": INK, "axes.labelcolor": SOFT, "axes.edgecolor": RULE, "xtick.color": SOFT, "ytick.color": SOFT,
-                     "axes.spines.top": False, "axes.spines.right": False, "axes.titlesize": 10, "axes.titlelocation": "left", "axes.grid": True, "grid.color": RULE, "grid.linewidth": .8,
-                     "axes.axisbelow": True, "svg.hashsalt": "mikyu", "legend.frameon": False})
-STEPS = {"observing (N - S)": "observing", "final setting (F - S)": "its final\nsetting", "trying settings (E - F)": "trying\nsettings", "switching and backlog (R - E)": "switching,\nbacklog",
-         "trying and switching (R - F)": "trying and\nswitching", "feedback (GA - R - (N - S))": "feedback", "observing and feedback (GA - R)": "observing and\nfeedback"}
+ORANGE, GREEN, GRAY = "#f47230", "#00b894", "#9c9c9c"
+INK, SOFT, RULE, SHADE = "#191919", "#666666", "#e7e7e7", "#efefef"
+HUE = dict(GA=ORANGE, GT=ORANGE, GC=ORANGE, LA=GREEN, LT=GREEN)   # every other arm is gray
+SHORT = dict(S="No tuner", W="Good fixed setting", F="PSO's final setting, held still", GA="PSO, always on", GC="PSO, single steps", RS="Random search", SB="Safe Bayesian", GT="PSO, only when needed", LA="Small steps, always on", LT="Our tuner: small steps, only when needed")
+TUNER = dict(S="No tuner", GA="PSO tuner", LT="Our tuner: small steps, only when needed")
+STEPS = {"final setting (F - S)": "PSO's final setting", "trying settings (E - F)": "Trying settings", "switching and backlog (R - E)": "Switching and backlog",
+         "trying and switching (R - F)": "Trying and switching"}
+plt.rcParams.update({"font.family": ["Segoe UI", "DejaVu Sans"], "font.size": 10, "text.color": INK, "axes.labelcolor": SOFT, "axes.edgecolor": "#c2c2c2", "xtick.color": SOFT, "ytick.color": SOFT,
+                     "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False, "axes.grid": True, "grid.color": RULE, "grid.linewidth": .8, "xtick.major.size": 0, "ytick.major.size": 0,
+                     "xtick.minor.size": 0, "ytick.minor.size": 0, "axes.axisbelow": True, "svg.hashsalt": "mikyu", "legend.frameon": False, "lines.solid_capstyle": "round", "lines.solid_joinstyle": "round"})
+plain = lambda v, _=None: f"{v:,.0f}" if abs(v) >= 1 or v == 0 else f"{v:g}"
 
-def save(fig, out, name):
-    for ext in ("png", "svg"): fig.savefig(f"{out}/{name}.{ext}", dpi=160, bbox_inches="tight", facecolor="white", metadata={"Date": None} if ext == "svg" else None)
+def finish(fig, out, name, title, keys=(), note=""):  # inches from the top, so that every figure has the same head whatever its height
+    w, h = fig.get_size_inches(); fig.text(.16 / w, 1 - .12 / h, title, fontsize=15, fontweight="bold", va="top")
+    if keys: fig.legend(handles=list(keys), loc="upper left", bbox_to_anchor=(.17 / w, 1 - .5 / h), ncols=len(keys), borderaxespad=0, borderpad=0, handletextpad=.5, columnspacing=1.6, handlelength=1.3, labelcolor=SOFT)
+    if note: fig.text(.16 / w, .1 / h, note, fontsize=9, color=SOFT, va="bottom")
+    for ext in ("png", "svg"): fig.savefig(f"{out}/{name}.{ext}", dpi=160, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
     plt.close(fig); print(f"  {out}/{name}.png")
 
-def decomposition(D, out):  # a waterfall from the default to GA; mean terms, so that the bars add up
-    for c in D["conds"]:
-        fig, axes = plt.subplots(2, 2, figsize=(11, 7.2), constrained_layout=True); drawn = False
-        for row, only in enumerate((False, True)):
-            for col, (key, name) in enumerate(METRICS):
-                ax = axes[row, col]; v = values(D, c, key, only); B = [i for i in blocks_with(v, ("S", "F", "R", "GA"))]
-                if not B: continue
-                drawn = True; T = terms(v, B)[:-1]
-                level = np.mean([v["S", i] for i in B]); names, x = ["default"], 0
-                ax.bar(0, level, .62, color=SOFT); marks = [(0, level, f"{level:.2f}")]
-                span = [0, level]
-                for t, d in T:
-                    d = float(np.mean(d)); x += 1; names.append(STEPS[t])
-                    ax.bar(x, d, .62, bottom=level, color=ORANGE if d > 0 else BLUE); ax.plot([x - .69, x + .31], [level, level], color=SOFT, lw=.8)
-                    marks.append((x, max(level, level + d), f"{d:+.2f}")); level += d; span.append(level)
-                assert math.isclose(level, np.mean([v["GA", i] for i in B]), abs_tol=1e-6), "the terms do not add up to GA"
-                x += 1; names.append("always-on\nPSO"); ax.bar(x, level, .62, color=SOFT); marks.append((x, level, f"{level:.2f}"))
-                for xx, y, text in marks: ax.annotate(text, (xx, y), (0, 3), textcoords="offset points", ha="center", fontsize=8.5)
-                ax.set_xticks(range(len(names)), names, fontsize=8); ax.grid(axis="x", visible=False); ax.set_ylim(min(0, min(span)) * 1.1, max(span) * 1.14 or 1)
-                ax.set_ylabel("ms"); ax.set_title(f"{name}, {'overloaded seconds left out' if only else 'all seconds'}"); ax.axhline(0, color=SOFT, lw=.8)
-        if not drawn: plt.close(fig); continue
-        fig.suptitle(f"What the always-on tuner's latency jitter is made of: {c} load, mean over {len(B)} repetitions (orange adds, blue removes; scales differ)", x=0.01, ha="left", fontsize=11)
-        save(fig, out, f"decomposition-{c}")
+def room(fig, left, bottom, top, right=.25, **more):  # margins in inches
+    w, h = fig.get_size_inches(); fig.subplots_adjust(left=left / w, right=1 - right / w, bottom=bottom / h, top=1 - top / h, **more)
 
-def designs(D, out):  # one point per arm: filled = triggered, circle = small steps
+def dot(color, label, **more): return Line2D([], [], ls="", marker="o", ms=8, color=color, label=label, **more)
+
+def decomposition(D, out):  # a waterfall from the default to PSO; mean terms, so that the bars add up
     for c in D["conds"]:
-        if c == "steady": continue
-        fig, ax = plt.subplots(figsize=(7.6, 4.8), constrained_layout=True); limit = 120; seen = 0; notes = []
-        for a in ("S", "GA", "GT", "LA", "LT"):
-            g = [x for (cc, _, aa), x in D["X"].items() if cc == c and aa == a]
-            if not g: continue
-            seen += 1; up = [limit * 1.08 if x["up"] is None else x["up"] for x in g]; (x, x0, x1), (y, y0, y1) = boot(up), boot([k["iqr"] for k in g])
-            ax.plot([x0, x1], [y, y], color=BLUE, lw=1.2, alpha=.6); ax.plot([x, x], [y0, y1], color=BLUE, lw=1.2, alpha=.6)
-            ax.plot(x, y, {"S": "D", "GA": "s", "GT": "s"}.get(a, "o"), ms=9, color=BLUE if a in ("GT", "LT") else "white", mec=BLUE, mew=1.8)
-            notes.append((x, y, NAME[a]))
-        if seen < 2: plt.close(fig); continue
-        ax.set_yscale("log"); lo, hi = ax.get_ylim(); ax.set_ylim(lo / 1.3, hi * 1.3); gap = (hi * 1.69 / lo) ** .05; last = {}
-        for x, y, text in sorted(notes, key=lambda k: k[1]):  # labels climb until they clear the one below
-            right = x > limit * .6; at = max(y, last.get(right, 0) * gap); last[right] = at
-            ax.annotate(text, (x, y), (x + (-7 if right else 4), at), ha="right" if right else "left", va="center")
-        ax.set_xlim(-4, limit * 1.14); ax.set_xticks([0, 30, 60, 90, limit * 1.08], ["0", "30", "60", "90", "never"])
-        ax.set_xlabel("seconds after the load change until p99 stays within the objective"); ax.set_ylabel("IQR of per-second p99, ms (log scale)")
-        ax.set_title(f"Jitter against time to adapt, {c} load: median and 95 % interval\nfilled = triggered, open = always on; square = global search, circle = small steps"); save(fig, out, f"designs-{c}")
+        v = values(D, c, "excess", False); B = blocks_with(v, ("S", "F", "R", "GA"))
+        if not B: continue
+        level = np.mean([v["S", i] for i in B]); bars = [("No tuner", 0, level, GRAY)]
+        parts = [(STEPS[t], float(np.mean(d))) for t, d in terms(v, B) if t in STEPS] + [("Running the tuner", float(np.mean([v["GA", i] - v["R", i] for i in B])))]   # GA - R: observing and feedback together
+        for t, d in parts: bars.append((t, level, d, "#f9b48f" if d > 0 else "#d4d4d4")); level += d
+        every = [v["GA", i] for i in B]; assert math.isclose(level, np.mean(every), abs_tol=1e-6), "the terms do not add up to GA"
+        bars.append(("PSO tuner", 0, level, ORANGE)); fig, ax = plt.subplots(figsize=(7.6, 3.4)); room(fig, 1.85, .4, .5, .75)
+        num = lambda x: f"{x:,.0f}" if abs(x) >= 10 else f"{x:.1f}" if max(every) >= 10 else f"{x:.2f}"
+        span = max(max(a, a + d) for _, a, d, _ in bars)
+        for y, (name, a, d, color) in enumerate(bars):
+            total = y in (0, len(bars) - 1); ax.barh(y, d, .56, left=a, color=color)
+            if y < len(bars) - 1: ax.plot([a + d] * 2, [y - .28, y + 1.28], color="#c2c2c2", lw=.8, zorder=0)
+            ax.annotate(num(d) if total else ("+" if d > 0 else "\u2212") + num(abs(d)), (max(a, a + d), y), (6, 0), textcoords="offset points", va="center", fontweight="bold" if total else "normal", color=INK if total or abs(d) > .05 * span else SOFT)
+        ax.set_yticks(range(len(bars)), [b[0] for b in bars]); ax.invert_yaxis(); ax.grid(False); ax.set_xticks([]); ax.spines["bottom"].set_visible(False); ax.axvline(0, color="#c2c2c2", lw=1); ax.set_xlim(min(0, *(min(a, a + d) for _, a, d, _ in bars)), span * 1.02)
+        for k in (0, -1): ax.get_yticklabels()[k].set(color=INK, fontweight="bold")
+        finish(fig, out, f"decomposition-{c}", "Where PSO's latency overshoot comes from", note=f"Mean ms over target, {'steady load' if c == 'steady' else 'load ' + c}, {len(B)} runs ({num(min(every))}\u2013{num(max(every))})")
+
+def designs(D, out):  # every repetition as a dot, the median as a bar with its value
+    for c in D["conds"]:
+        G = {a: [x["excess"] for (cc, _, aa), x in D["X"].items() if cc == c and aa == a] for a in SHORT}; arms = [a for a in SHORT if G[a]]
+        if c == "steady" or len(arms) < 2: continue
+        fig, ax = plt.subplots(figsize=(8.6, .46 * len(arms) + 1.5)); room(fig, 3.15, .55, .85, .75); top = max(3000, 1.3 * max(max(G[a]) for a in arms))
+        for y, a in enumerate(arms):
+            hue, mid = HUE.get(a, GRAY), float(np.median(G[a])); ax.scatter(G[a], [y] * len(G[a]), s=42, color=hue, alpha=.4, lw=0, zorder=3); ax.plot([mid] * 2, [y - .27, y + .27], color=hue, lw=4, zorder=4)
+            ax.annotate(f"{mid:,.0f}" if mid >= 10 else f"{mid:.1f}", (1, y), (42, 0), xycoords=("axes fraction", "data"), textcoords="offset points", ha="right", va="center", color=INK, fontweight="bold" if a == "LT" else "normal")
+        ax.set_xscale("symlog", linthresh=1, linscale=.6); ax.set_xlim(0, top); ax.set_xticks([0, 1, 10, 100, 1000]); ax.xaxis.set_major_formatter(plain); ax.set_xlabel("Average overshoot, ms"); ax.grid(axis="y", visible=False)
+        ax.set_yticks(range(len(arms)), [SHORT[a] for a in arms]); ax.set_ylim(len(arms) - .5, -.5)
+        for t, a in zip(ax.get_yticklabels(), arms): t.set(color=INK, fontweight="bold" if a == "LT" else "normal")
+        finish(fig, out, f"designs-{c}", "How far each tuner overshoots the latency target", [dot(GRAY, "one run", alpha=.5), Line2D([], [], ls="", marker="|", ms=12, mew=4, color=GRAY, label="median")])
 
 def middle(D, c, a):  # the block whose jitter is the arm's median
     g = sorted((x["iqr"], i) for (cc, i, aa), x in D["X"].items() if cc == c and aa == a); return g[(len(g) - 1) // 2][1] if g else None
 
 def series(D, out):
     for c in D["conds"]:
-        arms = [a for a in HUE if middle(D, c, a) is not None]
+        arms = [a for a in ("S", "GA", "LT") if middle(D, c, a) is not None]
         if len(arms) < 2: continue
-        fig, axes = plt.subplots(4, 1, figsize=(10, 8.4), sharex=True, constrained_layout=True)
+        fig, axes = plt.subplots(2, 1, figsize=(8.6, 5.3), sharex=True, height_ratios=(1.7, 1)); room(fig, .75, .8, 1.1, .95, hspace=.28)
         for a in arms:
             i = middle(D, c, a); S = D["X"][c, i, a]["secs"]; t = [x["t"] for x in S]
-            for ax, f in zip(axes, (lambda x: x["p99"], lambda x: x["cfg"][0] / 1e6, lambda x: x["cfg"][1] / 1024, lambda x: x["got"] / 1e3)): ax.plot(t, [f(x) for x in S], color=HUE[a], lw=1.6, label=f"{NAME[a]} (repetition {i})")
+            axes[0].plot(t, [x["p99"] for x in S], color=HUE.get(a, GRAY), lw=2); axes[1].step(t, [x["cfg"][0] / 1e6 for x in S], color=HUE.get(a, GRAY), lw=2)
         r = D["G"][c, i, a]["m"]
-        for ax, title in zip(axes, ("p99 per second, ms (log scale)", "max flush wait, ms (log scale)", "max flush bytes, KiB (log scale)", "delivered, thousand messages per second")):
-            ax.set_title(title)
-            if c != "steady": ax.axvspan(secs(r["disturb_at"]), secs(r["recover_at"]), color="#f3f3f3", zorder=0)
-        for ax in axes[:3]: ax.set_yscale("log"); ax.yaxis.set_major_formatter(lambda v, _: f"{v:g}")
-        axes[0].axhline(D["obj"], color=SOFT, lw=1.5, ls=(0, (4, 3))); axes[0].annotate(f"objective {D['obj']:.1f} ms", (0, D["obj"]), (2, 4), textcoords="offset points", fontsize=8, color=SOFT)
-        axes[3].set_ylim(0); axes[3].set_xlabel("seconds" + ("" if c == "steady" else "; the shaded part is the disturbance")); axes[0].set_xlim(0, secs(r["duration"]))
-        fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper left", ncols=len(arms)); save(fig, out, f"series-{c}")
+        for ax, label in zip(axes, ("p99 latency, ms", "Flush wait, ms")):
+            ax.set_yscale("log"); ax.grid(axis="x", visible=False); ax.annotate(label, (0, 1), (0, 6), xycoords="axes fraction", textcoords="offset points", color=SOFT)
+            if c != "steady": ax.axvspan(secs(r["disturb_at"]), secs(r["recover_at"]), color=SHADE, zorder=0, lw=0)
+            lo, hi = ax.get_ylim(); ticks = [10.0 ** k for k in range(-1, 5) if lo <= 10.0 ** k <= hi]
+            if len(ticks) < 2: ticks = [k for k in (1, 2, 3, 5, 7, 10, 15, 20, 30, 50) if lo <= k <= hi]
+            ax.set_yticks(ticks, [plain(k) for k in ticks]); ax.minorticks_off(); ax.set_ylim(lo, hi)
+        axes[0].axhline(D["obj"], color=SOFT, lw=1.5, ls=(0, (4, 3)), zorder=1); axes[0].annotate(f"{D['obj']:.0f} ms target", (1, D["obj"]), (6, 0), xycoords=("axes fraction", "data"), textcoords="offset points", va="center", color=SOFT); axes[1].set_xlabel("Seconds")
+        if c != "steady": axes[0].annotate("Heavy load", ((secs(r["disturb_at"]) + secs(r["recover_at"])) / 2, 1), (0, 6), xycoords=("data", "axes fraction"), textcoords="offset points", ha="center", color=SOFT); axes[0].set_xlim(0, secs(r["duration"]))
+        keys = [Line2D([], [], color=HUE.get(a, GRAY), lw=3, label=TUNER[a]) for a in arms]
+        finish(fig, out, f"series-{c}", "Latency under steady load" if c == "steady" else f"Latency through a load {c}", keys, "Median runs")
 
-def landscape(D, out):  # the settings map, with the paths of the median runs over the disturbed window
+def landscape(D, out):  # the settings map, with the settings the median runs visited
     M = D["M"]
     if not M: return print("  no --map: the landscape is not drawn")
-    c = "step" if "step" in D["conds"] else D["conds"][0]; rates = sorted(M.cells); arms = [a for a in ("GA", "LT") if middle(D, c, a) is not None]
-    fig, axes = plt.subplots(2, len(rates), figsize=(5.6 * len(rates), 8.4), constrained_layout=True, squeeze=False)
-    p99 = lambda cell: float(np.median(cell["all"][~np.isnan(cell["all"])] if cell["collapses"] else cell["steady"]))
+    c = "step" if "step" in D["conds"] else D["conds"][0]; rates = sorted(M.cells); arms = [a for a in ("GA", "LT") if middle(D, c, a) is not None]; obj = D["obj"]
+    fig, axes = plt.subplots(1, len(rates), figsize=(4.4 * len(rates) + .4, 4.5), squeeze=False); room(fig, .8, .85, 1.1, wspace=.1)
+    p99 = lambda cell: float(np.median(cell["all"][~np.isnan(cell["all"])] if cell["collapses"] else cell["steady"])); tone = lambda v: "#f5f5f5" if v <= obj else "#cfcfcf" if v <= 10 * obj else "#7d7d7d"
     def edges(v): return [v[0] / math.sqrt(v[1] / v[0])] + [math.sqrt(a * b) for a, b in zip(v, v[1:])] + [v[-1] * math.sqrt(v[-1] / v[-2])] if len(v) > 1 else [v[0] / 2, v[0] * 2]
-    for row, (f, name) in enumerate(((p99, "median per-second p99, ms"), (lambda k: max(k["commits"], 1), "disk commits per second"))):
-        every = [f(k) for r in rates for k in M.cells[r]]; norm = LogNorm(min(every), max(max(every), min(every) * 1.01))
-        for ax, rate in zip(axes[row], rates):
-            cells = M.cells[rate]; ws, bs = (sorted({k["cfg"][n] for k in cells}) for n in (0, 1)); X, Y = [e / 1e6 for e in edges(ws)], [e / 1024 for e in edges(bs)]
-            X[0], X[-1] = min(X[0], SPACE[0][0] / 1e6 / 1.1), max(X[-1], SPACE[0][1] / 1e6 * 1.1); Z = np.full((len(bs), len(ws)), np.nan)
-            for k in cells: Z[bs.index(k["cfg"][1]), ws.index(k["cfg"][0])] = f(k)
-            mesh = ax.pcolormesh(X, Y, Z, cmap=RAMP, norm=norm, edgecolors="white", linewidth=1.5)
-            for k in cells:
-                x, y = ws.index(k["cfg"][0]), bs.index(k["cfg"][1])
-                if k["collapses"]: ax.add_patch(plt.Rectangle((X[x], Y[y]), X[x + 1] - X[x], Y[y + 1] - Y[y], fill=False, hatch="///", ec="white", lw=0))
-            high = rate == rates[-1] and len(rates) > 1
-            for a in arms if row == 0 else ():
-                S = D["X"][c, middle(D, c, a), a]["secs"]; S = [x for x in S if (x["sent"] > 1.5 * S[5]["sent"]) == high]
-                spent = {k: sum(x["cfg"] == k for x in S) for k in {x["cfg"] for x in S}}
-                if spent: ax.scatter([k[0] / 1e6 for k in spent], [k[1] / 1024 for k in spent], s=[25 + 6 * n for n in spent.values()], color=HUE[a], ec="white", lw=1.2, label=NAME[a], zorder=3)
-            ax.set_xscale("log"); ax.set_yscale("log"); ax.grid(False); ax.set_xlim(.17, 90); ax.set_ylim(Y[0], Y[-1]); ax.set_title(f"{rate:,} messages/s: {name}")
-            ax.set_xticks([w / 1e6 for w in ws], [f"{w / 1e6:g}" for w in ws]); ax.set_yticks([b / 1024 for b in bs], [f"{b / 1024:g}" for b in bs]); ax.minorticks_off()
-        axes[row, 0].set_ylabel("max flush bytes, KiB"); fig.colorbar(mesh, ax=axes[row].tolist(), format=lambda v, _: f"{v:g}")
-    for ax in axes[1]: ax.set_xlabel("max flush wait, ms")
-    if arms: fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower left", ncols=2, markerscale=.7)
-    fig.suptitle("Each setting held still, with the settings the median runs visited (bigger dot = more seconds; hatched = cannot keep up)", x=.01, ha="left", fontsize=10)
-    save(fig, out, "landscape")
+    for ax, rate in zip(axes[0], rates):
+        cells = M.cells[rate]; ws, bs = (sorted({k["cfg"][n] for k in cells}) for n in (0, 1)); X, Y = edges(ws), edges(bs); X[0], X[-1] = min(X[0], SPACE[0][0] / 1.1), max(X[-1], SPACE[0][1] * 1.1)
+        for k in cells: x, y = ws.index(k["cfg"][0]), bs.index(k["cfg"][1]); ax.add_patch(plt.Rectangle((X[x], Y[y]), X[x + 1] - X[x], Y[y + 1] - Y[y], fc=tone(p99(k)), ec="white", lw=2))
+        high = rate == rates[-1] and len(rates) > 1
+        for a in arms:
+            S = D["X"][c, middle(D, c, a), a]["secs"]; S = [x for x in S if (x["sent"] > 1.5 * S[5]["sent"]) == high]; spent = {k: sum(x["cfg"] == k for x in S) for k in {x["cfg"] for x in S}}
+            ax.scatter([k[0] for k in spent], [k[1] for k in spent], s=[25 + 5 * n for n in spent.values()], color=HUE[a], ec="white", lw=1.2, zorder=3)
+        ax.set_xscale("log"); ax.set_yscale("log"); ax.grid(False); ax.set_xlim(X[0], X[-1]); ax.set_ylim(Y[0], Y[-1]); ax.spines["bottom"].set_visible(False); ax.minorticks_off(); ax.set_xlabel("Flush wait, ms")
+        shown = [w for w in ws if w / 1e6 not in (14, 28)]; ax.set_xticks(shown, [f"{w / 1e6:g}" for w in shown]); ax.set_yticks(bs, [f"{b / 1024:g}" for b in bs] if ax is axes[0, 0] else [""] * len(bs))
+        if len(rates) > 1: ax.set_title("Heavy load" if high else "Light load", loc="left", fontsize=11, color=INK)
+    axes[0, 0].set_ylabel("Flush size, KiB")
+    finish(fig, out, "landscape", "Which settings each tuner tried", [dot(HUE[a], {"GA": "PSO tuner", "LT": "Our tuner"}[a]) for a in arms] + [Patch(fc=f, ec="#c2c2c2", lw=.6, label=l) for f, l in (("#f5f5f5", "within target"), ("#cfcfcf", "over target"), ("#7d7d7d", "over 10\u00d7 target"))], "Bigger dot, more time")
 
 def atlas(root, out):  # what one switch costs: mean p99 of the 10 s after it, over the new setting's own level
     G = {}
@@ -123,17 +117,22 @@ def atlas(root, out):  # what one switch costs: mean p99 of the 10 s after it, o
         ev = r["R"]["events"][0]["t"] if r["R"].get("events") else at
         G.setdefault((m["from"], m["to"]), {}).setdefault(m["load"], []).append((np.mean([p for t, p in S if ev <= t < ev + 10]), np.median([p for t, p in S if t >= at + 15])))
     if not G: return print("  no 0d runs: the atlas is not drawn")
-    loads = sorted({l for v in G.values() for l in v}); keys = sorted(G, key=lambda k: np.median([a - b for a, b in G[k].get(loads[-1], [(0, 0)])])); fig, ax = plt.subplots(figsize=(6.4, .36 * len(keys) + 1.4), constrained_layout=True)
-    for x, l in enumerate(loads):
-        for y, k in enumerate(keys):
-            if l not in G[k]: continue
-            v = float(np.median([a - b for a, b in G[k][l]])); lost = np.median([b for _, b in G[k][l]]) > 100; s = 0.0 if lost else min(abs(v) / 10, 1.0); hot = LinearSegmentedColormap.from_list("d", ["#efefef", RED if v > 0 else BLUE])
-            ax.add_patch(plt.Rectangle((x - .49, y - .46), .98, .92, color=hot(s), lw=0)); ax.text(x, y, "cannot keep up" if lost else f"{v:+.1f}", ha="center", va="center", fontsize=8, color="white" if s > .7 else INK)
-    ax.set_xlim(-.5, len(loads) - .5); ax.set_ylim(-.5, len(keys) - .5); ax.grid(False); ax.set_xticks(range(len(loads)), [f"{l:g} of capacity" for l in loads]); ax.set_yticks(range(len(keys)), [f"{a} → {b}" for a, b in keys], fontsize=8)
-    ax.tick_params(length=0); ax.set_title("Extra p99 in the 10 s after one switch, ms\n(over the new setting's settled level; color saturates at 10 ms)"); save(fig, out, "atlas")
+    loads = sorted({l for v in G.values() for l in v}); cost = {(k, l): None if np.median([b for _, b in g]) > 100 else float(np.median([a - b for a, b in g])) for k, v in G.items() for l, g in v.items()}   # None: the new setting never settles
+    top = lambda k: cost.get((k, loads[-1]), 0); keys = sorted(G, key=lambda k: (top(k) is None, -(top(k) or 0))); right = 5000; hues = dict(zip(loads, (GRAY, INK) if len(loads) == 2 else [GRAY] * len(loads)))
+    fig, ax = plt.subplots(figsize=(8, .34 * len(keys) + 1.6)); room(fig, 2.75, .55, .85)
+    for y, k in enumerate(keys):
+        for l in loads:
+            v = cost.get((k, l), 0)
+            if v is None: ax.plot(right, y, marker="x", ms=8, mew=2.2, color=hues[l], clip_on=False)
+            elif (k, l) in cost: ax.plot(v, y, marker="o", ms=9, color=hues[l], mec="white", mew=1.2, zorder=3)
+    name = lambda s: "{} ms / {} KiB".format(f"{secs(s.split('/')[0]) * 1e3:g}", s.split("/")[1].rstrip("K"))
+    ax.set_xscale("symlog", linthresh=1, linscale=.8); ax.set_xlim(-3, right); ax.set_xticks([-1, 0, 1, 10, 100, 1000], ["\u22121", "0", "1", "10", "100", "1,000"]); ax.axvline(0, color="#c2c2c2", lw=1, zorder=1)
+    ax.set_ylim(len(keys) - .5, -.5); ax.set_yticks(range(len(keys)), [f"{name(a)}  \u2192  {name(b)}" for a, b in keys], fontsize=9); ax.grid(axis="y", visible=False); ax.set_xlabel("Extra p99 in the 10 s after the switch, ms")
+    finish(fig, out, "atlas", "What one switch costs", [dot(hues[l], f"{l:.0%} load") for l in loads] + [Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=SOFT, label="never settles")])
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(); p.add_argument("grid"); p.add_argument("out"); p.add_argument("--map"); p.add_argument("--atlas")
+    p = argparse.ArgumentParser(); p.add_argument("grid"); p.add_argument("out"); p.add_argument("--all", action="store_true"); p.add_argument("--map"); p.add_argument("--atlas")
     a = p.parse_args(); os.makedirs(a.out, exist_ok=True); D = collect(a.grid, a.map)
-    decomposition(D, a.out); designs(D, a.out); series(D, a.out); landscape(D, a.out)
-    if a.atlas: atlas(a.atlas, a.out)
+    main = D if a.all else {**D, "conds": [c for c in D["conds"] if c != "steady"]}; series(main, a.out); designs(main, a.out)
+    if a.all: decomposition(D, a.out); landscape(D, a.out)
+    if a.all and a.atlas: atlas(a.atlas, a.out)
