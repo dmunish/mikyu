@@ -30,10 +30,12 @@ func adapting(obs []observation, rule triggerRule, objective time.Duration) []bo
 	var out []bool
 	for _, o := range obs {
 		o.Signal, o.Baseline = smooth.push(o.P99), base.value()
-		out = append(out, tr.update(o))
-		if !tr.adapting {
-			base.push(o.P99)
+		state := "hold"
+		if tr.update(o) {
+			state = stateAdapt
 		}
+		out = append(out, tr.adapting)
+		base.follow(state, o.P99)
 	}
 	return out
 }

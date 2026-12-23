@@ -92,10 +92,25 @@ func (m *median3) push(v time.Duration) time.Duration {
 // baselineMin is how many Hold intervals the baseline needs before it means anything.
 const baselineMin = 5
 
-// baseline is the median interval p99 over the last size intervals spent in Hold. The caller stops pushing while adapting, which freezes it, so a lasting degradation cannot become the new normal.
+// baseline is the median interval p99 over the last size intervals spent in Hold. It freezes while a policy adapts, so a degradation cannot become the new normal, and starts afresh afterwards, because the setting or the load has changed.
 type baseline struct {
-	size int
-	last []time.Duration
+	size     int
+	last     []time.Duration
+	adapting bool
+}
+
+// follow records one interval under the state its decision reported; p99 is 0 when no append completed.
+func (b *baseline) follow(state string, p99 time.Duration) {
+	was := b.adapting
+	if b.adapting = state == stateAdapt; b.adapting {
+		return
+	}
+	if was {
+		b.last = nil
+	}
+	if p99 > 0 {
+		b.push(p99)
+	}
 }
 
 // push records one Hold interval, dropping the oldest beyond size.
@@ -108,11 +123,15 @@ func (b *baseline) push(v time.Duration) {
 
 // value returns the median, or 0 before baselineMin intervals.
 func (b *baseline) value() time.Duration {
-	n := len(b.last)
-	if n < baselineMin {
+	if len(b.last) < baselineMin {
 		return 0
 	}
-	sorted := slices.Clone(b.last)
-	slices.Sort(sorted)
+	return median(b.last)
+}
+
+// median returns the middle of v, averaging the two middles of an even count.
+func median(v []time.Duration) time.Duration {
+	n := len(v)
+	sorted := slices.Sorted(slices.Values(v))
 	return (sorted[(n-1)/2] + sorted[n/2]) / 2
 }

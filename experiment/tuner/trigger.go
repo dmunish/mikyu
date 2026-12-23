@@ -17,7 +17,7 @@ var (
 	rule40    = triggerRule{Delta: 0.40, K: 1}               // FrameMQ's §7.2 rule
 )
 
-// trigger decides when a tuner may act: it leaves Hold after K violations in a row and returns after K intervals without one.
+// trigger decides when a tuner may act: it leaves Hold after K violations in a row, and returns after K intervals that meet the objective and carry the load. The baseline plays no part in returning: a higher load raises p99 even at the best setting, so waiting for the old baseline could mean searching forever.
 type trigger struct {
 	rule      triggerRule
 	objective time.Duration
@@ -25,15 +25,22 @@ type trigger struct {
 	streak    int // intervals in a row that argue for changing state
 }
 
-// violated reports whether obs misses the objective, stands above the baseline, or fails to deliver the load.
-func (t *trigger) violated(obs observation) bool {
-	signal := obs.P99
+// signal is the p99 the rule judges.
+func (t *trigger) signal(obs observation) time.Duration {
 	if t.rule.Smooth {
-		signal = obs.Signal
+		return obs.Signal
 	}
-	return signal > t.objective ||
-		obs.Baseline > 0 && float64(signal) > float64(obs.Baseline)*(1+t.rule.Delta) ||
-		obs.Delivered >= 0 && obs.Delivered < deliveredMin
+	return obs.P99
+}
+
+// missed reports whether obs misses the objective or fails to carry the load.
+func (t *trigger) missed(obs observation) bool {
+	return t.signal(obs) > t.objective || !obs.delivers()
+}
+
+// violated reports whether obs misses the objective, fails to carry the load, or stands above the baseline.
+func (t *trigger) violated(obs observation) bool {
+	return t.missed(obs) || obs.Baseline > 0 && float64(t.signal(obs)) > float64(obs.Baseline)*(1+t.rule.Delta)
 }
 
 // update folds in one interval and reports whether the tuner should be adapting. An interval the client did not report changes nothing.
@@ -41,7 +48,11 @@ func (t *trigger) update(obs observation) bool {
 	if obs.Rows == 0 {
 		return t.adapting
 	}
-	if t.violated(obs) == t.adapting {
+	stay := !t.violated(obs)
+	if t.adapting {
+		stay = t.missed(obs)
+	}
+	if stay {
 		t.streak = 0
 		return t.adapting
 	}

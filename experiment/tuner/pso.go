@@ -73,10 +73,16 @@ type swarm struct {
 // newSwarm scatters the particles uniformly, at rest.
 func newSwarm(seed uint64, remember int) *swarm {
 	s := &swarm{rng: rand.New(rand.NewPCG(seed, 0)), remember: remember}
-	for i := range s.particles {
-		s.particles[i].at = point{s.rng.Float64(), s.rng.Float64()}
-	}
+	s.scatter()
 	return s
+}
+
+// scatter starts the swarm over: every particle at a fresh uniform position, at rest, with nothing remembered.
+func (s *swarm) scatter() {
+	s.next = 0
+	for i := range s.particles {
+		s.particles[i] = particle{at: point{s.rng.Float64(), s.rng.Float64()}}
+	}
 }
 
 // ask returns the position to evaluate next.
@@ -166,4 +172,33 @@ func (p *psoPolicy) Decide(obs observation) decision {
 func (p *psoPolicy) candidate() setting {
 	at := p.swarm.ask()
 	return p.space.denormalize(at[0], at[1])
+}
+
+// triggeredPSO is arm GT: the same swarm over the same range, run only while the trigger says so. Each episode scatters a new swarm with one particle at the current setting, and ends by applying the best setting it scored.
+type triggeredPSO struct {
+	search psoPolicy
+	trig   trigger
+}
+
+func (*triggeredPSO) Name() string { return "gt" }
+
+// Decide lets the trigger choose between searching and holding.
+func (p *triggeredPSO) Decide(obs observation) decision {
+	was := p.trig.adapting
+	now := p.trig.update(obs)
+	if now && !was {
+		p.search.swarm.scatter()
+		x, y := p.search.space.normalize(obs.Current)
+		p.search.swarm.particles[0].at = point{x, y}
+		p.search.applied = false
+	}
+	if !now && !was {
+		return decision{State: stateHold}
+	}
+	d := p.search.Decide(obs)
+	if !now {
+		d.State, d.Next, d.Reason = stateHold, d.Best, "best"
+		d.Apply = d.Best != (setting{})
+	}
+	return d
 }

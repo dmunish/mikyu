@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -74,7 +73,23 @@ type observation struct {
 	Commits   float64       // wal_commits per second over the interval
 }
 
-// stateAdapt is the state label that freezes the baseline.
+// share is the delivered share, taken as 1 when nothing was offered.
+func (o observation) share() float64 {
+	if o.Delivered < 0 {
+		return 1
+	}
+	return o.Delivered
+}
+
+// delivers reports whether the interval carried its load.
+func (o observation) delivers() bool { return o.share() >= deliveredMin }
+
+// score reads one interval as a setting's score.
+func (o observation) score() score {
+	return score{P99: o.Signal, Delivered: o.share(), Commits: o.Commits}
+}
+
+// stateAdapt is the state label that freezes the baseline; leaving it starts a new one.
 const stateAdapt = "adapt"
 
 // decision is what a policy asks the loop to do; Apply false holds the current setting.
@@ -109,17 +124,30 @@ type policyOptions struct {
 	Remember int    // evaluations each PSO particle remembers; 0 remembers all
 }
 
-// newPolicy resolves a policy name; GT, LA and LT are not built yet.
+// newPolicy resolves a policy name.
 func newPolicy(name string, o policyOptions) (policy, error) {
+	global := name == "ga" || name == "gt"
+	local := name == "la" || name == "lt"
+	if (global || local) && o.Targets.Latency <= 0 {
+		return nil, fmt.Errorf("policy %s needs --objective", name)
+	}
+	if global && o.Targets.Commits <= 0 {
+		return nil, fmt.Errorf("policy %s needs --commit-target", name)
+	}
+	search := psoPolicy{space: defaultSpace, targets: o.Targets, swarm: newSwarm(o.Seed, o.Remember), settle: o.Settle}
+	climb := climber{space: defaultSpace, objective: o.Targets.Latency, settle: o.Settle}
+	trig := trigger{rule: ruleNoise, objective: o.Targets.Latency}
 	switch name {
 	case "null":
 		return nullPolicy{}, nil
 	case "ga":
-		if o.Targets.Latency <= 0 || o.Targets.Commits <= 0 {
-			return nil, errors.New("policy ga needs --objective and --commit-target")
-		}
-		return &psoPolicy{space: defaultSpace, targets: o.Targets, swarm: newSwarm(o.Seed, o.Remember), settle: o.Settle}, nil
-	default:
-		return nil, fmt.Errorf("unknown policy %q (have: null, ga)", name)
+		return &search, nil
+	case "gt":
+		return &triggeredPSO{search: search, trig: trig}, nil
+	case "la":
+		return &alwaysLocal{climb: climb}, nil
+	case "lt":
+		return &triggeredLocal{climb: climb, trig: trig}, nil
 	}
+	return nil, fmt.Errorf("unknown policy %q (have: null, ga, gt, la, lt)", name)
 }

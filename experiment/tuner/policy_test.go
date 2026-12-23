@@ -13,17 +13,17 @@ const ms = time.Millisecond
 func TestTriggerNeedsKIntervalsEitherWay(t *testing.T) {
 	tr := trigger{rule: ruleNoise, objective: 20 * ms}
 	quiet := observation{Rows: 2, P99: 10 * ms, Signal: 10 * ms, Baseline: 10 * ms, Delivered: 1}
-	loud := quiet
-	loud.Signal = 13 * ms
+	loud, late := quiet, quiet
+	loud.Signal, late.Signal = 13*ms, 21*ms
 	require.False(t, tr.update(loud))
 	require.False(t, tr.update(quiet), "one loud interval is noise")
 	require.False(t, tr.update(loud))
 	require.False(t, tr.update(observation{}), "an interval without rows neither counts nor resets")
+	require.True(t, tr.update(late))
 	require.True(t, tr.update(loud))
-	require.True(t, tr.update(quiet))
-	require.True(t, tr.update(loud), "one quiet interval is not a recovery")
-	require.True(t, tr.update(quiet))
-	require.False(t, tr.update(quiet))
+	require.True(t, tr.update(late), "one interval within the objective is not a recovery")
+	require.True(t, tr.update(loud))
+	require.False(t, tr.update(loud), "meeting the objective ends the search, however far above the old baseline")
 }
 
 func TestTriggerRulesReadTheirOwnSignal(t *testing.T) {
@@ -134,6 +134,10 @@ func TestPSOPolicyScoresOnlySettledIntervals(t *testing.T) {
 	require.False(t, retry.Scored)
 	require.Equal(t, d.Next, retry.Next)
 
-	_, err = newPolicy("ga", policyOptions{})
-	require.ErrorContains(t, err, "--objective")
+	for _, name := range []string{"ga", "gt", "la", "lt"} {
+		_, err = newPolicy(name, policyOptions{})
+		require.ErrorContains(t, err, "--objective")
+	}
+	_, err = newPolicy("gt", policyOptions{Targets: targets{Latency: ms}})
+	require.ErrorContains(t, err, "--commit-target")
 }

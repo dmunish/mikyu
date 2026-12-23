@@ -102,7 +102,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.Target, "target", "", "daemon to dial, e.g. tcp://127.0.0.1:7420")
 	fs.StringVar(&cfg.Queue, "queue", "", "log queue to tune; empty finds the first queue named with --queue-prefix")
 	fs.StringVar(&cfg.Prefix, "queue-prefix", "bench-", "name prefix used to find the queue when --queue is empty")
-	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy: null (arm N) or ga (arm GA, PSO)")
+	fs.StringVar(&cfg.Policy, "policy", "null", "tuner policy, named after its arm: null (N), ga, gt, la or lt")
 	fs.StringVar(&cfg.Out, "out", "tuner.csv", "CSV file, one row per control interval")
 	fs.DurationVar(&cfg.Interval, "interval", 2*time.Second, "control interval")
 	fs.StringVar(&cfg.Series, "series", "", "the running bench's series.csv, the latency signal; a glob matching one file, which may appear later")
@@ -274,9 +274,10 @@ func (l *loop) tick(ctx context.Context) error {
 	r.Samples, r.Delivered, r.CommitsPerS = obs.Samples, obs.Delivered, obs.Commits
 
 	dec := l.pol.Decide(obs)
-	if obs.Samples > 0 && dec.State != stateAdapt {
-		l.baseline.push(obs.P99)
+	if obs.Samples == 0 {
+		obs.P99 = 0
 	}
+	l.baseline.follow(dec.State, obs.P99)
 	r.State, r.Decision = dec.State, "hold"
 	if dec.Scored {
 		r.Fitness = dec.Fitness
