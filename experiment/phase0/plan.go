@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -87,7 +88,7 @@ type planOptions struct {
 	Coarse        bool
 	LandscapeWin  time.Duration // 0c and cache run length
 	Warmup        time.Duration // discarded by analysis at the start of every run
-	Cells         []string      // 0c confirmation: only these load/wait/bytes cells, e.g. 0.5/10ms/64K
+	Cells         []string      // 0c: exactly these load/wait/bytes cells instead of the landscape's, e.g. 0.5/10ms/64K
 	AtlasAxes     []string      // 0d: only these transition axes; empty is all
 	LoadReps      int           // load check: repetitions per load and setting
 	LoadWin       time.Duration // load check: run length
@@ -117,9 +118,21 @@ var (
 	noiseWindow    = 2 * time.Minute
 )
 
-// cellKey names a 0c cell as load/wait/bytes, the form --cells takes.
-func cellKey(load float64, w time.Duration, b int64) string {
-	return fmt.Sprintf("%g/%s/%s", load, w, kib(b))
+// parseCell reads a 0c cell named load/wait/bytes, e.g. 1.1/10ms/64K. Any load and setting will do, on the landscape's axes or not.
+func parseCell(text string) (float64, point, error) {
+	bad := fmt.Errorf("cell %q is not load/wait/bytes, e.g. 0.5/10ms/64K", text)
+	parts := strings.Split(text, "/")
+	if len(parts) != 3 {
+		return 0, point{}, bad
+	}
+	load, err1 := strconv.ParseFloat(parts[0], 64)
+	wait, err2 := time.ParseDuration(parts[1])
+	size, inKiB := strings.CutSuffix(parts[2], "K")
+	n, err3 := strconv.ParseInt(size, 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || !inKiB || !(load > 0) || math.IsInf(load, 0) || wait <= 0 || n <= 0 {
+		return 0, point{}, bad
+	}
+	return load, point{wait, n << 10}, nil
 }
 
 // point is one flush setting, the unit the atlas moves between.
@@ -202,15 +215,21 @@ func buildPlan(o planOptions) (manifest, error) {
 			if o.Coarse {
 				waits, loads = coarseWaits, coarseLoads
 			}
+			for _, text := range o.Cells {
+				load, p, err := parseCell(text)
+				if err != nil {
+					return m, err
+				}
+				for rep := 1; rep <= o.LandscapeReps; rep++ {
+					m.Runs = append(m.Runs, cellRun(base, o, load, p.Wait, p.Bytes, rep))
+				}
+			}
 			if len(o.Cells) > 0 {
-				waits, loads = landscapeWaits, landscapeLoads
+				break
 			}
 			for _, load := range loads {
 				for _, w := range waits {
 					for _, b := range landscapeBytes {
-						if len(o.Cells) > 0 && !slices.Contains(o.Cells, cellKey(load, w, b)) {
-							continue
-						}
 						for rep := 1; rep <= o.LandscapeReps; rep++ {
 							m.Runs = append(m.Runs, cellRun(base, o, load, w, b, rep))
 						}

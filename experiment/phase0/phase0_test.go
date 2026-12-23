@@ -209,3 +209,25 @@ func TestMapHoldsEverySettingAtTheGridsLoads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, m.Runs, again.Runs)
 }
+
+func TestCellsTakeAnyLoadSettingAndWorkload(t *testing.T) {
+	o := fullPlan()
+	o.Stages, o.Cells, o.LandscapeReps, o.MsgSize, o.Workers = []string{"0c"}, []string{"1.3/10ms/64K", "0.95/3ms/100K"}, 2, 128, 4
+	m, err := buildPlan(o)
+	require.NoError(t, err)
+	require.Len(t, m.Runs, 4)
+	ids := map[string]bool{}
+	for _, r := range m.Runs {
+		ids[r.ID] = true
+		require.Equal(t, rateFor(r.Load, o.Capacity), r.Rate)
+		require.Equal(t, 128, r.MsgSize)
+		require.Equal(t, 4, r.Workers)
+	}
+	require.Len(t, ids, 4)
+	require.True(t, ids["0c-l130-w10ms-b64K-r02"])
+	for _, bad := range []string{"1.3/10ms", "x/10ms/64K", "1/10/64K", "1/10ms/64", "0/10ms/64K", "NaN/10ms/64K"} {
+		o.Cells = []string{bad}
+		_, err := buildPlan(o)
+		require.ErrorContains(t, err, "is not load/wait/bytes", bad)
+	}
+}
