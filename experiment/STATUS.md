@@ -17,15 +17,15 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Settings map that E needs (driver stage `map`) | Done: 52 of 52 runs |
 | Rivals (W, GC, RS, SB) and their comparison with LT | Built; checked on a made-up queue, made-up campaigns and one short laptop run each; not run on the VM |
 | Main grid: S, N, F, R, GA, GT, LA, LT on steady and step, 5 repetitions | Done: 80 of 80 runs |
-| Workload check that decides where the rivals run (`analysis/shift.py`) | Built; launched on the VM on 23 December, not analysed |
+| Workload check that decides where the rivals run (`analysis/shift.py`) | Done: 74 of 74 runs. No workload where W clearly fails |
 | Arm O; the noise condition | Not started; needed only for the full grid |
-| Email to the authors | Figures ready (`figures/grid1`); not written |
+| Email to the authors | Figures ready (`figures/grid1`); email drafted, not sent |
 
 ## Next steps
 
-1. **The one-page write-up and the email.**
-2. **Analyse the workload check** (§10): is there a workload where 10 ms / 64 KiB fails and another setting works?
-3. **Rivals on the VM**, only if there is (§6, command in [VM.md](VM.md)): S, W, GA, GC, RS, SB and LT on step and ramp, 5 repetitions, 70 runs. About 5½ h and $1.60.
+1. **Send the email**, then the one-page write-up.
+2. **Settle the rivals' question.** The workload check found no case for the run as planned. A sharper question is whether a tuner can match one safe setting (2 ms / 4 MiB) on latency with fewer commits; the design in §6 does not ask that yet.
+3. **Rivals on the VM**, on hold until then (§6, command in [VM.md](VM.md)): S, W, GA, GC, RS, SB and LT on step and ramp, 5 repetitions, 70 runs. About 5½ h and $1.60.
 4. Optional: arm O and the noise condition, then the full grid.
 
 ## Findings so far
@@ -51,6 +51,21 @@ All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM
 - **Both design choices help.** Under steady load, always-on tuners have 3.6 times the IQR of triggered ones [2.2, 6.0]. On the step, searching the whole range has 36 times the IQR of small steps [10, 267]. GT varies most: two of its runs never spiked.
 - **Trigger.** Ours noticed the step after 6 s, with 0.8 false alarms per 4 min of steady load. FrameMQ's 40 % rule took 2 s, with 2.6.
 - **LT is not shown to beat a fixed setting.** Its excess matches F's, and it makes about 96 more commits/s. W was not in this grid; in the map it meets the objective at both loads, at 829 commits/s on the heavier one.
+
+**The workload check: one safe setting was enough for every workload tried.** 23 December, `results/shift-runs.tar.gz`: C = 77.6k msg/s, objective 10.0 ms. Two 45 s runs per setting; a setting works if both runs' median second meets the objective. Commits/s in brackets:
+
+| Workload | Default, 10 ms / 4 MiB | W, 10 ms / 64 KiB | 2 ms / 4 MiB | Cheapest that works |
+|---|---|---|---|---|
+| 1.0·C | works (410) | works (725) | works (819) | 10 ms / 4 MiB (410) |
+| 1.1·C | fails | works (751) | works (830) | 10 ms / 64 KiB (751) |
+| 1.2·C | fails | unclear: 9.9, 10.1 ms | works (843) | 2 ms / 4 MiB (843) |
+| 128-byte messages, 0.95 of capacity | unclear: 7.0, 30.6 ms | unclear: 15.5, 5.3 ms | works (783) | 5 ms / 4 MiB (577) |
+| 4 producers, 0.95 of capacity | works (370) | works (373) | works (701) | 10 ms / 4 MiB (370) |
+
+- **No case for tuning on latency alone.** W never clearly fails. 2 ms / 4 MiB, 0.5 ms / 4 MiB and 10 ms / 16 KiB work everywhere.
+- **A tuner could still save commits:** 2 ms / 4 MiB makes up to twice as many as the cheapest setting that works.
+- **With small messages or few producers W acts like the default**, as §10 expected: 456 against 436 commits/s, and 373 against 370. With few producers the default works too.
+- Two runs per setting are a hint, and this host was slower than the main grid's, so its objective is twice as long and easier to meet.
 
 **The pilot: moving the setting causes GA's jitter, not where it ends up.** 23 December, `results/pilot2-runs.tar.gz`: C = 91.6k msg/s, objective 5.1 ms, commit target 562/s, step to 0.9·C. One figure per repetition, over the 120 disturbed seconds:
 

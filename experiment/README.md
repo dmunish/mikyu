@@ -90,6 +90,7 @@ tar -xzf experiment/results/phase0-runs.tar.gz -C experiment/runs
 tar -xzf experiment/results/pilot-cal-runs.tar.gz -C experiment/runs
 tar -xzf experiment/results/pilot2-runs.tar.gz -C experiment/runs
 tar -xzf experiment/results/grid1-runs.tar.gz -C experiment/runs
+tar -xzf experiment/results/shift-runs.tar.gz -C experiment/runs
 cd experiment/analysis
 uv venv
 uv pip install -r requirements.txt
@@ -110,7 +111,7 @@ Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
 | `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
 | `python pilot.py ../runs/pilot2` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
 | `python grid.py ../runs/<grid> --map ../runs/<map>` | the grid (§9): run checks, metrics per arm, the decomposition, the 2×2 of tuner designs, the rivals against LT, safety, cost and the trigger rules; `--csv` writes one row per run (`python test_grid.py` checks it) |
-| `python figures.py ../runs/<grid> <output dir>` | the two main figures of §9, as PNG and SVG; `--all --map ../runs/<map> --atlas ../runs/phase0` draws the rest |
+| `python figures.py ../runs/<grid> <output dir>` | the two main figures of §9, as PNG; `--all --map ../runs/<map> --atlas ../runs/phase0` draws the rest |
 | `python shift.py ../runs/<cal> ../runs/<0c campaign>...` | the workload check (§10): does W still meet the objective on other loads and workloads, and if not, does another setting? |
 | `python gp.py ../runs/phase0` | the fit behind SB's models (§7.5) |
 | `python summary.py ../runs/<campaign>...` | the rows of `results/summary.csv` |

@@ -1,0 +1,54 @@
+{
+  "created": "2026-12-23T12:37:46.286574195Z",
+  "seed": 1798029466286537244,
+  "stages": [
+    "0a"
+  ],
+  "runs": [
+    {
+      "id": "0a-closed-r02",
+      "stage": "0a",
+      "arm": "S",
+      "mode": "produce",
+      "load": 0,
+      "rate": 0,
+      "workers": 32,
+      "batch": 8,
+      "msg_size": 128,
+      "duration": "1m0s",
+      "max_flush_wait": "10ms",
+      "max_flush_bytes": 4194304,
+      "rep": 2
+    },
+    {
+      "id": "0a-closed-r01",
+      "stage": "0a",
+      "arm": "S",
+      "mode": "produce",
+      "load": 0,
+      "rate": 0,
+      "workers": 32,
+      "batch": 8,
+      "msg_size": 128,
+      "duration": "1m0s",
+      "max_flush_wait": "10ms",
+      "max_flush_bytes": 4194304,
+      "rep": 1
+    },
+    {
+      "id": "0a-closed-r03",
+      "stage": "0a",
+      "arm": "S",
+      "mode": "produce",
+      "load": 0,
+      "rate": 0,
+      "workers": 32,
+      "batch": 8,
+      "msg_size": 128,
+      "duration": "1m0s",
+      "max_flush_wait": "10ms",
+      "max_flush_bytes": 4194304,
+      "rep": 3
+    }
+  ]
+}
