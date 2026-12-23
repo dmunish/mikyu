@@ -1,4 +1,4 @@
-// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), the step-response atlas (0d), the load check that picks the grid's disturbed load, and the tuner grid of §6 and §8, whose F and R runs are built from GA's when they start. Analysis reads the run outputs separately.
+// Command phase0 plans and runs the calibration campaign of EXPERIMENT.md §5: capacity (0a), noise floor (0b), landscape (0c and the cache row), the step-response atlas (0d), the load check that picks the grid's disturbed load, the settings map that prices GA's exploration, and the tuner grid of §6 and §8, whose F and R runs are built from GA's when they start. Analysis reads the run outputs separately.
 //
 //	phase0 plan --campaign experiment/runs/0a --stages 0a
 //	phase0 run  --campaign experiment/runs/0a
@@ -46,7 +46,7 @@ func dispatch(args []string) error {
 func planCmd(args []string) error {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	campaign := fs.String("campaign", "", "campaign directory to create")
-	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d, load; or grid alone")
+	stages := fs.String("stages", "0a", "comma-separated stages: 0a, 0b, 0c, cache, 0d, load, map (each setting held at the grid's two loads, for the composite series E); or grid alone")
 	capacity := fs.Float64("capacity", 0, "capacity C in messages/s; loads are fractions of it")
 	capacityFrom := fs.String("capacity-from", "", "take C as the median throughput of a finished 0a campaign")
 	o := planOptions{}

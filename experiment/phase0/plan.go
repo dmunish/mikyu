@@ -52,7 +52,7 @@ type manifest struct {
 	Stages   []string  `json:"stages"`
 	Runs     []run     `json:"runs"`
 
-	Disturbed float64 `json:"disturbed_load,omitempty"` // grid: the load of the step, as a fraction of capacity
+	Disturbed float64 `json:"disturbed_load,omitempty"` // grid and map: the load of the step, as a fraction of capacity
 }
 
 // duration is a time.Duration that reads and writes as Go duration text.
@@ -107,6 +107,9 @@ var (
 	landscapeLoads = []float64{0.1, 0.25, 0.5, 0.75, 0.9}
 	coarseWaits    = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 10 * time.Millisecond, 50 * time.Millisecond}
 	coarseLoads    = []float64{0.25, 0.5, 0.9}
+	// The map sets waits closer together near the cliff, which only the disturbed load has.
+	quietMapWaits  = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond}
+	mapWaits       = []time.Duration{500 * time.Microsecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 14 * time.Millisecond, 20 * time.Millisecond, 28 * time.Millisecond, 50 * time.Millisecond}
 	cacheSizes     = []int64{32 << 20, 128 << 20, 512 << 20} // 32 MiB is the smallest max_cache the spec accepts here
 	atlasLoads     = []float64{0.5, 0.9}
 	atlasHold      = 30 * time.Second
@@ -209,16 +212,26 @@ func buildPlan(o planOptions) (manifest, error) {
 							continue
 						}
 						for rep := 1; rep <= o.LandscapeReps; rep++ {
-							r := base
-							r.Stage, r.Load, r.Rate, r.Duration, r.Rep = "0c", load, rateFor(load, o.Capacity), duration(o.LandscapeWin), rep
-							r.Warmup = duration(o.Warmup)
-							r.Wait, r.Bytes = duration(w), b
-							r.ID = fmt.Sprintf("0c-l%03d-w%s-b%s-r%02d", pct(load), slug(w.String()), kib(b), rep)
-							m.Runs = append(m.Runs, r)
+							m.Runs = append(m.Runs, cellRun(base, o, load, w, b, rep))
 						}
 					}
 				}
 			}
+		case "map":
+			if o.Grid.Disturbed <= baseLoad {
+				return m, fmt.Errorf("stage map needs the grid's disturbed load (--disturbed-from or --disturbed-load)")
+			}
+			m.Disturbed = o.Grid.Disturbed
+			for load, waits := range map[float64][]time.Duration{baseLoad: quietMapWaits, o.Grid.Disturbed: mapWaits} {
+				for _, w := range waits {
+					for _, b := range landscapeBytes {
+						for rep := 1; rep <= o.LandscapeReps; rep++ {
+							m.Runs = append(m.Runs, cellRun(base, o, load, w, b, rep))
+						}
+					}
+				}
+			}
+			slices.SortFunc(m.Runs, func(a, b run) int { return strings.Compare(a.ID, b.ID) })
 		case "cache":
 			for _, size := range cacheSizes {
 				for rep := 1; rep <= o.CacheReps; rep++ {
@@ -244,12 +257,22 @@ func buildPlan(o planOptions) (manifest, error) {
 				}
 			}
 		default:
-			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d, load, grid)", stage)
+			return m, fmt.Errorf("unknown stage %q (have: 0a, 0b, 0c, cache, 0d, load, map, grid)", stage)
 		}
 	}
 	rng := rand.New(rand.NewPCG(o.Seed, o.Seed^0x9e3779b97f4a7c15))
 	rng.Shuffle(len(m.Runs), func(i, j int) { m.Runs[i], m.Runs[j] = m.Runs[j], m.Runs[i] })
 	return m, nil
+}
+
+// cellRun holds one setting at one load, for 0c and the map.
+func cellRun(base run, o planOptions, load float64, w time.Duration, b int64, rep int) run {
+	r := base
+	r.Stage, r.Load, r.Rate, r.Duration, r.Rep = "0c", load, rateFor(load, o.Capacity), duration(o.LandscapeWin), rep
+	r.Warmup = duration(o.Warmup)
+	r.Wait, r.Bytes = duration(w), b
+	r.ID = fmt.Sprintf("0c-l%03d-w%s-b%s-r%02d", pct(load), slug(w.String()), kib(b), rep)
+	return r
 }
 
 // noiseRun is one 0b repetition of static at half capacity, with or without a tuner observing.

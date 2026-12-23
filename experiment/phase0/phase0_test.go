@@ -188,3 +188,24 @@ func TestTunerFollowsTheBenchItRunsBeside(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paths, 1, "the glob finds the bench's one run directory")
 }
+
+func TestMapHoldsEverySettingAtTheGridsLoads(t *testing.T) {
+	o := fullPlan()
+	o.Stages, o.LandscapeWin = []string{"map"}, 20*time.Second
+	_, err := buildPlan(o)
+	require.ErrorContains(t, err, "disturbed load")
+
+	o.Grid.Disturbed = 0.95
+	m, err := buildPlan(o)
+	require.NoError(t, err)
+	require.Equal(t, 0.95, m.Disturbed)
+	count := map[int64]int{}
+	for _, r := range m.Runs {
+		require.Equal(t, "0c", r.Stage)
+		count[r.Rate]++
+	}
+	require.Equal(t, map[int64]int{2500: 20, 9500: 32}, count)
+	again, err := buildPlan(o)
+	require.NoError(t, err)
+	require.Equal(t, m.Runs, again.Runs)
+}
