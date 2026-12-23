@@ -13,7 +13,9 @@ for root in sys.argv[1:]:
         s = pd.read_csv(os.path.dirname(f[0]) + "/series.csv")
         s = s[s.phase == "measure"]
         P = R["metrics"]["producers"]
+        flush = R["spec"]["flush"]  # what the run started at; the plan does not know F's setting
+        offered = s.offered_msgs_per_sec.mean() if "rate=" in r.get("schedule", "") else r["rate"]
         ms = lambda v: round(v / 1e6, 2)
-        out.writerow([os.path.basename(root.rstrip("/")), r["id"], r["stage"], r["load"], r["rate"], r["max_flush_wait"], r["max_flush_bytes"], r.get("schedule", ""), r["duration"],
+        out.writerow([os.path.basename(root.rstrip("/")), r["id"], r["stage"], r["load"], r["rate"], flush["max_wait"], flush["max_bytes"], r.get("schedule", ""), r["duration"],
                       ms(P["latency"]["p50_ns"]), ms(P["latency"]["p99_ns"]), ms(P["service"]["p99_ns"]),
-                      round(P["throughput_msgs_per_sec"] / r["rate"], 3) if r["rate"] else "", round(s.wal_commits_per_sec.mean()), round(R["metrics"]["resources"]["broker"]["cpu_cores_mean"], 2)])
+                      round(P["throughput_msgs_per_sec"] / offered, 3) if offered else "", round(s.wal_commits_per_sec.mean()), round(R["metrics"]["resources"]["broker"]["cpu_cores_mean"], 2)])
