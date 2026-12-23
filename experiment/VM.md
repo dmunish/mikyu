@@ -61,4 +61,4 @@ az storage blob download --account-name <storage> -c results --auth-mode key -n 
 - **A daily shutdown at 22:00 UTC is the backstop.** It also kills a campaign that is still running, so start long grids just after it.
 - If `launch.sh` prints an error, the campaign may not have started, and nothing will stop the VM for you.
 
-These scripts are a parameterized version of the ones that ran Phase 0, and have not been run in this form. Try them first with a short command such as the 0a one above (about 4 minutes of runs).
+The pilot ran through these scripts: 55 minutes, about $0.25. Its campaign names (`pilot2-*`) are taken, so a rerun needs new ones.

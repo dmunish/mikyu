@@ -1,6 +1,6 @@
 # Status
 
-Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-22. Update this file as work lands; the plan itself holds only the design.
+Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-23. Update this file as work lands; the plan itself holds only the design.
 
 | Part | State |
 |---|---|
@@ -8,17 +8,17 @@ Where the experiment in [EXPERIMENT.md](../EXPERIMENT.md) stands, as of 2026-12-
 | Phase 0: `max_cache` row | 6 of 9 runs done, not analysed; the smallest size needs a rerun |
 | Null tuner (arm N) | Works on the client signal and rolling-median baseline; checked in one short laptop run |
 | Tuner GA (PSO) and the trigger | Built; the trigger replayed on Phase 0, GA checked in one short laptop run |
-| Driver for the grid: arms S, N, GA, F, R; conditions steady, step, ramp | Built; checked in one tiny laptop pilot |
-| Load check that picks the pilot's disturbed load | Built; checked on made-up runs and a laptop |
-| Pilot analysis (`analysis/pilot.py`) | Built; checked on made-up runs (`test_pilot.py`) and a laptop pilot |
+| Driver for the grid: arms S, N, GA, F, R; conditions steady, step, ramp | Built; ran the pilot |
+| Load check that picks the pilot's disturbed load | Built; picked 0.9·C for the pilot |
+| Pilot analysis (`analysis/pilot.py`) | Built; checked on made-up runs (`test_pilot.py`) |
+| Pilot (S, GA, F, R on the step, 2 repetitions) | Done. Both gates passed: **go** |
 | Tuners GT, LA, LT; arm O; the noise condition; the composite series E and the grid's figures | Not started |
-| Pilot, main grid, figures, email to the authors | Not started |
+| Main grid, figures, email to the authors | Not started |
 
 ## Next steps
 
-1. **Pilot on the VM** (§10; command in [VM.md](VM.md)): recalibrate, pick the disturbed load, then S, GA, F and R on the load step, 2 repetitions. `analysis/pilot.py` judges the two gates of §10; stop and rethink if either fails, or if the load check finds no fitting load.
-2. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
-3. **Minimum grid** (§10, about 4 h), then the figures and the email.
+1. **Build GT, LA and LT** (§7.1–7.3), arm O and the noise condition. They implement the `policy` interface in `tuner/policy.go` and use `trigger.go`; returning `stateAdapt` freezes the baseline.
+2. **Minimum grid** (§10, about 4 h), then the figures and the email.
 
 ## Findings so far
 
@@ -26,7 +26,22 @@ All with sync durability, 1 KiB messages, 32 workers and batches of 8, on the VM
 
 **Capacity.** C = 76.8k msg/s (three runs: 76.7k, 77.9k, 76.8k).
 
-**Load check for the pilot** (22 December, `results/pilot-cal-runs.tar.gz`). C = 78.6k msg/s, objective 13.1 ms. Two 60 s runs per cell, first 5 s dropped:
+**The pilot: moving the setting causes GA's jitter, not where it ends up.** 23 December, `results/pilot2-runs.tar.gz`: C = 91.6k msg/s, objective 5.1 ms, commit target 562/s, step to 0.9·C. One figure per repetition, over the 120 disturbed seconds:
+
+| Arm | Median second's p99 | IQR of per-second p99 | Worst second | Seconds over the objective | Commits/s |
+|---|---|---|---|---|---|
+| S | 5.9, 5.5 ms | 1.02, 0.77 ms | 26, 24 ms | 114, 102 | 478, 500 |
+| F | 4.6, 4.5 ms | 0.48, 0.43 ms | 50, 22 ms | 23, 15 | 570, 556 |
+| R | 5.0, 5.3 ms | 241, 740 ms | 2393, 2366 ms | 56, 69 | 778, 576 |
+| GA | 5.1, 5.6 ms | 232, 839 ms | 2408, 2393 ms | 60, 61 | 770, 568 |
+
+- GA finds good settings: held still (F), they beat the default on latency and jitter.
+- Replaying GA's moves with no tuner (R) gives the same spikes, so the moves cause them and the tuner process does not. By IQR, F − S is −0.5 and −0.3 ms, R − F +241 and +740 ms, GA − R −9 and +98 ms.
+- The spikes come from trying waits of about 16 ms or more, which fall off the cliff below; the backlog then spoils the settings tried next, even good ones. GA delivered under 95 % of the load in 18 and 19 % of the disturbed seconds.
+- At 0.25·C, where nothing needs tuning, GA's IQR is 1.4 to 2.3 ms against S's 0.2 to 0.5.
+- Two repetitions are a hint, not a result, and the size of the spikes depends on the 256-message cap (below). Exploration and switching are not separated yet; that needs the composite series E.
+
+**An earlier load check** (22 December, `results/pilot-cal-runs.tar.gz`). C = 78.6k msg/s, objective 13.1 ms. Two 60 s runs per cell, first 5 s dropped:
 
 | Load | Setting | p99 against the objective | Seconds over it | IQR of per-second p99 |
 |---|---|---|---|---|
@@ -60,7 +75,7 @@ The first two are near-ties with their neighbours, so the real change is between
 ## Known gaps
 
 - **The `tuner.csv` files of the finished campaigns predate the client signal.** Their `p99_ns` and `signal_p99_ns` are broker latency; new files put that in `broker_p99_ns`.
-- **The trigger thresholds were chosen and scored on the same data** (§7.3). The pilot is their first real test.
+- **The trigger thresholds were chosen and scored on the same data** (§7.3). GT and LT in the grid are their first real test.
 - **The load step may be too weak on a fast host**: there the default at 0.9·C missed the objective by only 0.1 ms.
 - **The `max_cache` runs at 16 MiB failed**, because the spec requires at least 32 MiB. The driver now plans 32 MiB.
 

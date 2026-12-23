@@ -80,6 +80,7 @@ Unpack the finished runs into `runs/`, and set up Python once:
 ```powershell
 tar -xzf experiment/results/phase0-runs.tar.gz -C experiment/runs
 tar -xzf experiment/results/pilot-cal-runs.tar.gz -C experiment/runs
+tar -xzf experiment/results/pilot2-runs.tar.gz -C experiment/runs
 cd experiment/analysis
 uv venv
 uv pip install -r requirements.txt
@@ -98,7 +99,7 @@ Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
 | `python trigger.py ../runs/phase0 ../runs/linger-fixed` | trigger and objective calibration (§7.3, §9) |
 | `python review.py ../runs/phase0 ../runs/linger-fixed` | broker against client latency, and jitter metrics' power (§9) |
 | `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
-| `python pilot.py ../runs/pilot` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
+| `python pilot.py ../runs/pilot2` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
 | `python summary.py ../runs/<campaign>...` | the rows of `results/summary.csv` |
 
-The archive holds four campaigns: `phase0-0a` (capacity), `phase0` (0b, 0c, `max_cache`, 0d), `linger-fixed` and `linger-adaptive`.
+The first archive holds `phase0-0a` (capacity), `phase0` (0b, 0c, `max_cache`, 0d), `linger-fixed` and `linger-adaptive`; the second a load check without a grid; the third the pilot and its calibration (`pilot2-0a`, `pilot2-cal`, `pilot2`).
