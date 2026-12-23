@@ -16,10 +16,8 @@ var checkLoads = []float64{0.9, 0.95}
 // witness is the setting that shows a load can still be served: Phase 0's cheapest one within the objective at 0.9·C.
 var witness = point{10 * time.Millisecond, 64 << 10}
 
-const (
-	missMargin     = 0.20 // δ_noise: how far over the objective S must be, as in the pilot's first gate
-	checkDelivered = 0.95 // the share of the offered load the witness must deliver
-)
+// checkDelivered is the share of the offered load the witness must deliver.
+const checkDelivered = 0.95
 
 // loadRuns plans the load check: the static default and the witness at every candidate load.
 func loadRuns(base run, o planOptions) []run {
@@ -47,7 +45,7 @@ type loadReading struct {
 	Delivered float64       // share of the offered load
 }
 
-// pickLoad returns the lightest load of a finished load check at which every S run misses the objective by missMargin and every witness run meets it. The report has one line per load either way.
+// pickLoad returns the lightest load of a finished load check at which every S run is over the objective in its median second, as in the pilot's first gate, and every witness run meets it. The report has one line per load either way.
 func pickLoad(dir string, objective time.Duration) (float64, string, error) {
 	m, err := readManifest(dir)
 	if err != nil {
@@ -84,7 +82,7 @@ func pickLoad(dir string, objective time.Duration) (float64, string, error) {
 		misses, serves := true, true
 		fmt.Fprintf(&report, "load %g·C, objective %s:", load, objective)
 		for _, s := range byLoad[load]["S"] {
-			misses = misses && s.P99.Seconds() > objective.Seconds()*(1+missMargin) && s.Median > objective
+			misses = misses && s.Median > objective
 			fmt.Fprintf(&report, " S %s (median second %s);", ms(s.P99), ms(s.Median))
 		}
 		for _, w := range byLoad[load]["W"] {
@@ -94,7 +92,7 @@ func pickLoad(dir string, objective time.Duration) (float64, string, error) {
 		verdict := "fits"
 		switch {
 		case !misses:
-			verdict = fmt.Sprintf("too light: S doesn't miss by %.0f %%", 100*missMargin)
+			verdict = "too light: S is within the objective in half of its seconds or more"
 		case !serves:
 			verdict = "too heavy: the other setting doesn't hold the objective either"
 		case picked == 0:

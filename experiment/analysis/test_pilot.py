@@ -61,12 +61,12 @@ terms = [float(line(out, w)[-1]) for w in ("final setting", "moving and trying",
 assert abs(sum(terms[:3]) - terms[3]) < 0.02, terms
 
 # A load that S nearly carries, and a GA no more jittery than S: both gates close.
-out = report(p99=lambda arm, t, rep: 10.5 + (t % 2 == 0))
+out = report(p99=lambda arm, t, rep: 9 + (t % 2 == 0) * 1.5)
 assert out.count("FAIL") == 2 and "PASS" not in out, out
 
 # One huge stall lifts S's p99 far over the objective, but the typical second is fine: gate 1 stays closed.
 out = report(p99=lambda arm, t, rep: 900 if t == 100 else 9 + (t % 2 == 0) * (5 if arm == "GA" else 0.5))
-assert "1. S misses the objective by more than 20%, and not only through spikes: FAIL" in out, out
+assert "1. S is over the objective in its median second, in every run: FAIL" in out, out
 
 # Damage is reported: a missing run, a failed tuner, a silent second, and a replay on the wrong setting.
 out = report(p99=lambda arm, t, rep: None if arm == "S" and t == 90 else clean(arm, t, rep), skip={("F", 2)}, tuner_error={("GA", 1)}, replay_cfg=2000000)

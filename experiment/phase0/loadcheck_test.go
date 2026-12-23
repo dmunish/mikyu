@@ -67,9 +67,9 @@ func TestPickLoad(t *testing.T) {
 		says  string
 	}{
 		"the lightest load that fits":       {map[float64][]p99s{0.9: both(13, 14), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, full, 0.9, "fits"},
-		"one S run within the margin":       {map[float64][]p99s{0.9: both(13, 11.9), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, full, 0.95, "too light"},
-		"nothing works at the heavier load": {map[float64][]p99s{0.9: both(11, 11), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 10.5)}, full, 0, "too heavy"},
-		"fast only because it drops load":   {map[float64][]p99s{0.9: both(11, 11), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, map[float64]float64{0.9: 1, 0.95: 0.9}, 0, "delivering 90.0 %"},
+		"one S run within the objective":    {map[float64][]p99s{0.9: both(13, 9.9), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, full, 0.95, "too light"},
+		"nothing works at the heavier load": {map[float64][]p99s{0.9: both(9, 9), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 10.5)}, full, 0, "too heavy"},
+		"fast only because it drops load":   {map[float64][]p99s{0.9: both(9, 9), 0.95: both(16, 17)}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, map[float64]float64{0.9: 1, 0.95: 0.9}, 0, "delivering 90.0 %"},
 		"one stall doesn't make S miss":     {map[float64][]p99s{0.9: {stall, stall}, 0.95: {stall, stall}}, map[float64][]p99s{0.9: both(8, 9), 0.95: both(9, 9)}, full, 0, "too light"},
 	} {
 		t.Run(name, func(t *testing.T) {

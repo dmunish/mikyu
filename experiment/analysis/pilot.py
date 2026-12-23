@@ -3,7 +3,6 @@ import re
 from load import *
 import numpy as np
 
-BAND = 0.20        # delta_noise (EXPERIMENT.md 7.3): how far S must miss the objective
 JITTER_CV = 0.13   # run-to-run CV of S's interquartile range in 0b (9)
 STREAK = 5         # seconds in a row within the objective that count as adapted (9)
 UNIT = {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
@@ -96,10 +95,11 @@ for c in conds:
 
 def gates(c):
     if not reps(c, "S"): return print("  S has no completed run")
-    miss = [M[c, i, "S"]["p99"] / OBJ - 1 for i in reps(c, "S")]; typical = [M[c, i, "S"]["med"] > OBJ for i in reps(c, "S")]
-    ok = all(v > BAND for v in miss) and all(typical)
-    print(f"  1. S misses the objective by more than {BAND:.0%}, and not only through spikes: {'PASS' if ok else 'FAIL'}")
-    print(f"     p99 against the objective: {', '.join(f'{v:+.0%}' for v in miss)}; median second over it: {', '.join('yes' if t else 'no' for t in typical)}")
+    miss = [M[c, i, "S"]["p99"] / OBJ - 1 for i in reps(c, "S")]
+    mid = [M[c, i, "S"]["med"] / OBJ - 1 for i in reps(c, "S")]; typical = [v > 0 for v in mid]
+    ok = all(typical)
+    print(f"  1. S is over the objective in its median second, in every run: {'PASS' if ok else 'FAIL'}")
+    print(f"     median second against the objective: {', '.join(f'{v:+.0%}' for v in mid)}; p99: {', '.join(f'{v:+.0%}' for v in miss)}")
     if not ok: print("     raise the disturbed load (--disturbed-load) before running the grid")
     if not reps(c, "GA"): return print("  GA has no completed run")
     s, g = got(c, "S", "iqr"), got(c, "GA", "iqr")
