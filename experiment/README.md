@@ -1,6 +1,6 @@
 # experiment
 
-Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). New here? Read its §0 and §3, then [STATUS.md](STATUS.md) for what is done and what comes next.
+Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). New here? Read [REPORT.md](REPORT.md): what was done, why, how, and what it showed. [STATUS.md](STATUS.md) says what comes next.
 
 - **[STATUS.md](STATUS.md)**: progress, findings, next steps, known gaps.
 - **[VM.md](VM.md)**, **`vm/`**: the benchmark machine and the scripts that create it and run campaigns on it.
