@@ -1,12 +1,12 @@
 # experiment
 
-Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). New here? Read [REPORT.md](REPORT.md): what was done, why, how, and what it showed. [STATUS.md](STATUS.md) says what comes next.
+Everything needed to run the experiment in [EXPERIMENT.md](../EXPERIMENT.md). New here? Read [REPORT.md](REPORT.md): what was done, why, how, and what it showed.
 
-- **[STATUS.md](STATUS.md)**: progress, findings, next steps, known gaps.
+- **[REPORT.md](REPORT.md)**: the design, setup, results, conclusions, limitations and what was not done.
 - **[VM.md](VM.md)**, **`vm/`**: the benchmark machine and the scripts that create it and run campaigns on it.
 - **`results/`**: every finished run, compressed, and `summary.csv` with one row per run.
 - **`figures/`**: the main figures of each finished grid.
-- **`analysis/`**: Python scripts behind the numbers in the plan and STATUS.md.
+- **`analysis/`**: Python scripts behind the numbers in the plan and the report.
 
 - **`tuner/`**: the online tuner of §7. It dials a running daemon, follows the bench's `series.csv` (`--series`) for corrected client latency and delivered share, decides every control interval, and applies `max_flush_wait` and `max_flush_bytes` through `UpdateQueue`. It writes `tuner.csv` (§7.4). Its policies are `null` (arm N: it observes and never changes anything), `ga` and `gt` (PSO, always on or triggered; both need `--objective` and `--commit-target`), `la` and `lt` (small local steps, always on or triggered; both need `--objective`), and the rivals of §6: `gc` (PSO in single steps), `rs` (random search on PSO's budget) and `sb` (safe Bayesian optimization, needs `--objective`). `go test ./experiment/tuner -run Simulated -v` runs them on a made-up queue.
 - **`phase0/`**: plans and runs the calibration campaign of §5 and the tuner grid of §6 and §8. Analysis is done separately, in Python, from the files each run leaves.
@@ -108,7 +108,7 @@ Run a script with `uv run --no-project <command>`, from `experiment/analysis`:
 | `python cal.py ../runs/phase0` | how well per-second p99s estimate a run's p99 |
 | `python trigger.py ../runs/phase0 ../runs/linger-fixed` | trigger and objective calibration (§7.3, §9) |
 | `python review.py ../runs/phase0 ../runs/linger-fixed` | broker against client latency, and jitter metrics' power (§9) |
-| `python linger_ab.py ../runs` | the adaptive linger comparison in STATUS.md |
+| `python linger_ab.py ../runs` | the adaptive linger comparison in REPORT.md |
 | `python pilot.py ../runs/pilot2` | the pilot: run checks, jitter and latency per arm, the go/no-go gates, and a first decomposition (`python test_pilot.py` checks the script itself) |
 | `python grid.py ../runs/<grid> --map ../runs/<map>` | the grid (§9): run checks, metrics per arm, the decomposition, the 2×2 of tuner designs, the rivals against LT, safety, cost and the trigger rules; `--csv` writes one row per run (`python test_grid.py` checks it) |
 | `python figures.py ../runs/<grid> <output dir>` | the two main figures of §9, as PNG; `--all --map ../runs/<map> --atlas ../runs/phase0` draws the rest |

@@ -1,6 +1,6 @@
 # Experiment plan: where does online-tuning jitter come from, and what removes it?
 
-Branch: `tune`. This file is the design. Progress, results and next steps: [`experiment/STATUS.md`](experiment/STATUS.md). Code: [`experiment/`](experiment/README.md). VM: [`experiment/VM.md`](experiment/VM.md).
+Branch: `tune`. This file is the design. What was done and found: [`experiment/REPORT.md`](experiment/REPORT.md). Code: [`experiment/`](experiment/README.md). VM: [`experiment/VM.md`](experiment/VM.md).
 
 ---
 

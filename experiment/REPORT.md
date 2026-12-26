@@ -373,6 +373,7 @@ A prototype on the `linger` branch replaced the fixed sleep with a wait that end
 - **The two tuners have different goals.** PSO's score balances latency against commits and can settle slightly above the target. Hill climbing treats the target as a limit.
 - **The heavy load was chosen so that a good fixed setting existed.** This favours fixed settings.
 - **The settings map is coarse.** Each setting was judged on about 15 seconds, so estimates of a few milliseconds for "trying" and "switching" are unreliable. Those in the hundreds are not affected.
+- **The saved `tuner.csv` files hold server-side latency.** In these runs their `p99_ns` and `signal_p99_ns` columns are what the server saw, not what the client saw. Newer runs put that in `broker_p99_ns`.
 - **The trigger's 20 % was chosen from earlier noise runs.** The main experiment is its first independent test.
 - **Replays differ slightly from PSO.** The timer changes the two settings one after the other, about a millisecond apart.
 
@@ -396,7 +397,6 @@ Any Linux machine with a local SSD can run the experiment, but its numbers will 
 | Full design, including planned parts | [`EXPERIMENT.md`](../EXPERIMENT.md) |
 | Build, run and analysis commands | [`README.md`](README.md) |
 | Creating the VM and running campaigns | [`VM.md`](VM.md) |
-| Detailed status and known gaps | [`STATUS.md`](STATUS.md) |
 | Tuners | [`tuner/`](tuner) |
 | Program that plans and runs everything | [`phase0/`](phase0) |
 | Raw results, compressed, and one row per run | [`results/`](results), [`summary.csv`](results/summary.csv) |
